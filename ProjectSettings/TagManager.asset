@@ -2,7 +2,7 @@
 %TAG !u! tag:unity3d.com,2011:
 --- !u!78 &1
 TagManager:
-  serializedVersion: 2
+  serializedVersion: 3
   tags: []
   layers:
   - Default
@@ -11,9 +11,9 @@ TagManager:
   - 
   - Water
   - UI
-  - 
-  - 
-  - 
+  - Unit
+  - Building
+  - Resource
   - 
   - 
   - 
@@ -41,3 +41,27 @@ TagManager:
   - name: Default
     uniqueID: 0
     locked: 0
+  - name: Ground
+    uniqueID: 112233441
+    locked: 0
+  - name: Obstacles
+    uniqueID: 626356719
+    locked: 0
+  - name: Resources
+    uniqueID: 1838639373
+    locked: 0
+  - name: Buildings
+    uniqueID: 413152260
+    locked: 0
+  - name: Units
+    uniqueID: 678517581
+    locked: 0
+  - name: FogOfWar
+    uniqueID: 192837465
+    locked: 0
+  - name: UI-World
+    uniqueID: 802278867
+    locked: 0
+  m_RenderingLayers:
+  - Default
+  m_MigratedRenderPipelines: []

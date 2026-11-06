@@ -1,0 +1,428 @@
+#if UNITY_EDITOR
+using System.Collections.Generic;
+using NUnit.Framework;
+using RTS.Combat;
+using RTS.Core;
+using RTS.Fog;
+using RTS.Resources;
+using RTS.Units;
+using UnityEngine;
+
+namespace RTS.Tests
+{
+    /// <summary>
+    /// FAZ 2 (Pathfinder), FAZ 3 (Deterministik ResourceSpawner), FAZ 4 (GameActionValidator),
+    /// FAZ 5 (Counter & Iron Weapons Hasar Hesabı) ve FAZ 6 (VisibilityService / Fog of War)
+    /// için kapsamlı NUnit EditMode testleri.
+    /// </summary>
+    [TestFixture]
+    public class RTSEditModeTests
+    {
+        /// <summary>
+        /// Pathfinder testleri için hafif, saf C# IGridProvider gerçeklemesi.
+        /// </summary>
+        private class MockGridProvider : IGridProvider
+        {
+            public Vector2Int MapSize { get; }
+            private readonly HashSet<Vector2Int> blocked = new HashSet<Vector2Int>();
+
+            private static readonly Vector2Int[] Dirs8 = new Vector2Int[]
+            {
+                new Vector2Int(0, 1), new Vector2Int(1, 0), new Vector2Int(0, -1), new Vector2Int(-1, 0),
+                new Vector2Int(1, 1), new Vector2Int(1, -1), new Vector2Int(-1, -1), new Vector2Int(-1, 1)
+            };
+
+            public MockGridProvider(int width, int height)
+            {
+                MapSize = new Vector2Int(width, height);
+            }
+
+            public void SetBlocked(int x, int y, bool isBlocked = true)
+            {
+                Vector2Int c = new Vector2Int(x, y);
+                if (isBlocked) blocked.Add(c);
+                else blocked.Remove(c);
+            }
+
+            public bool IsInBounds(Vector2Int cell)
+            {
+                return cell.x >= 0 && cell.x < MapSize.x && cell.y >= 0 && cell.y < MapSize.y;
+            }
+
+            public bool IsWalkable(Vector2Int cell)
+            {
+                return IsInBounds(cell) && !blocked.Contains(cell);
+            }
+
+            public List<Vector2Int> GetNeighbors(Vector2Int cell)
+            {
+                List<Vector2Int> list = new List<Vector2Int>(8);
+                for (int i = 0; i < Dirs8.Length; i++)
+                {
+                    Vector2Int d = Dirs8[i];
+                    Vector2Int next = cell + d;
+                    if (!IsWalkable(next)) continue;
+
+                    // Çaprazda köşe kesme kontrolü
+                    if (d.x != 0 && d.y != 0)
+                    {
+                        if (!IsWalkable(new Vector2Int(cell.x + d.x, cell.y)) ||
+                            !IsWalkable(new Vector2Int(cell.x, cell.y + d.y)))
+                            continue;
+                    }
+                    list.Add(next);
+                }
+                return list;
+            }
+
+            public Vector2Int GetNearestWalkable(Vector2Int targetCell, int maxRadius = 32)
+            {
+                if (IsWalkable(targetCell)) return targetCell;
+                for (int r = 1; r <= maxRadius; r++)
+                {
+                    Vector2Int best = targetCell;
+                    float bestDist = float.MaxValue;
+                    bool found = false;
+                    for (int dx = -r; dx <= r; dx++)
+                    {
+                        for (int dy = -r; dy <= r; dy++)
+                        {
+                            if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                            Vector2Int cand = new Vector2Int(targetCell.x + dx, targetCell.y + dy);
+                            if (IsWalkable(cand))
+                            {
+                                float d = dx * dx + dy * dy;
+                                if (d < bestDist)
+                                {
+                                    bestDist = d;
+                                    best = cand;
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                    if (found) return best;
+                }
+                return targetCell;
+            }
+        }
+
+        // =====================================================================
+        // FAZ 2: PATHFINDER TESTLERİ
+        // =====================================================================
+
+        [Test]
+        public void Pathfinder_StraightLine_FindsOptimalPath()
+        {
+            MockGridProvider grid = new MockGridProvider(16, 16);
+            Vector2Int start = new Vector2Int(2, 2);
+            Vector2Int target = new Vector2Int(7, 2);
+
+            List<Vector2Int> path = Pathfinder.FindPath(grid, start, target);
+
+            Assert.IsNotNull(path);
+            Assert.AreEqual(5, path.Count, "Düz yatay yolda tam 5 adım olmalı.");
+            Assert.AreEqual(target, path[path.Count - 1]);
+        }
+
+        [Test]
+        public void Pathfinder_ObstacleWall_NavigatesAroundObstacle()
+        {
+            MockGridProvider grid = new MockGridProvider(16, 16);
+            // x=5 boyunca y=0..6 arası duvar ör
+            for (int y = 0; y <= 6; y++)
+            {
+                grid.SetBlocked(5, y, true);
+            }
+
+            Vector2Int start = new Vector2Int(2, 2);
+            Vector2Int target = new Vector2Int(8, 2);
+
+            List<Vector2Int> path = Pathfinder.FindPath(grid, start, target);
+
+            Assert.IsNotNull(path);
+            Assert.IsTrue(path.Count > 0, "Engel etrafından dolaşan bir yol bulunmalı.");
+            Assert.AreEqual(target, path[path.Count - 1]);
+
+            for (int i = 0; i < path.Count; i++)
+            {
+                Assert.IsTrue(grid.IsWalkable(path[i]), $"Yol üzerindeki {path[i]} hücresi yürünebilir olmalı!");
+            }
+        }
+
+        [Test]
+        public void Pathfinder_CompletelyWalledOffStart_ReturnsEmptyPath()
+        {
+            MockGridProvider grid = new MockGridProvider(16, 16);
+            Vector2Int start = new Vector2Int(2, 2);
+            // Başlangıç hücresinin etrafını tamamen kapat
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    grid.SetBlocked(start.x + dx, start.y + dy, true);
+                }
+            }
+
+            List<Vector2Int> path = Pathfinder.FindPath(grid, start, new Vector2Int(10, 10));
+
+            Assert.IsNotNull(path);
+            Assert.AreEqual(0, path.Count, "Ulaşılamaz hedef için boş yol dönmeli.");
+        }
+
+        [Test]
+        public void Pathfinder_DiagonalCornerBlocked_DoesNotCutCorner()
+        {
+            MockGridProvider grid = new MockGridProvider(10, 10);
+            // (2,2)'den (3,3)'e çapraz geçişte (3,2) engelini koy -> köşe kesmemeli!
+            grid.SetBlocked(3, 2, true);
+
+            List<Vector2Int> path = Pathfinder.FindPath(grid, new Vector2Int(2, 2), new Vector2Int(3, 3));
+
+            Assert.IsNotNull(path);
+            Assert.IsTrue(path.Count >= 2, "Köşe kesmeden önce (2,3) sonra (3,3) üzerinden en az 2 adımda gitmeli.");
+            Assert.AreEqual(new Vector2Int(2, 3), path[0]);
+            Assert.AreEqual(new Vector2Int(3, 3), path[1]);
+        }
+
+        // =====================================================================
+        // FAZ 3: DETERMİNİSTİK RESOURCE SPAWNER TESTLERİ
+        // =====================================================================
+
+        [Test]
+        public void ResourceSpawner_SameSeed_ProducesIdenticalLayout()
+        {
+            int seed = 987654321;
+            Vector2Int mapSize = new Vector2Int(64, 64);
+            Vector2Int p1 = new Vector2Int(8, 8);
+            Vector2Int p2 = new Vector2Int(55, 55);
+
+            List<ResourceSpawnEntry> layoutA = ResourceSpawner.GenerateDeterministicLayout(seed, mapSize, p1, p2, _ => true);
+            List<ResourceSpawnEntry> layoutB = ResourceSpawner.GenerateDeterministicLayout(seed, mapSize, p1, p2, _ => true);
+
+            Assert.AreEqual(layoutA.Count, layoutB.Count);
+            Assert.AreEqual(150, layoutA.Count, "120 ağaç + 20 çalı + 10 altın = 150 kaynak düğümü üretilmeli.");
+            Assert.AreEqual(
+                ResourceSpawner.ComputeLayoutChecksum(layoutA),
+                ResourceSpawner.ComputeLayoutChecksum(layoutB),
+                "Aynı seed iki farklı client'ta birebir aynı koordinatları üretmeli.");
+        }
+
+        // =====================================================================
+        // FAZ 4: GAME ACTION VALIDATOR TESTLERİ
+        // =====================================================================
+
+        [Test]
+        public void Validator_InsufficientResources_FailsWithReason()
+        {
+            PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
+            state.CompletedBuildings.Add(BuildingType.Barracks);
+            state.Food = 10; // Spearman için 60 yemek lazım
+            state.Gold = 5;
+
+            ValidationResult res = GameActionValidator.ValidateTrainUnit(state, UnitType.Spearman, 1, BuildingType.Barracks);
+
+            Assert.IsFalse(res.Ok);
+            Assert.IsNotEmpty(res.Reason);
+        }
+
+        [Test]
+        public void Validator_WrongOrMissingBuilding_FailsWithReason()
+        {
+            PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
+            state.CompletedBuildings.Add(BuildingType.TownCenter);
+            // Barracks yokken Spearman eğitilemez
+            ValidationResult missingBuildingRes = GameActionValidator.ValidateTrainUnit(state, UnitType.Spearman, 1, BuildingType.Barracks);
+            Assert.IsFalse(missingBuildingRes.Ok);
+
+            // Barracks varken TownCenter üzerinden Spearman eğitilemez (yanlış bina)
+            state.CompletedBuildings.Add(BuildingType.Barracks);
+            ValidationResult wrongBuildingRes = GameActionValidator.ValidateTrainUnit(state, UnitType.Spearman, 1, BuildingType.TownCenter);
+            Assert.IsFalse(wrongBuildingRes.Ok);
+        }
+
+        [Test]
+        public void Validator_PopulationFull_FailsWithReason()
+        {
+            PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
+            state.CompletedBuildings.Add(BuildingType.TownCenter);
+            state.CurrentPopulation = 10;
+            state.MaxPopulation = 10;
+
+            ValidationResult res = GameActionValidator.ValidateTrainUnit(state, UnitType.Worker, 1, BuildingType.TownCenter);
+
+            Assert.IsFalse(res.Ok);
+            Assert.IsTrue(res.Reason.Contains("Population"));
+        }
+
+        [Test]
+        public void Validator_InvalidTrainCount_FailsWithReason()
+        {
+            PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
+            state.CompletedBuildings.Add(BuildingType.TownCenter);
+            state.Food = 5000;
+            state.MaxPopulation = 100;
+
+            ValidationResult zeroRes = GameActionValidator.ValidateTrainUnit(state, UnitType.Worker, 0, BuildingType.TownCenter);
+            ValidationResult overMaxRes = GameActionValidator.ValidateTrainUnit(state, UnitType.Worker, 25, BuildingType.TownCenter);
+
+            Assert.IsFalse(zeroRes.Ok);
+            Assert.IsFalse(overMaxRes.Ok);
+        }
+
+        [Test]
+        public void Validator_UnknownUnitOrBuilding_FailsWithReason()
+        {
+            PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
+
+            ValidationResult unknownUnit = GameActionValidator.ValidateTrainUnit(state, UnitType.None, 1);
+            ValidationResult unknownBuilding = GameActionValidator.ValidateBuild(state, BuildingType.None, new Vector2Int(10, 10));
+
+            Assert.IsFalse(unknownUnit.Ok);
+            Assert.IsFalse(unknownBuilding.Ok);
+        }
+
+        [Test]
+        public void Validator_ValidRequests_Succeed()
+        {
+            PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
+            state.CompletedBuildings.Add(BuildingType.TownCenter);
+            state.CompletedBuildings.Add(BuildingType.Barracks);
+            state.Wood = 300;
+            state.Food = 300;
+            state.Gold = 300;
+            state.CurrentPopulation = 5;
+            state.MaxPopulation = 15;
+
+            Assert.IsTrue(GameActionValidator.ValidateTrainUnit(state, UnitType.Spearman, 2, BuildingType.Barracks).Ok);
+            Assert.IsTrue(GameActionValidator.ValidateBuild(state, BuildingType.House, new Vector2Int(12, 12), 1).Ok);
+            Assert.IsTrue(GameActionValidator.ValidateMove(state, 3, true, new Vector2Int(20, 20)).Ok);
+            Assert.IsTrue(GameActionValidator.ValidateResearch(state, TechType.IronWeapons, BuildingType.Barracks).Ok);
+        }
+
+        // =====================================================================
+        // FAZ 5: SAVAŞ COUNTER VE TEKNOLOJİ TESTLERİ
+        // =====================================================================
+
+        [Test]
+        public void Combat_CounterBonusAndIronWeapons_CalculatesCorrectly()
+        {
+            // Spearman vs Cavalry -> 8 * 2 = 16 hasar
+            int spearmanVsCav = UnitCombat.CalculateFinalDamagePure(
+                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, true, UnitType.Cavalry, hasIronWeaponsTech: false);
+            Assert.AreEqual(16, spearmanVsCav);
+
+            // Iron Weapons sonrası Spearman vs Cavalry -> 8 * 2 * 1.2 = 19.2 -> 19 hasar
+            int spearmanVsCavIron = UnitCombat.CalculateFinalDamagePure(
+                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, true, UnitType.Cavalry, hasIronWeaponsTech: true);
+            Assert.AreEqual(19, spearmanVsCavIron);
+
+            // Worker Iron Weapons bonusu ALMAMALI (3 hasar sabit kalmalı)
+            int workerWithIron = UnitCombat.CalculateFinalDamagePure(
+                UnitType.Worker, 3, false, UnitType.None, 1.0f, false, UnitType.Spearman, hasIronWeaponsTech: true);
+            Assert.AreEqual(3, workerWithIron);
+
+            // 5 Spearman (toplam 400 HP, vuruş başına 5*16=80 hasar) vs 5 Cavalry (toplam 500 HP, vuruş başına 5*12=60 hasar):
+            int totalSpearmanHp = 5 * 80;
+            int totalCavalryHp = 5 * 100;
+            int spearmanDpsPerVolley = 5 * spearmanVsCav;
+            int cavalryDpsPerVolley = 5 * UnitCombat.CalculateFinalDamagePure(
+                UnitType.Cavalry, 12, true, UnitType.Archer, 2.0f, false, UnitType.Spearman, false);
+
+            while (totalSpearmanHp > 0 && totalCavalryHp > 0)
+            {
+                totalCavalryHp -= spearmanDpsPerVolley;
+                if (totalCavalryHp <= 0) break;
+                totalSpearmanHp -= cavalryDpsPerVolley;
+            }
+
+            Assert.IsTrue(totalSpearmanHp > 0 && totalCavalryHp <= 0, "5 Spearman 5 Cavalry'yi counter çarpanıyla belirgin şekilde yenmeli.");
+        }
+
+        // =====================================================================
+        // FAZ 6: VISIBILITY SERVICE & FOG OF WAR TESTLERİ
+        // =====================================================================
+
+        [Test]
+        public void VisibilityService_PureGridCalculation_ExcludesHiddenAndGroupsVisibleByRegion()
+        {
+            Vector2Int mapSize = new Vector2Int(64, 64);
+            var friendlySources = new List<(Vector2Int cell, int visionRadius)>
+            {
+                (new Vector2Int(8, 8), 5)
+            };
+
+            var enemies = new List<(UnitType unitType, Vector2Int cell)>
+            {
+                (UnitType.Cavalry, new Vector2Int(50, 50)), // Gizli (Hidden)
+                (UnitType.Spearman, new Vector2Int(10, 10)), // Görünür (Visible - SouthWest)
+                (UnitType.Spearman, new Vector2Int(11, 9))   // Görünür (Visible - SouthWest)
+            };
+
+            List<VisibleEnemySummary> visible = VisibilityService.ComputeVisibleEnemiesPure(mapSize, friendlySources, enemies);
+
+            Assert.AreEqual(1, visible.Count, "Gizli Cavalry listede olmamalı, 2 görünür Spearman aynı bölgede gruplanmalı.");
+            Assert.AreEqual(UnitType.Spearman, visible[0].UnitType);
+            Assert.AreEqual(2, visible[0].Count);
+            Assert.AreEqual("SouthWest", visible[0].RegionName);
+        }
+
+        [Test]
+        public void VisibilityService_HiddenEnemy_IsExcludedFromGetVisibleEnemies()
+        {
+            GameObject gridGo = new GameObject("TestGridManager");
+            GridManager gm = gridGo.AddComponent<GridManager>();
+            gm.InitializeForTest(new Vector2Int(64, 64));
+
+            GameObject visGo = new GameObject("TestVisibilityService");
+            VisibilityService vis = visGo.AddComponent<VisibilityService>();
+            vis.InitializeGrid(new Vector2Int(64, 64));
+
+            UnitData workerData = ScriptableObject.CreateInstance<UnitData>();
+            workerData.unitType = UnitType.Worker;
+            workerData.visionRadius = 5;
+            workerData.maxHealth = 40;
+
+            UnitData enemyCavData = ScriptableObject.CreateInstance<UnitData>();
+            enemyCavData.unitType = UnitType.Cavalry;
+            enemyCavData.visionRadius = 7;
+            enemyCavData.maxHealth = 100;
+
+            // Oyuncu 1 birimi (8, 8) konumunda
+            GameObject p1UnitGo = new GameObject("P1_Worker");
+            p1UnitGo.transform.position = new Vector3(8.5f, 8.5f, 0f);
+            Unit p1Unit = p1UnitGo.AddComponent<Unit>();
+            p1Unit.InitializeForTest(workerData, 1);
+
+            // Oyuncu 2 (düşman) birimi (50, 50) konumunda (görüş alanı dışında - Hidden)
+            GameObject p2EnemyGo = new GameObject("P2_Cavalry_Hidden");
+            p2EnemyGo.transform.position = new Vector3(50.5f, 50.5f, 0f);
+            Unit p2Enemy = p2EnemyGo.AddComponent<Unit>();
+            p2Enemy.InitializeForTest(enemyCavData, 2);
+
+            vis.RecalculateVisibility(1);
+
+            List<VisibleEnemySummary> visibleSummary = vis.GetVisibleEnemies(1);
+            Assert.AreEqual(0, visibleSummary.Count, "Görüş alanı dışındaki gizli düşman GetVisibleEnemies listesinde kesinlikle yer almamalı!");
+
+            // Şimdi düşmanı Oyuncu 1'in görüş alanına (10, 10) sokalım
+            p2EnemyGo.transform.position = new Vector3(10.5f, 10.5f, 0f);
+            vis.RecalculateVisibility(1);
+
+            List<VisibleEnemySummary> visibleAfterMove = vis.GetVisibleEnemies(1);
+            Assert.AreEqual(1, visibleAfterMove.Count, "Görüş alanına giren düşman GetVisibleEnemies listesinde dönmeli!");
+            Assert.AreEqual(UnitType.Cavalry, visibleAfterMove[0].UnitType);
+            Assert.AreEqual(1, visibleAfterMove[0].Count);
+            Assert.AreEqual("SouthWest", visibleAfterMove[0].RegionName);
+
+            Object.DestroyImmediate(p1UnitGo);
+            Object.DestroyImmediate(p2EnemyGo);
+            Object.DestroyImmediate(visGo);
+            Object.DestroyImmediate(gridGo);
+            Object.DestroyImmediate(workerData);
+            Object.DestroyImmediate(enemyCavData);
+        }
+    }
+}
+#endif

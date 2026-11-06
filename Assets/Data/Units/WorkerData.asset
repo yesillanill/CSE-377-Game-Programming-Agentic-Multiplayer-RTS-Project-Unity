@@ -1,0 +1,41 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f08f277575c37e54c8b49cfd86dcf26e, type: 3}
+  m_Name: WorkerData
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.UnitData
+  unitType: 1
+  unitName: Worker
+  sprite: {fileID: -3368838477019421674, guid: 2a50be4934ff0ac42a10b9d466207bbf, type: 3}
+  redTeamSprite: {fileID: 8475675309031308109, guid: d3274d050aea44f49967de2725749380, type: 3}
+  resourcePrefabPath: Units/Worker
+  woodCost: 0
+  foodCost: 50
+  goldCost: 0
+  populationCost: 1
+  trainingTime: 4
+  trainedAt: 1
+  maxHealth: 40
+  attackDamage: 3
+  moveSpeed: 2.5
+  attackRange: 1
+  attackCooldown: 1
+  visionRadius: 5
+  hasCounterBonus: 0
+  strongAgainst: 0
+  counterMultiplier: 1
+  isInfantry: 0
+  canGatherAndBuild: 1
+  gatherCapacity: 10
+  gatherAmountPerTick: 2
+  gatherCapacity: 30
+  gatherAmountPerTick: 10
+  gatherTickInterval: 0.8

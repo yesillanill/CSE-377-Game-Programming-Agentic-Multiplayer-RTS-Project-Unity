@@ -40,6 +40,14 @@ MonoBehaviour:
   - DestroySpaceship
   - Fire
   - RespawnSpaceship
+  - RPC_BroadcastMatchResult
+  - RPC_ReportTownCenterDestroyedToMaster
+  - RPC_RequestDamageOnOwner
+  - RPC_RequestHarvestOnMaster
+  - RPC_RequestPlayAgainOnMaster
+  - RPC_SyncConstruction
+  - RPC_SyncHealth
+  - RPC_SyncNodeAmount
   DisableAutoOpenWizard: 1
   ShowSettings: 1
   DevRegionSetOnce: 0

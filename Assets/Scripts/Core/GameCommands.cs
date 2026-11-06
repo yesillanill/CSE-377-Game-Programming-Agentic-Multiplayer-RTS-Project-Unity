@@ -1,0 +1,399 @@
+using System;
+using System.Collections.Generic;
+using Photon.Pun;
+using RTS.Buildings;
+using RTS.Combat;
+using RTS.Resources;
+using RTS.Units;
+using UnityEngine;
+
+namespace RTS.Core
+{
+    /// <summary>
+    /// Tüm oyun aksiyonlarının geçtiği tek statik kapı (Kural 3):
+    /// RequestMove, RequestAttack, RequestGather, RequestBuild, RequestTrainUnit, RequestResearch.
+    /// UI ve girdi sistemleri doğrudan birim/bina metotlarını çağırmaz, yalnızca bu sınıfı kullanır.
+    /// Her istek önce GameActionValidator ile doğrulanır; reddedilirse loglanır ve HUD'a olay fırlatılır (FAZ 4).
+    /// </summary>
+    public static class GameCommands
+    {
+        /// <summary>
+        /// Bir komut doğrulamadan geçemediğinde HUD'da kısa uyarı göstermek için tetiklenir.
+        /// </summary>
+        public static event Action<string> OnActionRejected;
+
+        public static bool CommandsLocked { get; set; } = false;
+
+        private static bool CheckMatchLock()
+        {
+            if (CommandsLocked || (RTS.Networking.MatchManager.Instance != null && RTS.Networking.MatchManager.Instance.IsMatchEnded))
+            {
+                Reject("Match has ended, commands are locked.");
+                return true;
+            }
+            return false;
+        }
+
+        private static ValidationResult Reject(string reason)
+        {
+            Debug.LogWarning($"[GameCommands] Command Rejected: {reason}");
+            OnActionRejected?.Invoke(reason);
+            return ValidationResult.Fail(reason);
+        }
+
+        private static PlayerState GetCurrentPlayerState(int extraQueuedPop = 0)
+        {
+            if (ResourceManager.Instance != null)
+            {
+                return ResourceManager.Instance.BuildLocalPlayerState(extraQueuedPop);
+            }
+            return PlayerState.CreateWithDefaultCatalog(1);
+        }
+
+        /// <summary>
+        /// 1. HAREKET KOMUTU (RequestMove):
+        /// Seçili birimleri spiral formasyonla hedef dünya konumuna/hücresine dağıtır (FAZ 2).
+        /// </summary>
+        public static ValidationResult RequestMove(List<Unit> units, Vector2 targetWorldPos)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (units == null || units.Count == 0)
+                return Reject("No units selected to move.");
+
+            PlayerState state = GetCurrentPlayerState();
+            bool allOwned = true;
+            for (int i = 0; i < units.Count; i++)
+            {
+                if (units[i] == null || !units[i].IsMine)
+                {
+                    allOwned = false;
+                    break;
+                }
+            }
+
+            Vector2Int centerCell = GridManager.Instance != null
+                ? GridManager.Instance.WorldToCell(targetWorldPos)
+                : new Vector2Int(Mathf.FloorToInt(targetWorldPos.x), Mathf.FloorToInt(targetWorldPos.y));
+
+            ValidationResult validation = GameActionValidator.ValidateMove(state, units.Count, allOwned, centerCell);
+            if (!validation.Ok)
+                return Reject(validation.Reason);
+
+            List<Vector2Int> formationCells = UnitMovement.ComputeSpiralFormationCells(centerCell, units.Count);
+
+            for (int i = 0; i < units.Count; i++)
+            {
+                Unit u = units[i];
+                if (u == null || !u.IsAlive) continue;
+
+                // Aktif toplama veya saldırı görevini temizle
+                WorkerGatherer gatherer = u.GetComponent<WorkerGatherer>();
+                if (gatherer != null)
+                {
+                    gatherer.CancelJobs();
+                    gatherer.NotifyPlayerMoveCommand();
+                }
+
+                UnitCombat combat = u.GetComponent<UnitCombat>();
+                if (combat != null) combat.ClearTarget();
+
+                UnitMovement mv = u.GetComponent<UnitMovement>();
+                if (mv != null)
+                {
+                    mv.MoveToCell(formationCells[i], changeUnitStateToMoving: true, reserveCell: true);
+                }
+            }
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 2. SALDIRI KOMUTU (RequestAttack):
+        /// Seçili birimleri görünür bir düşman birim veya binasına saldırmaya yönlendirir (FAZ 5 & FAZ 6).
+        /// </summary>
+        public static ValidationResult RequestAttack(List<Unit> attackers, ISelectable target)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (attackers == null || attackers.Count == 0)
+                return Reject("No units selected to attack.");
+            if (target == null)
+                return Reject("Invalid attack target.");
+
+            PlayerState state = GetCurrentPlayerState();
+            bool allOwned = true;
+            for (int i = 0; i < attackers.Count; i++)
+            {
+                if (attackers[i] == null || !attackers[i].IsMine)
+                {
+                    allOwned = false;
+                    break;
+                }
+            }
+
+            ValidationResult validation = GameActionValidator.ValidateAttack(
+                state,
+                attackers.Count,
+                allOwned,
+                target.OwnerId,
+                target.GridCell,
+                target.IsAlive);
+
+            if (!validation.Ok)
+                return Reject(validation.Reason);
+
+            for (int i = 0; i < attackers.Count; i++)
+            {
+                Unit u = attackers[i];
+                if (u == null || !u.IsAlive) continue;
+
+                UnitCombat combat = u.GetComponent<UnitCombat>();
+                if (combat != null)
+                {
+                    combat.SetAttackTarget(target);
+                }
+            }
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 3. KAYNAK TOPLAMA KOMUTU (RequestGather):
+        /// Seçili işçileri (Worker) belirtilen kaynak düğümünden toplamaya yönlendirir (FAZ 3).
+        /// </summary>
+        public static ValidationResult RequestGather(List<Unit> workers, ResourceNode node)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (workers == null || workers.Count == 0)
+                return Reject("No Worker selected to gather resources.");
+            if (node == null)
+                return Reject("Invalid resource node.");
+
+            List<WorkerGatherer> gatherers = new List<WorkerGatherer>();
+            bool allOwned = true;
+            for (int i = 0; i < workers.Count; i++)
+            {
+                Unit u = workers[i];
+                if (u == null) continue;
+                if (!u.IsMine)
+                {
+                    allOwned = false;
+                    break;
+                }
+                WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+                if (wg != null) gatherers.Add(wg);
+            }
+
+            PlayerState state = GetCurrentPlayerState();
+            ValidationResult validation = GameActionValidator.ValidateGather(
+                state,
+                gatherers.Count,
+                allOwned,
+                !node.IsDepleted);
+
+            if (!validation.Ok)
+                return Reject(validation.Reason);
+
+            for (int i = 0; i < gatherers.Count; i++)
+            {
+                gatherers[i].StartGathering(node);
+            }
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 4. BİNA İNŞA KOMUTU (RequestBuild):
+        /// Doğrulamadan geçerse maliyeti düşer, binayı inşa halinde (isConstructed=false) oluşturur ve
+        /// seçili Worker'ları binayı inşa etmeye gönderir (FAZ 4).
+        /// </summary>
+        public static ValidationResult RequestBuild(List<Unit> workers, BuildingType buildingType, Vector2Int originCell)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (workers == null || workers.Count == 0)
+                return Reject("At least one Worker must be selected to build.");
+
+            int workerOwner = workers[0] != null ? workers[0].OwnerId : -1;
+            PlayerState state = GetCurrentPlayerState();
+
+            ValidationResult validation = GameActionValidator.ValidateBuild(state, buildingType, originCell, workerOwner);
+            if (!validation.Ok)
+                return Reject(validation.Reason);
+
+            BuildingData bData = ResourceManager.Instance != null ? ResourceManager.Instance.GetBuildingData(buildingType) : null;
+            int woodCost = bData != null ? bData.woodCost : state.KnownBuildings[buildingType].WoodCost;
+            int foodCost = bData != null ? bData.foodCost : state.KnownBuildings[buildingType].FoodCost;
+            int goldCost = bData != null ? bData.goldCost : state.KnownBuildings[buildingType].GoldCost;
+            Vector2Int footprint = bData != null ? bData.footprint : state.KnownBuildings[buildingType].Footprint;
+
+            if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(woodCost, foodCost, goldCost))
+            {
+                return Reject("Not enough resources to build.");
+            }
+
+            // Binanın dünya merkezini hesapla
+            Vector2 worldCenter = new Vector2(
+                originCell.x + footprint.x * 0.5f,
+                originCell.y + footprint.y * 0.5f);
+
+            string prefabPath = bData != null && !string.IsNullOrEmpty(bData.resourcePrefabPath)
+                ? bData.resourcePrefabPath
+                : $"Buildings/{buildingType}";
+
+            int localOwnerId = ResourceManager.LocalPlayerActorNumber;
+            GameObject buildingGo = null;
+
+            if (PhotonNetwork.InRoom)
+            {
+                buildingGo = PhotonNetwork.Instantiate(
+                    prefabPath,
+                    new Vector3(worldCenter.x, worldCenter.y, 0f),
+                    Quaternion.identity,
+                    0,
+                    new object[] { localOwnerId, false, originCell.x, originCell.y });
+            }
+            else
+            {
+                GameObject prefab = UnityEngine.Resources.Load<GameObject>(prefabPath);
+                if (prefab != null)
+                {
+                    buildingGo = UnityEngine.Object.Instantiate(prefab, new Vector3(worldCenter.x, worldCenter.y, 0f), Quaternion.identity);
+                    Building bComp = buildingGo.GetComponent<Building>();
+                    if (bComp != null)
+                        bComp.InitializeForTest(bData, localOwnerId, originCell, constructed: false);
+                }
+            }
+
+            if (buildingGo != null)
+            {
+                Building newBuilding = buildingGo.GetComponent<Building>();
+                if (newBuilding != null)
+                {
+                    RequestAssistBuild(workers, newBuilding);
+                }
+            }
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// Sağ tıkla kendi tamamlanmamış binasına tıkladığında seçili işçileri inşaata yönlendirir (FAZ 2 & FAZ 4).
+        /// </summary>
+        public static ValidationResult RequestAssistBuild(List<Unit> workers, Building unfinishedBuilding)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (unfinishedBuilding == null || !unfinishedBuilding.IsAlive)
+                return Reject("Invalid building.");
+            if (!unfinishedBuilding.IsMine)
+                return Reject("You can only construct your own buildings.");
+            if (unfinishedBuilding.IsConstructed)
+                return Reject("This building is already constructed.");
+
+            int sentCount = 0;
+            for (int i = 0; i < workers.Count; i++)
+            {
+                Unit u = workers[i];
+                if (u == null || !u.IsAlive || !u.IsMine) continue;
+                WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+                if (wg != null)
+                {
+                    wg.StartBuilding(unfinishedBuilding);
+                    sentCount++;
+                }
+            }
+
+            if (sentCount == 0)
+                return Reject("No selected Worker found to construct.");
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 5. BİRİM EĞİTİM KOMUTU (RequestTrainUnit):
+        /// Seçili binada birim üretimini doğrular, kaynağı düşer ve üretim kuyruğuna ekler (FAZ 4).
+        /// </summary>
+        public static ValidationResult RequestTrainUnit(Building producerBuilding, UnitType unitType, int count = 1)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (producerBuilding == null)
+                return Reject("No building selected for training.");
+
+            if (producerBuilding.TrainingQueue.Count + count > Building.MaxTrainingQueueSize)
+            {
+                return Reject($"Training queue is full! (Max {Building.MaxTrainingQueueSize})");
+            }
+
+            // Kuyruktaki bekleyen birimlerin nüfus yükünü de hesaba kat
+            int queuedPop = producerBuilding.TrainingQueue.Count;
+            PlayerState state = GetCurrentPlayerState(queuedPop);
+
+            BuildingType bType = producerBuilding.Data != null ? producerBuilding.Data.buildingType : BuildingType.None;
+            ValidationResult validation = GameActionValidator.ValidateTrainUnit(
+                state,
+                unitType,
+                count,
+                bType,
+                producerBuilding.IsConstructed,
+                producerBuilding.OwnerId);
+
+            if (!validation.Ok)
+                return Reject(validation.Reason);
+
+            UnitSpec spec = state.KnownUnits[unitType];
+            int totalWood = spec.WoodCost * count;
+            int totalFood = spec.FoodCost * count;
+            int totalGold = spec.GoldCost * count;
+
+            if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(totalWood, totalFood, totalGold))
+            {
+                return Reject("Not enough resources!");
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                producerBuilding.EnqueueUnitTraining(unitType);
+            }
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 6. TEKNOLOJİ ARAŞTIRMA KOMUTU (RequestResearch):
+        /// Seçili binada teknoloji araştırmasını doğrular, maliyeti düşer ve ResearchManager'ı başlatır (FAZ 5).
+        /// </summary>
+        public static ValidationResult RequestResearch(Building researcherBuilding, TechType techType)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (researcherBuilding == null)
+                return Reject("No building selected for research.");
+            if (!researcherBuilding.IsMine || !researcherBuilding.IsConstructed)
+                return Reject("Building must belong to you and be completed.");
+
+            PlayerState state = GetCurrentPlayerState();
+            BuildingType bType = researcherBuilding.Data != null ? researcherBuilding.Data.buildingType : BuildingType.None;
+            bool alreadyResearching = ResearchManager.Instance != null && ResearchManager.Instance.IsResearching;
+
+            ValidationResult validation = GameActionValidator.ValidateResearch(
+                state,
+                techType,
+                bType,
+                alreadyResearching);
+
+            if (!validation.Ok)
+                return Reject(validation.Reason);
+
+            TechSpec spec = state.KnownTechs[techType];
+            if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(spec.WoodCost, spec.FoodCost, spec.GoldCost))
+            {
+                return Reject("Not enough resources for research!");
+            }
+
+            if (ResearchManager.Instance != null)
+            {
+                ResearchManager.Instance.StartResearch(techType);
+            }
+
+            return ValidationResult.Success();
+        }
+    }
+}
+

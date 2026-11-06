@@ -1,0 +1,270 @@
+using System;
+using ExitGames.Client.Photon;
+using Photon.Pun;
+using Photon.Realtime;
+using RTS.Combat;
+using RTS.Core;
+using RTS.Fog;
+using RTS.Resources;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace RTS.Networking
+{
+    /// <summary>
+    /// Oyun sahnesinin başlangıç akışını yöneten sınıf (FAZ 1, FAZ 3, Kural 7 & Kural 11).
+    /// - Sahne doğrudan Editor'de tek başına açıldıysa (Photon bağlı değilse) otomatik olarak
+    ///   PhotonNetwork.OfflineMode = true açar ve test odası kurar (Kural 11).
+    /// - Master Client ortak int seed üretip oda Custom Property ("MapSeed") ile tüm client'lara dağıtır (Kural 7).
+    /// - Seed hazır olunca önce ResourceSpawner, ardından PlayerSpawner çalıştırılır.
+    /// </summary>
+    public class GameBootstrap : MonoBehaviourPunCallbacks
+    {
+        public const string MapSeedPropertyKey = "MapSeed";
+
+        public static GameBootstrap Instance { get; private set; }
+
+        [Header("Referanslar")]
+        [SerializeField] private PlayerSpawner playerSpawner;
+        [SerializeField] private ResourceSpawner resourceSpawner;
+
+        [Header("Test Ayarları")]
+        [SerializeField] private int fallbackDeterministicSeed = 20260377;
+
+        private bool matchInitialized = false;
+
+        private void Awake()
+        {
+            Instance = this;
+            GameCommands.CommandsLocked = false;
+
+            if (playerSpawner == null) playerSpawner = FindAnyObjectByType<PlayerSpawner>();
+            if (resourceSpawner == null) resourceSpawner = FindAnyObjectByType<ResourceSpawner>();
+        }
+
+        private void Start()
+        {
+            // Kural 11: Sahne doğrudan açıldıysa ve Photon'a bağlı değilsek OfflineMode aktif et
+            if (!PhotonNetwork.IsConnected)
+            {
+                Debug.Log("[GameBootstrap] Photon bağlantısı yok -> OfflineMode etkinleştiriliyor (Kural 11).");
+                PhotonNetwork.OfflineMode = true;
+                PhotonNetwork.CreateRoom("OfflineTestRoom", new RoomOptions { MaxPlayers = 2 });
+                return;
+            }
+
+            if (PhotonNetwork.InRoom)
+            {
+                EnsureSeedAndInitialize();
+            }
+            else if (PhotonNetwork.IsConnectedAndReady)
+            {
+                PhotonNetwork.JoinOrCreateRoom("DebugRoom", new RoomOptions { MaxPlayers = 2 }, TypedLobby.Default);
+            }
+        }
+
+        /// <summary>
+        /// Photon callback: OfflineMode veya doğrudan oda kurulumu tamamlandığında yerel client'ta çalışır.
+        /// </summary>
+        public override void OnJoinedRoom()
+        {
+            Debug.Log($"[GameBootstrap] Odaya katılındı. ActorNumber={PhotonNetwork.LocalPlayer.ActorNumber}, OfflineMode={PhotonNetwork.OfflineMode}");
+            EnsureSeedAndInitialize();
+        }
+
+        /// <summary>
+        /// Photon callback: Master Client oda özelliklerine "MapSeed" yazdığında odadaki tüm client'larda tetiklenir.
+        /// </summary>
+        public override void OnRoomPropertiesUpdate(Hashtable propertiesThatChanged)
+        {
+            if (propertiesThatChanged != null && propertiesThatChanged.ContainsKey(MapSeedPropertyKey))
+            {
+                TryInitializeWithRoomSeed();
+            }
+        }
+
+        private void EnsureSeedAndInitialize()
+        {
+            if (matchInitialized) return;
+
+            if (PhotonNetwork.CurrentRoom != null &&
+                PhotonNetwork.CurrentRoom.CustomProperties != null &&
+                PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(MapSeedPropertyKey, out object existingSeedObj) &&
+                existingSeedObj is int)
+            {
+                TryInitializeWithRoomSeed();
+                return;
+            }
+
+            // Kural 7: Master Client ortak int seed üretir ve oda Custom Property ile dağıtır
+            if (PhotonNetwork.IsMasterClient || PhotonNetwork.OfflineMode)
+            {
+                int generatedSeed = Environment.TickCount ^ fallbackDeterministicSeed;
+                if (generatedSeed == 0) generatedSeed = fallbackDeterministicSeed;
+
+                if (PhotonNetwork.CurrentRoom != null)
+                {
+                    Hashtable props = new Hashtable { { MapSeedPropertyKey, generatedSeed } };
+                    PhotonNetwork.CurrentRoom.SetCustomProperties(props);
+                }
+
+                InitializeWorld(generatedSeed);
+            }
+        }
+
+        private void TryInitializeWithRoomSeed()
+        {
+            if (matchInitialized || PhotonNetwork.CurrentRoom == null) return;
+
+            if (PhotonNetwork.CurrentRoom.CustomProperties != null &&
+                PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(MapSeedPropertyKey, out object seedObj) &&
+                seedObj is int roomSeed)
+            {
+                InitializeWorld(roomSeed);
+            }
+        }
+
+        private void InitializeWorld(int seed)
+        {
+            if (matchInitialized) return;
+            matchInitialized = true;
+
+            if (playerSpawner == null) playerSpawner = FindAnyObjectByType<PlayerSpawner>();
+            if (resourceSpawner == null) resourceSpawner = FindAnyObjectByType<ResourceSpawner>();
+
+            Vector2Int p1Cell = playerSpawner != null ? playerSpawner.GetStartCell(1) : new Vector2Int(8, 8);
+            Vector2Int p2Cell = playerSpawner != null ? playerSpawner.GetStartCell(2) : new Vector2Int(55, 55);
+
+            // 1. Önce ortak seed ile kaynak düğümlerini oluştur
+            if (resourceSpawner != null)
+            {
+                resourceSpawner.SpawnResourcesWithSeed(seed, p1Cell, p2Cell);
+            }
+
+            // 2. Ardından yerel oyuncunun TownCenter + 3 Worker + 2 Spearman birimlerini doğur
+            if (playerSpawner != null)
+            {
+                playerSpawner.SpawnLocalPlayerInitialEntities();
+            }
+
+            // 3. Görünürlük servisini hemen bir kez çalıştır
+            if (VisibilityService.Instance != null)
+            {
+                VisibilityService.Instance.RecalculateVisibility(ResourceManager.LocalPlayerActorNumber);
+            }
+        }
+
+        /// <summary>
+        /// Sahne yüklendiğinde yöneticiler hiyerarşide yoksa çalışma zamanında otomatik oluşturan fallback mekanizması.
+        /// </summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        private static void AutoEnsureRuntimeSystems()
+        {
+            Scene activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if (activeScene.name != "Game" && activeScene.name != "MedievelScene")
+            {
+                return;
+            }
+
+            if (Instance != null) return;
+
+            Debug.Log("[GameBootstrap] Sahnede RTS yöneticileri tespit edilemedi; çalışma zamanında otomatik oluşturuluyor...");
+            GameObject root = new GameObject("RTS_RuntimeSystems");
+
+            // 1. GridManager
+            Grid grid = FindAnyObjectByType<Grid>();
+            if (grid != null)
+            {
+                GridManager gm = root.AddComponent<GridManager>();
+                Transform groundTr = grid.transform.Find("Ground");
+                Transform obstaclesTr = grid.transform.Find("Obstacles");
+                UnityEngine.Tilemaps.Tilemap groundTm = groundTr != null ? groundTr.GetComponent<UnityEngine.Tilemaps.Tilemap>() : null;
+                UnityEngine.Tilemaps.Tilemap obstaclesTm = obstaclesTr != null ? obstaclesTr.GetComponent<UnityEngine.Tilemaps.Tilemap>() : null;
+                gm.SetTilemaps(groundTm, obstaclesTm);
+            }
+
+            // 2. CameraController
+            Camera mainCam = Camera.main;
+            if (mainCam != null && mainCam.GetComponent<CameraController>() == null)
+            {
+                mainCam.gameObject.AddComponent<CameraController>();
+            }
+
+            // 3. SelectionManager
+            SelectionManager selMgr = root.AddComponent<SelectionManager>();
+            GameObject hudCanvas = GameObject.Find("HUD_Canvas");
+            if (hudCanvas != null)
+            {
+                Transform selBoxTr = hudCanvas.transform.Find("SelectionBox");
+                if (selBoxTr == null)
+                {
+                    GameObject sbGo = new GameObject("SelectionBox", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Image));
+                    sbGo.transform.SetParent(hudCanvas.transform, false);
+                    UnityEngine.UI.Image img = sbGo.GetComponent<UnityEngine.UI.Image>();
+                    img.color = new Color(0.25f, 0.85f, 0.35f, 0.25f);
+                    img.raycastTarget = false;
+                    sbGo.SetActive(false);
+                    selBoxTr = sbGo.transform;
+                }
+                selMgr.SetSelectionBoxReferences(selBoxTr as RectTransform, hudCanvas.GetComponent<Canvas>());
+            }
+
+            // 4. CommandInput
+            root.AddComponent<CommandInput>();
+
+            // 5. Start Points & PlayerSpawner
+            Transform p1 = GameObject.Find("StartPoint_P1")?.transform;
+            if (p1 == null)
+            {
+                p1 = new GameObject("StartPoint_P1").transform;
+                p1.position = new Vector3(8.5f, 8.5f, 0f);
+            }
+            Transform p2 = GameObject.Find("StartPoint_P2")?.transform;
+            if (p2 == null)
+            {
+                p2 = new GameObject("StartPoint_P2").transform;
+                p2.position = new Vector3(55.5f, 55.5f, 0f);
+            }
+            PlayerSpawner spawner = root.AddComponent<PlayerSpawner>();
+            spawner.SetStartPoints(p1, p2);
+
+            // 6. ResourceSpawner
+            PhotonView resPv = root.AddComponent<PhotonView>();
+            resPv.ViewID = 901;
+            ResourceSpawner resSpawner = root.AddComponent<ResourceSpawner>();
+
+            // 7. ResourceManager
+            root.AddComponent<ResourceManager>();
+
+            // 8. ResearchManager
+            root.AddComponent<ResearchManager>();
+
+            // 9. VisibilityService
+            root.AddComponent<VisibilityService>();
+
+            // 10. FogOfWarRenderer
+            GameObject fogGo = new GameObject("FogOfWarRenderer", typeof(SpriteRenderer), typeof(FogOfWarRenderer));
+            SpriteRenderer fogSr = fogGo.GetComponent<SpriteRenderer>();
+            fogSr.sortingLayerName = "FogOfWar";
+            fogSr.sortingOrder = 100;
+
+            // 11. MatchManager
+            PhotonView matchPv = root.AddComponent<PhotonView>();
+            matchPv.ViewID = 902;
+            root.AddComponent<MatchManager>();
+
+            // 12. HUDController
+            if (hudCanvas != null)
+            {
+                RTS.UI.HUDController hud = hudCanvas.GetComponent<RTS.UI.HUDController>();
+                if (hud == null) hud = hudCanvas.AddComponent<RTS.UI.HUDController>();
+                hud.AutoBindHUDByNames();
+            }
+
+            // 13. GameBootstrap
+            GameBootstrap bootstrap = root.AddComponent<GameBootstrap>();
+            bootstrap.playerSpawner = spawner;
+            bootstrap.resourceSpawner = resSpawner;
+        }
+    }
+}

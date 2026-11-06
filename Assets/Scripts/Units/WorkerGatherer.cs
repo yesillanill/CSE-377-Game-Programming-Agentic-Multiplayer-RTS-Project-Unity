@@ -1,0 +1,592 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Photon.Pun;
+using RTS.Buildings;
+using RTS.Core;
+using RTS.Resources;
+using TMPro;
+using UnityEngine;
+
+namespace RTS.Units
+{
+    /// <summary>
+    /// İşçi (Worker) biriminin kaynak toplama döngüsünü (Gather -> TownCenter Deposit -> Loop),
+    /// kaynağa yaklaştığında otomatik toplama davranışını ve bina inşa etme (Build) görevlerini yürüten sınıf (FAZ 3 & FAZ 4).
+    /// </summary>
+    [RequireComponent(typeof(Unit))]
+    [RequireComponent(typeof(UnitMovement))]
+    public class WorkerGatherer : MonoBehaviourPun
+    {
+        private enum GatherStage
+        {
+            None,
+            MovingToNode,
+            HarvestingAtNode,
+            MovingToDropOff,
+            MovingToBuildSite,
+            ConstructingBuilding
+        }
+
+        private Unit unit;
+        private UnitMovement movement;
+
+        private GatherStage stage = GatherStage.None;
+        private ResourceNode targetNode;
+        private ResourceType activeResourceType = ResourceType.Wood;
+        private int carriedAmount = 0;
+        private float gatherTimer = 0f;
+        private float repathTimer = 0f;
+        private float autoGatherCheckTimer = 0.2f;
+        private bool hasReceivedMoveOrGatherCommand = false;
+        private Vector2 lastNodePosition;
+
+        private Building targetBuildingToConstruct;
+
+        public event Action<WorkerGatherer> OnGatherStateChanged;
+
+        private const float HarvestContactDistance = 0.35f;
+        private const float HarvestReachThreshold = 0.45f;
+        private const float FinalApproachDistance = 1.55f;
+
+        public int CarriedAmount => carriedAmount;
+        public int MaxCapacity => MaxCarryCapacity;
+        public ResourceType ActiveResourceType => activeResourceType;
+        public bool IsActivelyGathering => stage == GatherStage.MovingToNode ||
+                                           stage == GatherStage.HarvestingAtNode ||
+                                           stage == GatherStage.MovingToDropOff;
+
+        private int MaxCarryCapacity => 30;
+
+        private int HarvestPerTick => ResourceNode.AmountPerGather;
+
+        private float HarvestInterval => unit != null && unit.Data != null && unit.Data.gatherTickInterval > 0.05f
+            ? unit.Data.gatherTickInterval
+            : 0.8f;
+
+        private void Awake()
+        {
+            unit = GetComponent<Unit>();
+            movement = GetComponent<UnitMovement>();
+        }
+
+        private void Update()
+        {
+            if (unit == null || !unit.IsAlive || !unit.IsMine)
+                return;
+
+            // Eğer birim dışarıdan başka bir duruma (Moving/Idle/Attacking) geçirildiyse aktif toplama/inşayı iptal et
+            if (stage != GatherStage.None &&
+                unit.State != UnitState.Gathering &&
+                unit.State != UnitState.Building)
+            {
+                ResetVisualScale();
+                stage = GatherStage.None;
+                targetNode = null;
+                targetBuildingToConstruct = null;
+            }
+
+            if (stage == GatherStage.None)
+            {
+                ResetVisualScale();
+
+                // Oyuncu işçiyi bir kaynağın yanına yürüttüğünde (veya işçi kaynağın dibinde Idle kaldığında)
+                // otomatik olarak o kaynağı toplamaya başla
+                if (unit.State == UnitState.Idle && !movement.IsMoving)
+                {
+                    autoGatherCheckTimer -= Time.deltaTime;
+                    if (autoGatherCheckTimer <= 0f)
+                    {
+                        autoGatherCheckTimer = 0.2f;
+                        TryAutoAcquireNearbyResource();
+                    }
+                }
+                return;
+            }
+
+            if (stage != GatherStage.HarvestingAtNode)
+            {
+                ResetVisualScale();
+            }
+
+            switch (stage)
+            {
+                case GatherStage.MovingToNode:
+                    TickMovingToNode();
+                    break;
+                case GatherStage.HarvestingAtNode:
+                    TickHarvestingAtNode();
+                    break;
+                case GatherStage.MovingToDropOff:
+                    TickMovingToDropOff();
+                    break;
+                case GatherStage.MovingToBuildSite:
+                    TickMovingToBuildSite();
+                    break;
+                case GatherStage.ConstructingBuilding:
+                    TickConstructingBuilding();
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// Oyuncu işçiye hareket komutu verdiğinde çağrılır; işçi hedefe vardığında yakınında kaynak varsa otomatik toplar.
+        /// </summary>
+        public void NotifyPlayerMoveCommand()
+        {
+            hasReceivedMoveOrGatherCommand = true;
+            autoGatherCheckTimer = 0.1f;
+        }
+
+        private void TryAutoAcquireNearbyResource()
+        {
+            if (ResourceSpawner.Instance == null)
+                return;
+
+            // Oyuncu henüz hiçbir komut vermediyse yalnızca çok yakındaki (1.35 birim) kaynağa tutun,
+            // oyuncu işçiyi hareket ettirdiyse 2.0 birim yarıçap içindeki en yakın görünür kaynağı otomatik hedefle ve dibine gir.
+            float maxAutoRadius = hasReceivedMoveOrGatherCommand ? 2.0f : 1.35f;
+            float bestDistSq = maxAutoRadius * maxAutoRadius;
+            ResourceNode nearestNode = null;
+            Vector2 myPos = transform.position;
+
+            foreach (KeyValuePair<int, ResourceNode> kvp in ResourceSpawner.Instance.ActiveNodes)
+            {
+                ResourceNode node = kvp.Value;
+                if (node == null || node.IsDepleted || !node.IsRevealed)
+                    continue;
+
+                float dSq = ((Vector2)node.transform.position - myPos).sqrMagnitude;
+                if (dSq <= bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    nearestNode = node;
+                }
+            }
+
+            if (nearestNode != null)
+            {
+                StartGathering(nearestNode);
+            }
+        }
+
+        /// <summary>
+        /// GameCommands.RequestGather veya otomatik yakın kaynak algılama tarafından çağrılır.
+        /// İşçi kaynağın tam dibine (HarvestReachThreshold <= 0.45f) girene kadar yürür, sonra toplamaya başlar.
+        /// </summary>
+        public void StartGathering(ResourceNode node)
+        {
+            if (unit == null || !unit.IsMine || node == null || node.IsDepleted)
+                return;
+
+            hasReceivedMoveOrGatherCommand = true;
+
+            // Zaten aynı düğümü topluyorsak zamanlayıcıyı sıfırlama
+            if (targetNode == node && (stage == GatherStage.HarvestingAtNode || stage == GatherStage.MovingToNode))
+            {
+                unit.SetState(UnitState.Gathering);
+                if (stage == GatherStage.MovingToNode && !movement.IsMoving)
+                {
+                    float d = Vector2.Distance(transform.position, node.transform.position);
+                    if (d <= HarvestReachThreshold)
+                    {
+                        stage = GatherStage.HarvestingAtNode;
+                    }
+                    else if (d > FinalApproachDistance)
+                    {
+                        MoveAdjacentToNode(node);
+                    }
+                }
+                return;
+            }
+
+            if (activeResourceType != node.ResourceType)
+            {
+                carriedAmount = 0;
+            }
+
+            targetBuildingToConstruct = null;
+            targetNode = node;
+            activeResourceType = node.ResourceType;
+            lastNodePosition = node.transform.position;
+            unit.SetState(UnitState.Gathering);
+
+            float dist = Vector2.Distance(transform.position, node.transform.position);
+            if (dist <= HarvestReachThreshold)
+            {
+                movement.StopMoving(setIdleState: false);
+                gatherTimer = 0.25f;
+                stage = GatherStage.HarvestingAtNode;
+            }
+            else
+            {
+                if (dist > FinalApproachDistance)
+                {
+                    MoveAdjacentToNode(node);
+                }
+                else
+                {
+                    movement.StopMoving(setIdleState: false);
+                }
+                stage = GatherStage.MovingToNode;
+            }
+
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        /// <summary>
+        /// GameCommands.RequestBuild tarafından çağrılır.
+        /// </summary>
+        public void StartBuilding(Building building)
+        {
+            if (unit == null || !unit.IsMine || building == null || !building.IsAlive || building.IsConstructed)
+                return;
+
+            hasReceivedMoveOrGatherCommand = true;
+            ResetVisualScale();
+            targetNode = null;
+            targetBuildingToConstruct = building;
+
+            movement.MoveToFootprintNeighbor(building.BottomLeftCell, building.Footprint, changeUnitStateToMoving: false);
+            stage = GatherStage.MovingToBuildSite;
+            unit.SetState(UnitState.Building);
+        }
+
+        public void CancelJobs()
+        {
+            ResetVisualScale();
+            stage = GatherStage.None;
+            targetNode = null;
+            targetBuildingToConstruct = null;
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        /// <summary>
+        /// ResourceSpawner.RPC_SyncNodeAmount tarafından Master Client onayı geldiğinde çağrılır.
+        /// Toplanan kaynağı anında oyuncunun ekonomisine (ResourceManager) ekler ve görsel bildirim gösterir;
+        /// kapasite dolduğunda işçiyi TownCenter'a bırakma turuna gönderir.
+        /// </summary>
+        public void OnHarvestConfirmed(int harvestedAmount)
+        {
+            if (harvestedAmount <= 0) return;
+
+            if (ResourceManager.Instance != null)
+            {
+                ResourceManager.Instance.Add(activeResourceType, harvestedAmount);
+            }
+
+            SpawnFloatingGatherText(harvestedAmount, activeResourceType);
+
+            carriedAmount = Mathf.Min(MaxCarryCapacity, carriedAmount + harvestedAmount);
+            OnGatherStateChanged?.Invoke(this);
+
+            if (carriedAmount >= MaxCarryCapacity)
+            {
+                SendToNearestTownCenter();
+            }
+        }
+
+        private void TickMovingToNode()
+        {
+            if (targetNode == null || targetNode.IsDepleted)
+            {
+                HandleDepletedNode();
+                return;
+            }
+
+            lastNodePosition = targetNode.transform.position;
+            Vector2 nodePos = targetNode.transform.position;
+            float dist = Vector2.Distance(transform.position, nodePos);
+
+            // İşçi kaynağın tam dibine (<= 0.45f) ulaştığında toplamaya başla
+            if (dist <= HarvestReachThreshold)
+            {
+                movement.StopMoving(setIdleState: false);
+                gatherTimer = 0.25f;
+                stage = GatherStage.HarvestingAtNode;
+                OnGatherStateChanged?.Invoke(this);
+                return;
+            }
+
+            // Komşu hücreye yaklaştıysa (<= 1.55f) veya A* yolu bittiyse kaynağın tam dibine (0.35f) kadar doğrudan yürü
+            if (dist <= FinalApproachDistance || (!movement.IsMoving && dist <= 2.6f))
+            {
+                if (movement.IsMoving)
+                {
+                    movement.StopMoving(setIdleState: false);
+                }
+
+                Vector2 contactPos = GetCloseContactPosition(nodePos);
+                float speed = unit != null && unit.Data != null ? unit.Data.moveSpeed : 2.5f;
+                Vector2 nextPos = Vector2.MoveTowards(transform.position, contactPos, speed * Time.deltaTime);
+
+                if (unit.MainSpriteRenderer != null && Mathf.Abs(nodePos.x - transform.position.x) > 0.02f)
+                {
+                    unit.MainSpriteRenderer.flipX = nodePos.x < transform.position.x;
+                }
+
+                transform.position = new Vector3(nextPos.x, nextPos.y, 0f);
+                return;
+            }
+
+            if (!movement.IsMoving)
+            {
+                repathTimer -= Time.deltaTime;
+                if (repathTimer <= 0f)
+                {
+                    repathTimer = 0.45f;
+                    MoveAdjacentToNode(targetNode);
+                }
+            }
+        }
+
+        private Vector2 GetCloseContactPosition(Vector2 nodePos)
+        {
+            Vector2 diff = (Vector2)transform.position - nodePos;
+            if (diff.sqrMagnitude < 0.001f)
+            {
+                int idOffset = photonView != null ? (photonView.ViewID % 6) : (GetHashCode() & 7);
+                float angleRad = idOffset * 60f * Mathf.Deg2Rad;
+                diff = new Vector2(Mathf.Cos(angleRad), Mathf.Sin(angleRad));
+            }
+            else
+            {
+                diff.Normalize();
+            }
+
+            return nodePos + diff * HarvestContactDistance;
+        }
+
+        private void TickHarvestingAtNode()
+        {
+            if (carriedAmount >= MaxCarryCapacity)
+            {
+                ResetVisualScale();
+                SendToNearestTownCenter();
+                return;
+            }
+
+            if (targetNode == null || targetNode.IsDepleted)
+            {
+                ResetVisualScale();
+                HandleDepletedNode();
+                return;
+            }
+
+            lastNodePosition = targetNode.transform.position;
+
+            // Kaynağa doğru dön ve toplama animasyonu (hafif çalışma salınımı) uygula
+            if (unit.MainSpriteRenderer != null && Mathf.Abs(targetNode.transform.position.x - transform.position.x) > 0.05f)
+            {
+                unit.MainSpriteRenderer.flipX = targetNode.transform.position.x < transform.position.x;
+            }
+
+            float pulse = 1.0f + 0.07f * Mathf.Sin(Time.time * 14f);
+            transform.localScale = new Vector3(pulse, 2.0f - pulse, 1f);
+
+            gatherTimer -= Time.deltaTime;
+            if (gatherTimer <= 0f)
+            {
+                gatherTimer = HarvestInterval;
+                int spaceLeft = MaxCarryCapacity - carriedAmount;
+                int request = Mathf.Min(HarvestPerTick, spaceLeft);
+
+                if (ResourceSpawner.Instance != null && request > 0 && photonView != null && photonView.ViewID > 0)
+                {
+                    ResourceSpawner.Instance.RequestHarvestFromNode(targetNode.NodeId, request, photonView.ViewID);
+                }
+                else if (request > 0 && targetNode != null)
+                {
+                    int actual = Mathf.Min(request, targetNode.RemainingAmount);
+                    targetNode.SetRemainingAmount(targetNode.RemainingAmount - actual);
+                    OnHarvestConfirmed(actual);
+                }
+            }
+        }
+
+        private void TickMovingToDropOff()
+        {
+            Building tc = Building.FindNearestTownCenter(unit.OwnerId, transform.position);
+            if (tc == null)
+            {
+                carriedAmount = 0;
+                if (targetNode != null && !targetNode.IsDepleted)
+                {
+                    MoveAdjacentToNode(targetNode);
+                    stage = GatherStage.MovingToNode;
+                }
+                else
+                {
+                    HandleDepletedNode();
+                }
+                return;
+            }
+
+            float maxHalfExtent = Mathf.Max(tc.Footprint.x, tc.Footprint.y) * 0.5f + 1.85f;
+            float dist = Vector2.Distance(transform.position, tc.transform.position);
+
+            if (dist <= maxHalfExtent || !movement.IsMoving)
+            {
+                movement.StopMoving(setIdleState: false);
+                carriedAmount = 0;
+                OnGatherStateChanged?.Invoke(this);
+
+                // Aynı düğüme geri dön, tükendiyse yakındaki aynı tür kaynağa git
+                if (targetNode != null && !targetNode.IsDepleted)
+                {
+                    MoveAdjacentToNode(targetNode);
+                    stage = GatherStage.MovingToNode;
+                }
+                else
+                {
+                    HandleDepletedNode();
+                }
+            }
+        }
+
+        private void TickMovingToBuildSite()
+        {
+            if (targetBuildingToConstruct == null || !targetBuildingToConstruct.IsAlive)
+            {
+                targetBuildingToConstruct = null;
+                stage = GatherStage.None;
+                unit.SetState(UnitState.Idle);
+                return;
+            }
+
+            if (targetBuildingToConstruct.IsConstructed)
+            {
+                targetBuildingToConstruct = null;
+                stage = GatherStage.None;
+                unit.SetState(UnitState.Idle);
+                return;
+            }
+
+            float reachDist = Mathf.Max(targetBuildingToConstruct.Footprint.x, targetBuildingToConstruct.Footprint.y) * 0.5f + 1.85f;
+            float dist = Vector2.Distance(transform.position, targetBuildingToConstruct.transform.position);
+
+            if (dist <= reachDist || !movement.IsMoving)
+            {
+                movement.StopMoving(setIdleState: false);
+                stage = GatherStage.ConstructingBuilding;
+            }
+        }
+
+        private void TickConstructingBuilding()
+        {
+            if (targetBuildingToConstruct == null || !targetBuildingToConstruct.IsAlive || targetBuildingToConstruct.IsConstructed)
+            {
+                targetBuildingToConstruct = null;
+                stage = GatherStage.None;
+                unit.SetState(UnitState.Idle);
+                return;
+            }
+
+            targetBuildingToConstruct.AddConstructionWork(Time.deltaTime);
+        }
+
+        private void SendToNearestTownCenter()
+        {
+            Building tc = Building.FindNearestTownCenter(unit.OwnerId, transform.position);
+            if (tc == null)
+            {
+                carriedAmount = 0;
+                return;
+            }
+
+            movement.MoveToFootprintNeighbor(tc.BottomLeftCell, tc.Footprint, changeUnitStateToMoving: false);
+            stage = GatherStage.MovingToDropOff;
+            unit.SetState(UnitState.Gathering);
+        }
+
+        private void HandleDepletedNode()
+        {
+            carriedAmount = 0;
+
+            if (ResourceSpawner.Instance != null)
+            {
+                ResourceNode replacement = ResourceSpawner.Instance.FindNearestNode(activeResourceType, lastNodePosition, 6.5f);
+                if (replacement != null && replacement.IsRevealed)
+                {
+                    StartGathering(replacement);
+                    return;
+                }
+            }
+
+            targetNode = null;
+            stage = GatherStage.None;
+            unit.SetState(UnitState.Idle);
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        private void MoveAdjacentToNode(ResourceNode node)
+        {
+            repathTimer = 0.45f;
+            movement.MoveToFootprintNeighbor(node.GridCell, Vector2Int.one, changeUnitStateToMoving: false);
+        }
+
+        private void ResetVisualScale()
+        {
+            if (transform.localScale != Vector3.one)
+            {
+                transform.localScale = Vector3.one;
+            }
+        }
+
+        private void SpawnFloatingGatherText(int amount, ResourceType type)
+        {
+            GameObject popupGo = new GameObject("GatherPopupText");
+            popupGo.transform.position = transform.position + new Vector3(0f, 0.75f, 0f);
+
+            TextMeshPro tmp = popupGo.AddComponent<TextMeshPro>();
+            tmp.text = $"+{amount} {type}";
+            tmp.fontSize = 3.2f;
+            tmp.alignment = TextAlignmentOptions.Center;
+            tmp.sortingOrder = 40;
+            MeshRenderer mr = popupGo.GetComponent<MeshRenderer>();
+            if (mr != null)
+            {
+                mr.sortingLayerName = "UI-World";
+                mr.sortingOrder = 40;
+            }
+
+            switch (type)
+            {
+                case ResourceType.Wood:
+                    tmp.color = new Color(0.55f, 0.95f, 0.45f, 1f);
+                    break;
+                case ResourceType.Food:
+                    tmp.color = new Color(1f, 0.65f, 0.35f, 1f);
+                    break;
+                case ResourceType.Gold:
+                    tmp.color = new Color(1f, 0.92f, 0.25f, 1f);
+                    break;
+            }
+
+            StartCoroutine(AnimateFloatingPopup(popupGo.transform, tmp));
+        }
+
+        private IEnumerator AnimateFloatingPopup(Transform tr, TextMeshPro tmp)
+        {
+            float duration = 0.65f;
+            float elapsed = 0f;
+            Vector3 startPos = tr != null ? tr.position : Vector3.zero;
+            Color baseColor = tmp != null ? tmp.color : Color.white;
+
+            while (elapsed < duration && tr != null && tmp != null)
+            {
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                tr.position = startPos + new Vector3(0f, t * 0.65f, 0f);
+                tmp.color = new Color(baseColor.r, baseColor.g, baseColor.b, 1f - t);
+                yield return null;
+            }
+
+            if (tr != null)
+            {
+                Destroy(tr.gameObject);
+            }
+        }
+    }
+}
+
