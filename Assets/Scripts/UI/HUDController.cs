@@ -28,6 +28,10 @@ namespace RTS.UI
         [SerializeField] private TMP_Text popValueText;
         [SerializeField] private TMP_Text techStatusText;
 
+        [Header("Aktif Oyun Modu Etiketi (Kapatılabilir)")]
+        [SerializeField] private bool showModeLabelInHud = true;
+        [SerializeField] private TMP_Text modeStatusText;
+
         [Header("Alt Panel - Seçim Bilgisi (SelectionInfo)")]
         [SerializeField] private GameObject selectionInfoRoot;
         [SerializeField] private Image portraitImage;
@@ -83,6 +87,8 @@ namespace RTS.UI
 
             RefreshSelectionUI(new List<ISelectable>());
             RefreshTechBadge();
+            RefreshModeBadge();
+            RefreshThemeHudIcons();
         }
 
         private void OnDisable()
@@ -212,6 +218,98 @@ namespace RTS.UI
             }
         }
 
+        public void SetShowModeLabel(bool show)
+        {
+            showModeLabelInHud = show;
+            RefreshModeBadge();
+        }
+
+        public void RefreshModeBadge()
+        {
+            if (modeStatusText == null)
+                return;
+
+            modeStatusText.gameObject.SetActive(showModeLabelInHud);
+            if (!showModeLabelInHud)
+                return;
+
+            GameModeData modeData = GameModeController.CurrentModeData;
+            string modeName = modeData != null && !string.IsNullOrWhiteSpace(modeData.displayName)
+                ? modeData.displayName
+                : GameModeRegistry.GetDisplayName(GameModeController.CurrentModeType);
+            modeStatusText.text = $"Mode: {modeName}";
+        }
+
+        public void RefreshThemeHudIcons()
+        {
+            ThemeData activeTheme = GameModeController.CurrentTheme;
+            if (activeTheme == null)
+                return;
+
+            GameObject canvasGo = GameObject.Find("HUD_Canvas");
+            Transform root = canvasGo != null ? canvasGo.transform : transform;
+
+            TryApplyGroupIcon(root, "WoodGroup", activeTheme.woodHudIcon);
+            TryApplyGroupIcon(root, "FoodGroup", activeTheme.foodHudIcon);
+            TryApplyGroupIcon(root, "GoldGroup", activeTheme.goldHudIcon);
+            TryApplyGroupIcon(root, "PopulationGroup", activeTheme.populationHudIcon);
+            TryApplyGroupIcon(root, "PopGroup", activeTheme.populationHudIcon);
+        }
+
+        private static void TryApplyGroupIcon(Transform root, string groupName, Sprite iconSprite)
+        {
+            if (root == null || iconSprite == null)
+                return;
+
+            Transform grp = FindDeepChild(root, groupName);
+            if (grp == null)
+                return;
+
+            Transform iconTr = grp.Find("Icon");
+            Image img = iconTr != null ? iconTr.GetComponent<Image>() : grp.GetComponentInChildren<Image>();
+            if (img != null)
+            {
+                img.sprite = iconSprite;
+            }
+        }
+
+        /// <summary>
+        /// Birimin counter hedefini aktif temanın displayName'ini kullanarak döndürür
+        /// (ör. Sci-Fi modda Spearman/Marine için "2x vs Tank", Cavalry/Tank için "2x vs Sniper").
+        /// </summary>
+        public static string GetCounterLabel(UnitData attackerData, ThemeData theme)
+        {
+            if (attackerData == null)
+                return string.Empty;
+
+            UnitType counteredType = UnitType.None;
+            if (attackerData.hasCounterBonus && attackerData.strongAgainst != UnitType.None)
+            {
+                counteredType = attackerData.strongAgainst;
+            }
+            else if (attackerData.unitType == UnitType.Spearman)
+            {
+                counteredType = UnitType.Cavalry;
+            }
+            else if (attackerData.unitType == UnitType.Cavalry)
+            {
+                counteredType = UnitType.Archer;
+            }
+            else if (attackerData.unitType == UnitType.Archer)
+            {
+                counteredType = UnitType.Spearman;
+            }
+
+            if (counteredType == UnitType.None)
+                return string.Empty;
+
+            string targetName = theme != null
+                ? theme.GetUnitDisplayName(counteredType, counteredType.ToString())
+                : counteredType.ToString();
+
+            return $"2x vs {targetName}";
+        }
+
         private void RefreshSelectionUI(List<ISelectable> selectedList)
         {
             UnbindPrimarySelectedEvents();
@@ -332,6 +430,12 @@ namespace RTS.UI
                 int effectiveDmg = UnitCombat.CalculateFinalDamage(u.Data, UnitType.None, hasIron);
                 details += $" | Dmg: {effectiveDmg} | Spd: {u.Data.moveSpeed}";
 
+                string counterLabel = GetCounterLabel(u.Data, GameModeController.CurrentTheme);
+                if (!string.IsNullOrEmpty(counterLabel))
+                {
+                    details += $" | {counterLabel}";
+                }
+
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
                 if (wg != null && wg.IsActivelyGathering)
                 {
@@ -410,19 +514,24 @@ namespace RTS.UI
 
             if (hasWorker)
             {
-                CreateCommandButton("House\n(30 Wood)", () =>
+                ThemeData activeTheme = GameModeController.CurrentTheme;
+                string houseName = activeTheme != null ? activeTheme.GetBuildingDisplayName(BuildingType.House, "House") : "House";
+                string barracksName = activeTheme != null ? activeTheme.GetBuildingDisplayName(BuildingType.Barracks, "Barracks") : "Barracks";
+                string stableName = activeTheme != null ? activeTheme.GetBuildingDisplayName(BuildingType.Stable, "Stable") : "Stable";
+
+                CreateCommandButton($"{houseName}\n(30 Wood)", () =>
                 {
                     if (CommandInput.Instance != null)
                         CommandInput.Instance.StartBuildingPlacement(BuildingType.House);
                 });
 
-                CreateCommandButton("Barracks\n(100 Wood)", () =>
+                CreateCommandButton($"{barracksName}\n(100 Wood)", () =>
                 {
                     if (CommandInput.Instance != null)
                         CommandInput.Instance.StartBuildingPlacement(BuildingType.Barracks);
                 });
 
-                CreateCommandButton("Stable\n(120W 20G)", () =>
+                CreateCommandButton($"{stableName}\n(120W 20G)", () =>
                 {
                     if (CommandInput.Instance != null)
                         CommandInput.Instance.StartBuildingPlacement(BuildingType.Stable);
@@ -435,12 +544,16 @@ namespace RTS.UI
             {
                 if (b.Data.trainableUnits != null)
                 {
+                    ThemeData activeTheme = GameModeController.CurrentTheme;
                     for (int i = 0; i < b.Data.trainableUnits.Length; i++)
                     {
                         UnitType uType = b.Data.trainableUnits[i];
                         UnitData uData = ResourceManager.Instance != null ? ResourceManager.Instance.GetUnitData(uType) : null;
+                        string unitDisplayName = activeTheme != null
+                            ? (uData != null ? activeTheme.GetUnitDisplayName(uData) : activeTheme.GetUnitDisplayName(uType, uType.ToString()))
+                            : (uData != null && !string.IsNullOrWhiteSpace(uData.unitName) ? uData.unitName : uType.ToString());
                         string costStr = uData != null ? FormatCostShort(uData.woodCost, uData.foodCost, uData.goldCost) : "";
-                        string btnTitle = $"{uType}\n({costStr})";
+                        string btnTitle = $"{unitDisplayName}\n({costStr})";
 
                         Building capturedBuilding = b;
                         UnitType capturedType = uType;
@@ -775,6 +888,33 @@ namespace RTS.UI
             {
                 Transform techTr = FindDeepChild(root, "TechStatusText");
                 if (techTr != null) techStatusText = techTr.GetComponent<TMP_Text>();
+            }
+
+            if (modeStatusText == null)
+            {
+                Transform modeTr = FindDeepChild(root, "ModeStatusText");
+                if (modeTr != null)
+                {
+                    modeStatusText = modeTr.GetComponent<TMP_Text>();
+                }
+                else if (showModeLabelInHud && topBar != null)
+                {
+                    GameObject modeBadgeGo = new GameObject("ModeStatusText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+                    modeBadgeGo.transform.SetParent(topBar, false);
+                    RectTransform rt = modeBadgeGo.GetComponent<RectTransform>();
+                    rt.anchorMin = new Vector2(1f, 0.5f);
+                    rt.anchorMax = new Vector2(1f, 0.5f);
+                    rt.pivot = new Vector2(1f, 0.5f);
+                    rt.anchoredPosition = new Vector2(-115f, 0f);
+                    rt.sizeDelta = new Vector2(180f, 32f);
+
+                    TextMeshProUGUI tmp = modeBadgeGo.GetComponent<TextMeshProUGUI>();
+                    tmp.fontSize = 15f;
+                    tmp.alignment = TextAlignmentOptions.Right;
+                    tmp.color = new Color(0.85f, 0.92f, 1f, 0.9f);
+                    tmp.raycastTarget = false;
+                    modeStatusText = tmp;
+                }
             }
 
             if (minimapRect == null)

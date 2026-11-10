@@ -12,6 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f08f277575c37e54c8b49cfd86dcf26e, type: 3}
   m_Name: WorkerData
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.UnitData
+  id: worker
   unitType: 1
   unitName: Worker
   sprite: {fileID: -3368838477019421674, guid: 2a50be4934ff0ac42a10b9d466207bbf, type: 3}
@@ -34,8 +35,6 @@ MonoBehaviour:
   counterMultiplier: 1
   isInfantry: 0
   canGatherAndBuild: 1
-  gatherCapacity: 10
-  gatherAmountPerTick: 2
   gatherCapacity: 30
   gatherAmountPerTick: 10
   gatherTickInterval: 0.8

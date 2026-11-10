@@ -1,0 +1,244 @@
+using UnityEngine;
+
+namespace RTS.Core
+{
+    [CreateAssetMenu(fileName = "GameModeData", menuName = "RTS/Game Mode Data")]
+    public class GameModeData : ScriptableObject
+    {
+        [Header("Identity")]
+        public GameMode mode = GameMode.Medieval;
+        public string displayName = "Medieval";
+
+        [Header("Periodic Resource Spawn Settings")]
+        [Min(1f)]
+        [Tooltip("Interval in seconds between periodic resource spawn ticks (Medieval=15s, Sci-Fi=30s).")]
+        public float spawnIntervalSeconds = 15f;
+
+        [Min(0)]
+        [Tooltip("Number of resource nodes spawned per periodic tick by Master Client (Medieval=2, Sci-Fi=1).")]
+        public int spawnAmountPerTick = 2;
+
+        [Min(1)]
+        [Tooltip("Maximum active resource nodes allowed on the map at once (Medieval=150, Sci-Fi=90).")]
+        public int maxActiveNodes = 150;
+
+        [Header("Initial Map Resource Counts")]
+        [Min(0)] public int initialWoodNodes = 120;
+        [Min(0)] public int initialFoodNodes = 20;
+        [Min(0)] public int initialGoldNodes = 10;
+
+        [Header("Guaranteed Starting Base Resource Counts")]
+        [Min(0)] public int guaranteedWoodNodes = 8;
+        [Min(0)] public int guaranteedFoodNodes = 3;
+        [Min(0)] public int guaranteedGoldNodes = 1;
+
+        [Header("Visual Theme")]
+        public ThemeData theme;
+
+        public void ApplyDefaultsForMode(GameMode targetMode)
+        {
+            mode = targetMode;
+            if (targetMode == GameMode.SciFi)
+            {
+                displayName = "Sci-Fi";
+                spawnIntervalSeconds = 30f;
+                spawnAmountPerTick = 1;
+                maxActiveNodes = 90;
+                initialWoodNodes = 72;
+                initialFoodNodes = 12;
+                initialGoldNodes = 6;
+                guaranteedWoodNodes = 5;
+                guaranteedFoodNodes = 2;
+                guaranteedGoldNodes = 1;
+            }
+            else
+            {
+                displayName = "Medieval";
+                spawnIntervalSeconds = 15f;
+                spawnAmountPerTick = 2;
+                maxActiveNodes = 150;
+                initialWoodNodes = 120;
+                initialFoodNodes = 20;
+                initialGoldNodes = 10;
+                guaranteedWoodNodes = 8;
+                guaranteedFoodNodes = 3;
+                guaranteedGoldNodes = 1;
+            }
+        }
+
+        public static ThemeData CreateDefaultTheme(GameMode targetMode)
+        {
+            ThemeData themeData = CreateInstance<ThemeData>();
+            themeData.mode = targetMode;
+            themeData.themeName = targetMode == GameMode.SciFi ? "Sci-Fi" : "Medieval";
+
+            if (targetMode == GameMode.SciFi)
+            {
+                themeData.unitVisuals.Add(new UnitVisual
+                {
+                    unitId = "worker",
+                    unitType = UnitType.Worker,
+                    displayName = "Engineer",
+                    spriteScale = 1f,
+                    facingMode = FacingMode.FlipX,
+                    spriteForwardAngleOffset = 0f
+                });
+                themeData.unitVisuals.Add(new UnitVisual
+                {
+                    unitId = "spearman",
+                    unitType = UnitType.Spearman,
+                    displayName = "Marine",
+                    spriteScale = 1f,
+                    facingMode = FacingMode.FlipX,
+                    spriteForwardAngleOffset = 0f
+                });
+                themeData.unitVisuals.Add(new UnitVisual
+                {
+                    unitId = "archer",
+                    unitType = UnitType.Archer,
+                    displayName = "Sniper",
+                    spriteScale = 1f,
+                    facingMode = FacingMode.FlipX,
+                    spriteForwardAngleOffset = 0f
+                });
+                themeData.unitVisuals.Add(new UnitVisual
+                {
+                    unitId = "cavalry",
+                    unitType = UnitType.Cavalry,
+                    displayName = "Tank",
+                    spriteScale = 1f,
+                    facingMode = FacingMode.RotateToMovement,
+                    spriteForwardAngleOffset = 0f
+                });
+
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "towncenter",
+                    buildingType = BuildingType.TownCenter,
+                    displayName = "Command Center",
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "house",
+                    buildingType = BuildingType.House,
+                    displayName = "Habitat",
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "barracks",
+                    buildingType = BuildingType.Barracks,
+                    displayName = "Armory",
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "stable",
+                    buildingType = BuildingType.Stable,
+                    displayName = "Vehicle Bay",
+                    spriteScale = 1f
+                });
+            }
+            else
+            {
+                themeData.unitVisuals.Add(new UnitVisual
+                {
+                    unitId = "worker",
+                    unitType = UnitType.Worker,
+                    displayName = "Worker",
+                    spriteScale = 1f,
+                    facingMode = FacingMode.FlipX,
+                    spriteForwardAngleOffset = 0f
+                });
+                themeData.unitVisuals.Add(new UnitVisual
+                {
+                    unitId = "spearman",
+                    unitType = UnitType.Spearman,
+                    displayName = "Spearman",
+                    spriteScale = 1f,
+                    facingMode = FacingMode.FlipX,
+                    spriteForwardAngleOffset = 0f
+                });
+                themeData.unitVisuals.Add(new UnitVisual
+                {
+                    unitId = "archer",
+                    unitType = UnitType.Archer,
+                    displayName = "Archer",
+                    spriteScale = 1f,
+                    facingMode = FacingMode.FlipX,
+                    spriteForwardAngleOffset = 0f
+                });
+                themeData.unitVisuals.Add(new UnitVisual
+                {
+                    unitId = "cavalry",
+                    unitType = UnitType.Cavalry,
+                    displayName = "Cavalry",
+                    spriteScale = 1f,
+                    facingMode = FacingMode.FlipX,
+                    spriteForwardAngleOffset = 0f
+                });
+
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "towncenter",
+                    buildingType = BuildingType.TownCenter,
+                    displayName = "Town Center",
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "house",
+                    buildingType = BuildingType.House,
+                    displayName = "House",
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "barracks",
+                    buildingType = BuildingType.Barracks,
+                    displayName = "Barracks",
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "stable",
+                    buildingType = BuildingType.Stable,
+                    displayName = "Stable",
+                    spriteScale = 1f
+                });
+            }
+
+            themeData.resourceNodeVisuals.Add(new ResourceNodeVisual
+            {
+                resourceType = ResourceType.Wood,
+                displayName = "Wood",
+                spriteScale = 1f
+            });
+            themeData.resourceNodeVisuals.Add(new ResourceNodeVisual
+            {
+                resourceType = ResourceType.Food,
+                displayName = "Food",
+                spriteScale = 1f
+            });
+            themeData.resourceNodeVisuals.Add(new ResourceNodeVisual
+            {
+                resourceType = ResourceType.Gold,
+                displayName = "Gold",
+                spriteScale = 1f
+            });
+
+            return themeData;
+        }
+
+        public static GameModeData CreateRuntimeFallback(GameMode targetMode)
+        {
+            GameModeData data = CreateInstance<GameModeData>();
+            data.name = targetMode + "ModeData_RuntimeFallback";
+            data.ApplyDefaultsForMode(targetMode);
+            data.theme = CreateDefaultTheme(targetMode);
+            return data;
+        }
+    }
+}
+

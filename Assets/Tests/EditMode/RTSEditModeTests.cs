@@ -423,6 +423,224 @@ namespace RTS.Tests
             Object.DestroyImmediate(workerData);
             Object.DestroyImmediate(enemyCavData);
         }
+
+        // =====================================================================
+        // FAZ 7: OYUN MODU (MEDIEVAL / SCI-FI), TEMA, TANK YÖN VE ÖLÇEK TESTLERİ
+        // =====================================================================
+
+        [Test]
+        public void GameModeRegistry_GetAndParse_HandlesValidAndFallbackInputs()
+        {
+            GameModeRegistry.Reload();
+
+            GameModeData medieval = GameModeRegistry.Get(GameMode.Medieval);
+            GameModeData scifi = GameModeRegistry.Get(GameMode.SciFi);
+
+            Assert.IsNotNull(medieval);
+            Assert.IsNotNull(scifi);
+            Assert.AreEqual(GameMode.Medieval, medieval.mode);
+            Assert.AreEqual(GameMode.SciFi, scifi.mode);
+
+            Assert.AreEqual(GameMode.Medieval, GameModeRegistry.ParseMode("Medieval"));
+            Assert.AreEqual(GameMode.SciFi, GameModeRegistry.ParseMode("SciFi"));
+            Assert.AreEqual(GameMode.SciFi, GameModeRegistry.ParseMode("Sci-Fi"));
+            Assert.AreEqual(GameMode.SciFi, GameModeRegistry.ParseMode("scifi"));
+
+            // Null, boş veya geçersiz değerler Medieval'a düşmeli
+            Assert.AreEqual(GameMode.Medieval, GameModeRegistry.ParseMode(null));
+            Assert.AreEqual(GameMode.Medieval, GameModeRegistry.ParseMode(""));
+            Assert.AreEqual(GameMode.Medieval, GameModeRegistry.ParseMode("   "));
+            Assert.AreEqual(GameMode.Medieval, GameModeRegistry.ParseMode("UnknownModeXYZ"));
+        }
+
+        [Test]
+        public void GameModeData_Defaults_SciFiHasSlowerResourceSpawnAndLowerMaxNodesThanMedieval()
+        {
+            GameModeData medieval = GameModeRegistry.Get(GameMode.Medieval);
+            GameModeData scifi = GameModeRegistry.Get(GameMode.SciFi);
+
+            Assert.IsNotNull(medieval);
+            Assert.IsNotNull(scifi);
+            Assert.Greater(scifi.spawnIntervalSeconds, medieval.spawnIntervalSeconds,
+                "Sci-Fi kaynak çıkış aralığı Medieval'dan daha uzun (daha seyrek) olmalı.");
+            Assert.LessOrEqual(scifi.maxActiveNodes, medieval.maxActiveNodes,
+                "Sci-Fi maksimum aktif kaynak düğümü sayısı Medieval'dan küçük veya eşit olmalı.");
+            Assert.LessOrEqual(scifi.spawnAmountPerTick, medieval.spawnAmountPerTick);
+        }
+
+        [Test]
+        public void ThemeData_SciFiCavalryMapping_MapsToTankAndRotateToMovementWithoutChangingStatsOrCounters()
+        {
+            GameModeData scifiMode = GameModeRegistry.Get(GameMode.SciFi);
+            Assert.IsNotNull(scifiMode);
+            ThemeData sciFiTheme = scifiMode.theme;
+            Assert.IsNotNull(sciFiTheme);
+
+            bool found = sciFiTheme.TryGetUnitVisual("cavalry", UnitType.Cavalry, out UnitVisual cavalryVisual);
+            Assert.IsTrue(found, "Sci-Fi ThemeData içinde 'cavalry' girdisi bulunmalı.");
+            Assert.AreEqual("Tank", cavalryVisual.displayName);
+            Assert.AreEqual(FacingMode.RotateToMovement, cavalryVisual.facingMode);
+
+            // Oyun mantığı (can, hasar, maliyet, counter ilişkisi) moddan bağımsız kalmalı
+            PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
+            var cavCost = state.KnownUnits[UnitType.Cavalry];
+            Assert.AreEqual(80, cavCost.FoodCost);
+            Assert.AreEqual(80, cavCost.GoldCost);
+            Assert.AreEqual(BuildingType.Stable, cavCost.RequiredBuilding);
+
+            int spearmanVsTankDmg = UnitCombat.CalculateFinalDamagePure(
+                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, true, UnitType.Cavalry, false);
+            int tankVsSniperDmg = UnitCombat.CalculateFinalDamagePure(
+                UnitType.Cavalry, 12, true, UnitType.Archer, 2.0f, false, UnitType.Archer, false);
+            Assert.AreEqual(16, spearmanVsTankDmg);
+            Assert.AreEqual(24, tankVsSniperDmg);
+
+            UnitData spearmanData = ScriptableObject.CreateInstance<UnitData>();
+            spearmanData.id = "spearman";
+            spearmanData.unitType = UnitType.Spearman;
+            spearmanData.hasCounterBonus = true;
+            spearmanData.strongAgainst = UnitType.Cavalry;
+            Assert.AreEqual("2x vs Tank", RTS.UI.HUDController.GetCounterLabel(spearmanData, sciFiTheme));
+            Object.DestroyImmediate(spearmanData);
+        }
+
+        [Test]
+        public void UnitMovement_CalculateTargetFacingAngle_ReturnsExpectedAnglesForDirectionsAndOffsets()
+        {
+            // Varsayılan sağa bakan sprite (offset = 0)
+            Assert.AreEqual(0f, UnitMovement.CalculateTargetFacingAngle(new Vector2(1f, 0f), 0f), 0.01f);
+            Assert.AreEqual(90f, UnitMovement.CalculateTargetFacingAngle(new Vector2(0f, 1f), 0f), 0.01f);
+            Assert.AreEqual(180f, Mathf.Abs(UnitMovement.CalculateTargetFacingAngle(new Vector2(-1f, 0f), 0f)), 0.01f);
+            Assert.AreEqual(-90f, UnitMovement.CalculateTargetFacingAngle(new Vector2(0f, -1f), 0f), 0.01f);
+
+            // Yukarı (+Y) bakan sprite (offset = -90)
+            Assert.AreEqual(-90f, UnitMovement.CalculateTargetFacingAngle(new Vector2(1f, 0f), -90f), 0.01f);
+            Assert.AreEqual(0f, UnitMovement.CalculateTargetFacingAngle(new Vector2(0f, 1f), -90f), 0.01f);
+            Assert.AreEqual(90f, UnitMovement.CalculateTargetFacingAngle(new Vector2(-1f, 0f), -90f), 0.01f);
+            Assert.AreEqual(180f, Mathf.Abs(UnitMovement.CalculateTargetFacingAngle(new Vector2(0f, -1f), -90f)), 0.01f);
+        }
+
+        [Test]
+        public void UnitMovement_RotateToMovement_RotatesOnlyVisualChildAndPreservesLastAngleWhenStopped()
+        {
+            GameObject unitGo = new GameObject("TestTankUnit");
+            unitGo.AddComponent<Photon.Pun.PhotonView>();
+            CircleCollider2D col = unitGo.AddComponent<CircleCollider2D>();
+            Unit unit = unitGo.AddComponent<Unit>();
+            UnitMovement movement = unitGo.AddComponent<UnitMovement>();
+
+            Transform visualTr = unit.EnsureVisualChild();
+            movement.ConfigureFacing(FacingMode.RotateToMovement, 0f, visualTr);
+            movement.RotationSpeedDegreesPerSecond = 720f;
+
+            // Yukarı (0, 1) yönüne dön (hedef açı 90 derece)
+            movement.FaceTowards(new Vector2(0f, 1f), immediate: false);
+            movement.TickVisualRotation(0.5f);
+
+            // Kök obje asla dönmemeli; yalnızca Visual child dönmeli
+            Assert.AreEqual(Quaternion.identity, unitGo.transform.localRotation);
+            Assert.AreEqual(90f, UnitMovement.NormalizeAngle180(visualTr.localEulerAngles.z), 0.5f);
+
+            // Birim durduğunda son baktığı açıyı korumalı
+            movement.StopMoving();
+            movement.TickVisualRotation(0.5f);
+            Assert.AreEqual(90f, UnitMovement.NormalizeAngle180(visualTr.localEulerAngles.z), 0.5f);
+            Assert.IsNotNull(col);
+
+            Object.DestroyImmediate(unitGo);
+        }
+
+        [Test]
+        public void ThemeApplier_NullSpriteFallback_PreservesDefaultSpriteWithoutThrowing()
+        {
+            GameObject unitGo = new GameObject("FallbackUnit");
+            unitGo.AddComponent<Photon.Pun.PhotonView>();
+            Unit unit = unitGo.AddComponent<Unit>();
+            Transform visualTr = unit.EnsureVisualChild();
+            SpriteRenderer sr = visualTr.GetComponent<SpriteRenderer>();
+
+            Texture2D tex = new Texture2D(4, 4);
+            Sprite defaultSprite = Sprite.Create(tex, new Rect(0, 0, 4, 4), new Vector2(0.5f, 0.5f));
+            sr.sprite = defaultSprite;
+
+            UnitData data = ScriptableObject.CreateInstance<UnitData>();
+            data.id = "cavalry";
+            data.unitType = UnitType.Cavalry;
+            data.unitName = "Cavalry";
+            data.sprite = defaultSprite;
+            unit.SetupPrefabReferences(data, sr, null, null, null, visualTr);
+
+            ThemeApplier applier = unitGo.AddComponent<ThemeApplier>();
+            applier.ConfigurePrefabReferences(ThemeApplier.TargetKind.Unit, "cavalry", visualTr, sr);
+
+            // Sci-Fi temasında sprite null olsa bile hata fırlatmamalı ve varsayılan sprite korunmalı
+            ThemeData sciFiTheme = GameModeData.CreateDefaultTheme(GameMode.SciFi);
+            Assert.DoesNotThrow(() => applier.ApplyTheme(sciFiTheme));
+            Assert.AreEqual(defaultSprite, sr.sprite, "Tema sprite'ı null olduğunda varsayılan sprite korunmalı.");
+            Assert.AreEqual("Tank", unit.DisplayName, "Tema displayName'i ('Tank') uygulanmalı.");
+
+            Object.DestroyImmediate(unitGo);
+            Object.DestroyImmediate(data);
+            Object.DestroyImmediate(sciFiTheme);
+            Object.DestroyImmediate(defaultSprite);
+            Object.DestroyImmediate(tex);
+        }
+
+        [Test]
+        public void ThemeApplier_SpriteScale_UpdatesVisualScaleAndColliderProportionally()
+        {
+            GameObject unitGo = new GameObject("ScaledUnit");
+            unitGo.AddComponent<Photon.Pun.PhotonView>();
+            CircleCollider2D circleCol = unitGo.AddComponent<CircleCollider2D>();
+            circleCol.radius = 0.4f;
+            BoxCollider2D boxCol = unitGo.AddComponent<BoxCollider2D>();
+            boxCol.size = new Vector2(1.0f, 2.0f);
+
+            Unit unit = unitGo.AddComponent<Unit>();
+            Transform visualTr = unit.EnsureVisualChild();
+            SpriteRenderer sr = visualTr.GetComponent<SpriteRenderer>();
+
+            UnitData data = ScriptableObject.CreateInstance<UnitData>();
+            data.id = "cavalry";
+            data.unitType = UnitType.Cavalry;
+            unit.SetupPrefabReferences(data, sr, null, null, null, visualTr);
+
+            ThemeApplier applier = unitGo.AddComponent<ThemeApplier>();
+            applier.ConfigurePrefabReferences(ThemeApplier.TargetKind.Unit, "cavalry", visualTr, sr);
+
+            ThemeData customTheme = GameModeData.CreateDefaultTheme(GameMode.SciFi);
+            if (customTheme.TryGetUnitVisual("cavalry", UnitType.Cavalry, out UnitVisual tankVis))
+            {
+                tankVis.spriteScale = 1.5f;
+            }
+
+            applier.ApplyTheme(customTheme);
+
+            Assert.AreEqual(1.5f, visualTr.localScale.x, 0.001f);
+            Assert.AreEqual(1.5f, visualTr.localScale.y, 0.001f);
+            Assert.AreEqual(0.4f * 1.5f, circleCol.radius, 0.001f);
+            Assert.AreEqual(1.0f * 1.5f, boxCol.size.x, 0.001f);
+            Assert.AreEqual(2.0f * 1.5f, boxCol.size.y, 0.001f);
+
+            // İdempotent kontrol: tekrar çağrıldığında ölçek katlanmamalı
+            applier.ApplyTheme(customTheme);
+            Assert.AreEqual(0.4f * 1.5f, circleCol.radius, 0.001f);
+
+            Object.DestroyImmediate(unitGo);
+            Object.DestroyImmediate(data);
+            Object.DestroyImmediate(customTheme);
+        }
+
+        [Test]
+        public void LobbyManager_BuildRoomOptions_SetsModePropertyAndLobbyVisibility()
+        {
+            var opts = LobbyManager.BuildRoomOptions(GameMode.SciFi, 2);
+            Assert.IsNotNull(opts.CustomRoomProperties);
+            Assert.IsTrue(opts.CustomRoomProperties.ContainsKey("mode"));
+            Assert.AreEqual("SciFi", opts.CustomRoomProperties["mode"]);
+            Assert.IsNotNull(opts.CustomRoomPropertiesForLobby);
+            CollectionAssert.Contains(opts.CustomRoomPropertiesForLobby, "mode");
+        }
     }
 }
 #endif

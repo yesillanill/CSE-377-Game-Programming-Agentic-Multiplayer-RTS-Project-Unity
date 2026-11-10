@@ -4,6 +4,26 @@ using UnityEngine;
 namespace RTS.Core
 {
     /// <summary>
+    /// Oyunun desteklediği modlar (Medieval varsayılan, SciFi ikinci mod; ileride genişletilebilir).
+    /// </summary>
+    public enum GameMode
+    {
+        Medieval = 0,
+        SciFi = 1
+    }
+
+    /// <summary>
+    /// Birim görselinin hareket yönüne göre nasıl döneceğini belirleyen mod.
+    /// FlipX: Yalnızca yatay eksende (sağ/sol) aynalama yapar (Medieval varsayılanı).
+    /// RotateToMovement: Hareket vektörüne göre Visual child objesini Z ekseninde döndürür (Sci-Fi Tank vb.).
+    /// </summary>
+    public enum FacingMode
+    {
+        FlipX = 0,
+        RotateToMovement = 1
+    }
+
+    /// <summary>
     /// Oyundaki kaynak türleri.
     /// </summary>
     public enum ResourceType

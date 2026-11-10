@@ -20,6 +20,7 @@ namespace RTS.UI
         [SerializeField] private GameObject settingsPanel;
         [SerializeField] private GameObject parentMenuPanel;
         [SerializeField] private Button openSettingsButton;
+        [SerializeField] private TMP_Dropdown displayModeDropdown;
         [SerializeField] private Button fullscreenButton;
         [SerializeField] private Button windowedButton;
         [SerializeField] private Button backButton;
@@ -179,6 +180,12 @@ namespace RTS.UI
                 openSettingsButton.onClick.AddListener(OpenSettings);
             }
 
+            if (displayModeDropdown != null)
+            {
+                displayModeDropdown.onValueChanged.RemoveListener(OnDropdownValueChanged);
+                displayModeDropdown.onValueChanged.AddListener(OnDropdownValueChanged);
+            }
+
             if (fullscreenButton != null)
             {
                 fullscreenButton.onClick.RemoveListener(SetFullScreenMode);
@@ -217,10 +224,39 @@ namespace RTS.UI
                 if (t != null) modeStatusText = t.GetComponent<TMP_Text>();
             }
 
+            if (displayModeDropdown == null)
+            {
+                Transform t = FindDeepChild(root, "DisplayModeDropdown");
+                if (t != null)
+                {
+                    displayModeDropdown = t.GetComponent<TMP_Dropdown>();
+                }
+                else
+                {
+                    TMP_FontAsset font = modeStatusText != null ? modeStatusText.font : null;
+                    displayModeDropdown = CreateDisplayModeDropdown(root, font);
+                }
+            }
+
+            if (displayModeDropdown != null)
+            {
+                if (displayModeDropdown.options == null || displayModeDropdown.options.Count < 2)
+                {
+                    displayModeDropdown.options.Clear();
+                    displayModeDropdown.options.Add(new TMP_Dropdown.OptionData("Full Screen"));
+                    displayModeDropdown.options.Add(new TMP_Dropdown.OptionData("Windowed"));
+                }
+            }
+
             if (fullscreenButton == null)
             {
                 Transform t = FindDeepChild(root, "FullscreenButton");
                 if (t != null) fullscreenButton = t.GetComponent<Button>();
+            }
+
+            if (fullscreenButton != null)
+            {
+                fullscreenButton.gameObject.SetActive(false);
             }
 
             if (fullscreenButtonText == null && fullscreenButton != null)
@@ -234,6 +270,11 @@ namespace RTS.UI
                 if (t != null) windowedButton = t.GetComponent<Button>();
             }
 
+            if (windowedButton != null)
+            {
+                windowedButton.gameObject.SetActive(false);
+            }
+
             if (windowedButtonText == null && windowedButton != null)
             {
                 windowedButtonText = windowedButton.GetComponentInChildren<TMP_Text>(true);
@@ -244,6 +285,12 @@ namespace RTS.UI
                 Transform t = FindDeepChild(root, "SettingsBackButton");
                 if (t != null) backButton = t.GetComponent<Button>();
             }
+        }
+
+        private void OnDropdownValueChanged(int index)
+        {
+            // index 0: Full Screen, index 1: Windowed
+            SetDisplayMode(index == 0);
         }
 
         /// <summary>
@@ -338,6 +385,16 @@ namespace RTS.UI
 
         private void RefreshUIState()
         {
+            if (displayModeDropdown != null)
+            {
+                int targetIdx = isFullScreenState ? 0 : 1;
+                if (displayModeDropdown.value != targetIdx)
+                {
+                    displayModeDropdown.SetValueWithoutNotify(targetIdx);
+                }
+                displayModeDropdown.RefreshShownValue();
+            }
+
             if (modeStatusText != null)
             {
                 modeStatusText.text = isFullScreenState
@@ -376,6 +433,19 @@ namespace RTS.UI
             Transform existing = FindDeepChild(canvasTransform, "SettingsPanel");
             if (existing != null)
             {
+                // Mevcut SettingsPanel içinde DisplayModeDropdown var mı kontrol et, yoksa oluştur ve eski butonları gizle
+                Transform existingDd = FindDeepChild(existing, "DisplayModeDropdown");
+                if (existingDd == null)
+                {
+                    Transform fb = FindDeepChild(existing, "FullscreenButton");
+                    if (fb != null) fb.gameObject.SetActive(false);
+                    Transform wb = FindDeepChild(existing, "WindowedButton");
+                    if (wb != null) wb.gameObject.SetActive(false);
+
+                    TMP_Text anyTmpInExisting = existing.GetComponentInChildren<TMP_Text>(true);
+                    TMP_FontAsset font = anyTmpInExisting != null ? anyTmpInExisting.font : null;
+                    CreateDisplayModeDropdown(existing, font);
+                }
                 return existing.gameObject;
             }
 
@@ -394,33 +464,143 @@ namespace RTS.UI
             panelRt.anchorMax = new Vector2(0.5f, 0.5f);
             panelRt.pivot = new Vector2(0.5f, 0.5f);
             panelRt.anchoredPosition = Vector2.zero;
-            panelRt.sizeDelta = new Vector2(420f, 380f);
+            panelRt.sizeDelta = new Vector2(420f, 360f);
 
             Image panelImg = panelObj.AddComponent<Image>();
             panelImg.color = new Color(0.08f, 0.09f, 0.11f, 0.95f);
 
             // Başlık
             CreateLabel(panelObj.transform, "SettingsTitleText", "SETTINGS", 30, FontStyles.Bold,
-                new Vector2(0f, 135f), new Vector2(360f, 45f), new Color(1f, 0.85f, 0.35f, 1f), sharedFont);
+                new Vector2(0f, 130f), new Vector2(360f, 45f), new Color(1f, 0.85f, 0.35f, 1f), sharedFont);
 
             // Mevcut mod bilgisi
-            CreateLabel(panelObj.transform, "ModeStatusText", "Display Mode: Full Screen", 20, FontStyles.Normal,
-                new Vector2(0f, 80f), new Vector2(360f, 36f), Color.white, sharedFont);
+            CreateLabel(panelObj.transform, "ModeStatusText", "Display Mode: Full Screen", 18, FontStyles.Normal,
+                new Vector2(0f, 75f), new Vector2(360f, 32f), Color.white, sharedFont);
 
-            // Full Screen Butonu
-            CreateStyledButton(panelObj.transform, "FullscreenButton", "[x] Full Screen",
-                new Vector2(0f, 20f), new Vector2(320f, 56f), ActiveButtonColor, sharedFont);
-
-            // Windowed Butonu
-            CreateStyledButton(panelObj.transform, "WindowedButton", "[ ] Windowed",
-                new Vector2(0f, -50f), new Vector2(320f, 56f), InactiveButtonColor, sharedFont);
+            // Ekran Boyu / Görüntü Modu Dropdown (Full Screen / Windowed)
+            CreateDisplayModeDropdown(panelObj.transform, sharedFont);
 
             // Back Butonu
             CreateStyledButton(panelObj.transform, "SettingsBackButton", "Back",
-                new Vector2(0f, -130f), new Vector2(240f, 52f), new Color(0.32f, 0.22f, 0.22f, 1f), sharedFont);
+                new Vector2(0f, -110f), new Vector2(240f, 50f), new Color(0.32f, 0.22f, 0.22f, 1f), sharedFont);
 
             panelObj.SetActive(false);
             return panelObj;
+        }
+
+        public static TMP_Dropdown CreateDisplayModeDropdown(Transform parent, TMP_FontAsset font)
+        {
+            TMP_DefaultControls.Resources res = new TMP_DefaultControls.Resources();
+#if UNITY_EDITOR
+            res.standard = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Art/Placeholders/WhiteSquare.png");
+            res.background = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Art/Placeholders/WhiteSquare.png");
+            res.mask = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Art/Placeholders/WhiteSquare.png");
+            res.dropdown = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Photon/PhotonUnityNetworking/Demos/Shared Assets/Skin/DropDown Arrow.png");
+            res.checkmark = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Photon/PhotonUnityNetworking/Demos/Shared Assets/Skin/DropDown CheckMark.png");
+#endif
+
+            GameObject ddObj = TMP_DefaultControls.CreateDropdown(res);
+            ddObj.name = "DisplayModeDropdown";
+            ddObj.transform.SetParent(parent, false);
+
+            RectTransform rt = ddObj.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = new Vector2(0f, 10f);
+            rt.sizeDelta = new Vector2(320f, 50f);
+
+            Image mainImg = ddObj.GetComponent<Image>();
+            if (mainImg != null)
+            {
+                mainImg.color = new Color(0.18f, 0.22f, 0.30f, 0.98f);
+            }
+
+            TMP_Dropdown dropdown = ddObj.GetComponent<TMP_Dropdown>();
+            dropdown.options.Clear();
+            dropdown.options.Add(new TMP_Dropdown.OptionData("Full Screen"));
+            dropdown.options.Add(new TMP_Dropdown.OptionData("Windowed"));
+
+            // Text font & style
+            foreach (TMP_Text t in ddObj.GetComponentsInChildren<TMP_Text>(true))
+            {
+                if (font != null) t.font = font;
+                t.color = Color.white;
+            }
+
+            Transform captionLabel = ddObj.transform.Find("Label");
+            if (captionLabel != null)
+            {
+                TMP_Text capTmp = captionLabel.GetComponent<TMP_Text>();
+                if (capTmp != null)
+                {
+                    capTmp.fontSize = 20f;
+                    capTmp.fontStyle = FontStyles.Bold;
+                    capTmp.alignment = TextAlignmentOptions.MidlineLeft;
+                }
+                RectTransform capRt = captionLabel.GetComponent<RectTransform>();
+                if (capRt != null)
+                {
+                    capRt.offsetMin = new Vector2(16f, 0f);
+                    capRt.offsetMax = new Vector2(-40f, 0f);
+                }
+            }
+
+            Transform arrowTr = ddObj.transform.Find("Arrow");
+            if (arrowTr != null)
+            {
+                Image arrowImg = arrowTr.GetComponent<Image>();
+                if (arrowImg != null) arrowImg.color = new Color(1f, 0.85f, 0.35f, 1f);
+                RectTransform arrowRt = arrowTr.GetComponent<RectTransform>();
+                if (arrowRt != null)
+                {
+                    arrowRt.sizeDelta = new Vector2(24f, 24f);
+                    arrowRt.anchoredPosition = new Vector2(-20f, 0f);
+                }
+            }
+
+            // Template configuration
+            if (dropdown.template != null)
+            {
+                dropdown.template.sizeDelta = new Vector2(320f, 110f);
+                dropdown.template.pivot = new Vector2(0.5f, 1f);
+                dropdown.template.anchoredPosition = new Vector2(0f, 2f);
+
+                Image templateImg = dropdown.template.GetComponent<Image>();
+                if (templateImg != null)
+                {
+                    templateImg.color = new Color(0.12f, 0.14f, 0.18f, 0.98f);
+                }
+
+                Transform itemTr = dropdown.template.Find("Viewport/Content/Item");
+                if (itemTr != null)
+                {
+                    RectTransform itemRt = itemTr.GetComponent<RectTransform>();
+                    if (itemRt != null)
+                    {
+                        itemRt.sizeDelta = new Vector2(itemRt.sizeDelta.x, 44f);
+                    }
+                    Transform itemTextTr = itemTr.Find("Item Label");
+                    if (itemTextTr != null)
+                    {
+                        TMP_Text itemTmp = itemTextTr.GetComponent<TMP_Text>();
+                        if (itemTmp != null)
+                        {
+                            itemTmp.fontSize = 18f;
+                            if (font != null) itemTmp.font = font;
+                        }
+                    }
+                    Transform itemBg = itemTr.Find("Item Background");
+                    if (itemBg != null)
+                    {
+                        Image itemBgImg = itemBg.GetComponent<Image>();
+                        if (itemBgImg != null) itemBgImg.color = new Color(0.20f, 0.28f, 0.42f, 1f);
+                    }
+                }
+            }
+
+            dropdown.RefreshShownValue();
+            return dropdown;
         }
 
         private static TMP_Text CreateLabel(Transform parent, string name, string content, float fontSize,

@@ -9,8 +9,17 @@ namespace RTS.Core
     public class BuildingData : ScriptableObject
     {
         [Header("Kimlik ve Görsel")]
+        [Tooltip("Mod/tema sisteminden bağımsız sabit bina kimliği (ör. towncenter, house, barracks, stable)")]
+        public string id = "towncenter";
         public BuildingType buildingType = BuildingType.TownCenter;
         public string buildingName = "Town Center";
+
+        /// <summary>
+        /// Tema eşleştirmesinde kullanılan normalize edilmiş sabit bina kimliği (ör. "towncenter").
+        /// </summary>
+        public string Id => !string.IsNullOrWhiteSpace(id)
+            ? id.Trim().ToLowerInvariant()
+            : buildingType.ToString().ToLowerInvariant();
         [Tooltip("Gerçek sprite sonradan kolayca atanabilir (Kural 12)")]
         public Sprite sprite;
         [Tooltip("Resources/Buildings altındaki prefab yolu")]
@@ -25,7 +34,7 @@ namespace RTS.Core
 
         [Header("İstatistikler ve Kapasite")]
         public int maxHealth = 800;
-        public int populationBonus = 10;
+        public int populationBonus = 20;
         public int visionRadius = 8;
         public bool isResourceDropOff = true;
 

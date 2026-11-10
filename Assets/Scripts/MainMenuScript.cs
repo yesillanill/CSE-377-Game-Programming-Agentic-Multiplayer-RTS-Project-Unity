@@ -5,7 +5,7 @@ public class MainMenuScript : MonoBehaviour
 {
     public void OnStartClicked()
     {
-        SceneManager.LoadScene("MedievelScene");
+        SceneManager.LoadScene("Game");
     }
 
     public void OnQuitClicked()

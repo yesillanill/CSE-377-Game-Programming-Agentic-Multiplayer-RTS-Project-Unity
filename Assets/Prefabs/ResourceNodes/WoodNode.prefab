@@ -12,6 +12,7 @@ GameObject:
   - component: {fileID: 677475386630088007}
   - component: {fileID: 367440990200470049}
   - component: {fileID: 9082536339426813494}
+  - component: {fileID: 2855738506105756400}
   m_Layer: 8
   m_Name: WoodNode
   m_TagString: Untagged
@@ -144,8 +145,22 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Resources.ResourceNode
   nodeId: 0
   resourceType: 0
-  maxAmount: 200
-  remainingAmount: 200
   maxAmount: 20
   remainingAmount: 20
   gridCell: {x: 0, y: 0}
+--- !u!114 &2855738506105756400
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4777980982897153898}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: fe0e6d09ad56d454ba8cd0778ef5a032, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.ThemeApplier
+  targetKind: 3
+  fallbackId: wood
+  visualTransform: {fileID: 7302189624015658574}
+  targetSpriteRenderer: {fileID: 677475386630088007}

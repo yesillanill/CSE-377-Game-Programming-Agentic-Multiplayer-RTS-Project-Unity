@@ -88,6 +88,7 @@ namespace RTS.EditorTools
             CreatePrefabs();
             SetupMainMenuSettingsUI();
             SetupGameScene();
+            RTSModeSetupTools.RunAllModeSetup();
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
             Debug.Log("[RTSSetupTools] === TÜM RTS KURULUM ADIMLARI BAŞARIYLA TAMAMLANDI! ===");
@@ -380,7 +381,7 @@ namespace RTS.EditorTools
                 data.constructionTime = 15f;
                 data.footprint = new Vector2Int(3, 3);
                 data.maxHealth = 800;
-                data.populationBonus = 10;
+                data.populationBonus = 20;
                 data.visionRadius = 8;
                 data.isResourceDropOff = true;
                 data.trainableUnits = new UnitType[] { UnitType.Worker };
@@ -1097,30 +1098,26 @@ namespace RTS.EditorTools
         {
             if (obstaclesTilemap == null) return;
 
-            // Eğer Obstacles içinde zaten tile varsa dokunma
-            for (int x = 0; x < 64; x++)
+            // Harita ortasında (28..35, 31..32) kalan eski örnek taş şeridini temizle
+            bool modified = false;
+            for (int x = 28; x <= 35; x++)
             {
-                for (int y = 0; y < 64; y++)
+                for (int y = 31; y <= 32; y++)
                 {
-                    if (obstaclesTilemap.HasTile(new Vector3Int(x, y, 0)))
-                        return;
+                    Vector3Int pos = new Vector3Int(x, y, 0);
+                    if (obstaclesTilemap.HasTile(pos))
+                    {
+                        obstaclesTilemap.SetTile(pos, null);
+                        modified = true;
+                    }
                 }
             }
 
-            // Kaya/su tile asset'i yükle ve harita ortasında küçük engeller oluştur (Pathfinder testi için)
-            TileBase rockTile = AssetDatabase.LoadAssetAtPath<TileBase>("Assets/Art/Medieval/Environment/medievalEnvironment_07_0.asset");
-            if (rockTile == null)
-                rockTile = AssetDatabase.LoadAssetAtPath<TileBase>("Assets/Art/Medieval/Tile/medievalTile_27.asset");
-
-            if (rockTile == null) return;
-
-            // Merkezde (28..35, 31..32) kaya engeli şeridi
-            for (int x = 28; x <= 35; x++)
+            if (modified)
             {
-                obstaclesTilemap.SetTile(new Vector3Int(x, 31, 0), rockTile);
-                obstaclesTilemap.SetTile(new Vector3Int(x, 32, 0), rockTile);
+                obstaclesTilemap.CompressBounds();
+                EditorUtility.SetDirty(obstaclesTilemap);
             }
-            EditorUtility.SetDirty(obstaclesTilemap);
         }
 
         private static Canvas SetupHUDAndMissingElements(out RectTransform selectionBoxRect)

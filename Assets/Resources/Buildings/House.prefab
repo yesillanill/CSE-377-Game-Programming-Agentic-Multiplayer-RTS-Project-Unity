@@ -289,6 +289,7 @@ GameObject:
   - component: {fileID: 296183840626611100}
   - component: {fileID: 7461566215606857432}
   - component: {fileID: 4880277476626931482}
+  - component: {fileID: 1771017934726403952}
   m_Layer: 7
   m_Name: House
   m_TagString: Untagged
@@ -461,6 +462,22 @@ MonoBehaviour:
   healthBar: {fileID: 2332780179815406188}
   spawnPoint: {fileID: 2682516334048571434}
   constructionVisual: {fileID: 3962057674297681182}
+--- !u!114 &1771017934726403952
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6135266801505997134}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: fe0e6d09ad56d454ba8cd0778ef5a032, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.ThemeApplier
+  targetKind: 2
+  fallbackId: house
+  visualTransform: {fileID: 1686074725859451125}
+  targetSpriteRenderer: {fileID: 6345568338646405094}
 --- !u!1 &6413020006148693944
 GameObject:
   m_ObjectHideFlags: 0

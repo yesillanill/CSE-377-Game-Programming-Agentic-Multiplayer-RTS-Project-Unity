@@ -12,6 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 852679fcc642fb64c969eece63383b74, type: 3}
   m_Name: TownCenterData
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.BuildingData
+  id: towncenter
   buildingType: 1
   buildingName: Town Center
   sprite: {fileID: 1369600018289401434, guid: 603fb37ee15c06441b94dcfcf5f6a1bf, type: 3}
@@ -22,7 +23,7 @@ MonoBehaviour:
   constructionTime: 15
   footprint: {x: 3, y: 3}
   maxHealth: 800
-  populationBonus: 10
+  populationBonus: 20
   visionRadius: 8
   isResourceDropOff: 1
   trainableUnits: 01000000i

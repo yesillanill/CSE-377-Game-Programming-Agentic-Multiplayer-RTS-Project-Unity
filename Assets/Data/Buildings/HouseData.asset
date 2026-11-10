@@ -12,6 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 852679fcc642fb64c969eece63383b74, type: 3}
   m_Name: HouseData
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.BuildingData
+  id: house
   buildingType: 2
   buildingName: House
   sprite: {fileID: 3774013527948614892, guid: d416ce46cacdc504b80a0a1769c66e0f, type: 3}

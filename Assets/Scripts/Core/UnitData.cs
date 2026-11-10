@@ -9,8 +9,17 @@ namespace RTS.Core
     public class UnitData : ScriptableObject
     {
         [Header("Kimlik ve Görsel")]
+        [Tooltip("Mod/tema sisteminden bağımsız sabit birim kimliği (ör. worker, spearman, archer, cavalry)")]
+        public string id = "worker";
         public UnitType unitType = UnitType.Worker;
         public string unitName = "Worker";
+
+        /// <summary>
+        /// Tema eşleştirmesinde kullanılan normalize edilmiş sabit birim kimliği (ör. "cavalry").
+        /// </summary>
+        public string Id => !string.IsNullOrWhiteSpace(id)
+            ? id.Trim().ToLowerInvariant()
+            : unitType.ToString().ToLowerInvariant();
         [Tooltip("Oyuncu 1 (Mavi Takım) ve varsayılan birim görseli (Assets/Art/Medieval/Unit)")]
         public Sprite sprite;
         [Tooltip("Oyuncu 2 (Kırmızı Takım) birim görseli (Assets/Art/Medieval/Unit)")]

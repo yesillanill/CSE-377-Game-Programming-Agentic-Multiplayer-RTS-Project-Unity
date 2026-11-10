@@ -1,0 +1,111 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c269c8bb6ae0ad44ea2c2b60bb68afe7, type: 3}
+  m_Name: MedievalThemeData
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.ThemeData
+  mode: 0
+  themeName: Medieval
+  unitVisuals:
+  - unitId: worker
+    unitType: 1
+    displayName: Worker
+    sprite: {fileID: -3368838477019421674, guid: 2a50be4934ff0ac42a10b9d466207bbf, type: 3}
+    redTeamSprite: {fileID: 8475675309031308109, guid: d3274d050aea44f49967de2725749380, type: 3}
+    hudPortrait: {fileID: -3368838477019421674, guid: 2a50be4934ff0ac42a10b9d466207bbf, type: 3}
+    spriteScale: 1
+    facingMode: 0
+    spriteForwardAngleOffset: 0
+  - unitId: spearman
+    unitType: 2
+    displayName: Spearman
+    sprite: {fileID: -3083330873833632926, guid: fde81b42dbf6bc546b89ab877a38ac04, type: 3}
+    redTeamSprite: {fileID: 8413002179881330860, guid: d815adeb6b3d1c2488aa83ccf7c5354c, type: 3}
+    hudPortrait: {fileID: -3083330873833632926, guid: fde81b42dbf6bc546b89ab877a38ac04, type: 3}
+    spriteScale: 1
+    facingMode: 0
+    spriteForwardAngleOffset: 0
+  - unitId: archer
+    unitType: 3
+    displayName: Archer
+    sprite: {fileID: 7542459890707725016, guid: 85e2c0dce88e9624c8479a1b3a09cdba, type: 3}
+    redTeamSprite: {fileID: 8464030194906157306, guid: 23d9ea7dda713fa4eb75b0105aaa1b45, type: 3}
+    hudPortrait: {fileID: 7542459890707725016, guid: 85e2c0dce88e9624c8479a1b3a09cdba, type: 3}
+    spriteScale: 1
+    facingMode: 0
+    spriteForwardAngleOffset: 0
+  - unitId: cavalry
+    unitType: 4
+    displayName: Cavalry
+    sprite: {fileID: 3383122314683472410, guid: 3473a8e3bbc73e74f85a8d992de00401, type: 3}
+    redTeamSprite: {fileID: -7422555262506453286, guid: ad1bc82bf2f826049b5cc98395c76fb4, type: 3}
+    hudPortrait: {fileID: 3383122314683472410, guid: 3473a8e3bbc73e74f85a8d992de00401, type: 3}
+    spriteScale: 1
+    facingMode: 0
+    spriteForwardAngleOffset: 0
+  buildingVisuals:
+  - buildingId: towncenter
+    buildingType: 1
+    displayName: Town Center
+    sprite: {fileID: 1369600018289401434, guid: 603fb37ee15c06441b94dcfcf5f6a1bf, type: 3}
+    hudIcon: {fileID: 1369600018289401434, guid: 603fb37ee15c06441b94dcfcf5f6a1bf, type: 3}
+    spriteScale: 1
+  - buildingId: house
+    buildingType: 2
+    displayName: House
+    sprite: {fileID: 3774013527948614892, guid: d416ce46cacdc504b80a0a1769c66e0f, type: 3}
+    hudIcon: {fileID: 3774013527948614892, guid: d416ce46cacdc504b80a0a1769c66e0f, type: 3}
+    spriteScale: 1
+  - buildingId: barracks
+    buildingType: 3
+    displayName: Barracks
+    sprite: {fileID: -2690634679692164006, guid: 4f57b5c930971f84aa86e6cfab188b49, type: 3}
+    hudIcon: {fileID: -2690634679692164006, guid: 4f57b5c930971f84aa86e6cfab188b49, type: 3}
+    spriteScale: 1
+  - buildingId: stable
+    buildingType: 4
+    displayName: Stable
+    sprite: {fileID: -8331992519338638112, guid: 255a6d81f35f8b94baa544bb056df8d5, type: 3}
+    hudIcon: {fileID: -8331992519338638112, guid: 255a6d81f35f8b94baa544bb056df8d5, type: 3}
+    spriteScale: 1
+  resourceNodeVisuals:
+  - resourceType: 0
+    displayName: Wood
+    sprite: {fileID: 4034818207119347054, guid: 344e139c623080a448b5eb7cd561a5f7, type: 3}
+    spriteScale: 1
+  - resourceType: 1
+    displayName: Food
+    sprite: {fileID: -2928214122294662133, guid: 04cdf4f9d2c62954b802adf6b8b6ff23, type: 3}
+    spriteScale: 1
+  - resourceType: 2
+    displayName: Gold
+    sprite: {fileID: 7251503683803258828, guid: 6adbd9c034884484fb0205bc1fa9ba1a, type: 3}
+    spriteScale: 1
+  woodNodeSprite: {fileID: 4034818207119347054, guid: 344e139c623080a448b5eb7cd561a5f7, type: 3}
+  foodNodeSprite: {fileID: -2928214122294662133, guid: 04cdf4f9d2c62954b802adf6b8b6ff23, type: 3}
+  goldNodeSprite: {fileID: 7251503683803258828, guid: 6adbd9c034884484fb0205bc1fa9ba1a, type: 3}
+  tileMappings:
+  - label: Ground Tile (Grass -> Sci-Fi Mars Floor)
+    medievalTile: {fileID: 11400000, guid: d3f45f96e19c3104b898aeeec0c3965d, type: 2}
+    sciFiTile: {fileID: 11400000, guid: 18405474d3411544e987fef8fcc4102b, type: 2}
+    isObstacleTile: 0
+  - label: Obstacle Tile (Rock -> Sci-Fi Metallic Boulder)
+    medievalTile: {fileID: 11400000, guid: 721f5d328d5a17b4187586f387dcf353, type: 2}
+    sciFiTile: {fileID: 11400000, guid: a653e7e059affd147b59db13a96fafe3, type: 2}
+    isObstacleTile: 1
+  - label: Obstacle Tile (Water -> Sci-Fi Energy Liquid)
+    medievalTile: {fileID: 11400000, guid: 7b25fe8ed389cd047941a322b680da5b, type: 2}
+    sciFiTile: {fileID: 11400000, guid: 1883467e77c4fac408d2e6cdae48bdab, type: 2}
+    isObstacleTile: 1
+  woodHudIcon: {fileID: 4034818207119347054, guid: 344e139c623080a448b5eb7cd561a5f7, type: 3}
+  foodHudIcon: {fileID: -2928214122294662133, guid: 04cdf4f9d2c62954b802adf6b8b6ff23, type: 3}
+  goldHudIcon: {fileID: 7251503683803258828, guid: 6adbd9c034884484fb0205bc1fa9ba1a, type: 3}
+  populationHudIcon: {fileID: 0}

@@ -12,6 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 852679fcc642fb64c969eece63383b74, type: 3}
   m_Name: StableData
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.BuildingData
+  id: stable
   buildingType: 4
   buildingName: Stable
   sprite: {fileID: -8331992519338638112, guid: 255a6d81f35f8b94baa544bb056df8d5, type: 3}

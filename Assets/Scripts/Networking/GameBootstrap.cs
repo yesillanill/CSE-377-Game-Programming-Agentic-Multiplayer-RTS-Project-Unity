@@ -25,6 +25,7 @@ namespace RTS.Networking
         public static GameBootstrap Instance { get; private set; }
 
         [Header("Referanslar")]
+        [SerializeField] private GameModeController modeController;
         [SerializeField] private PlayerSpawner playerSpawner;
         [SerializeField] private ResourceSpawner resourceSpawner;
 
@@ -38,6 +39,8 @@ namespace RTS.Networking
             Instance = this;
             GameCommands.CommandsLocked = false;
 
+            if (modeController == null) modeController = FindAnyObjectByType<GameModeController>();
+            if (modeController == null) modeController = gameObject.AddComponent<GameModeController>();
             if (playerSpawner == null) playerSpawner = FindAnyObjectByType<PlayerSpawner>();
             if (resourceSpawner == null) resourceSpawner = FindAnyObjectByType<ResourceSpawner>();
         }
@@ -129,15 +132,20 @@ namespace RTS.Networking
             if (matchInitialized) return;
             matchInitialized = true;
 
+            if (modeController == null) modeController = FindAnyObjectByType<GameModeController>();
+            if (modeController == null) modeController = gameObject.AddComponent<GameModeController>();
+            modeController.EnsureInitialized();
+
             if (playerSpawner == null) playerSpawner = FindAnyObjectByType<PlayerSpawner>();
             if (resourceSpawner == null) resourceSpawner = FindAnyObjectByType<ResourceSpawner>();
 
             Vector2Int p1Cell = playerSpawner != null ? playerSpawner.GetStartCell(1) : new Vector2Int(8, 8);
             Vector2Int p2Cell = playerSpawner != null ? playerSpawner.GetStartCell(2) : new Vector2Int(55, 55);
 
-            // 1. Önce ortak seed ile kaynak düğümlerini oluştur
+            // 1. Önce aktif mod ayarlarını ve ortak seed'i kullanarak kaynak düğümlerini oluştur
             if (resourceSpawner != null)
             {
+                resourceSpawner.ApplyModeSettings(modeController.ActiveMode);
                 resourceSpawner.SpawnResourcesWithSeed(seed, p1Cell, p2Cell);
             }
 
@@ -170,6 +178,9 @@ namespace RTS.Networking
 
             Debug.Log("[GameBootstrap] Sahnede RTS yöneticileri tespit edilemedi; çalışma zamanında otomatik oluşturuluyor...");
             GameObject root = new GameObject("RTS_RuntimeSystems");
+
+            // 0. GameModeController
+            GameModeController gmc = root.AddComponent<GameModeController>();
 
             // 1. GridManager
             Grid grid = FindAnyObjectByType<Grid>();

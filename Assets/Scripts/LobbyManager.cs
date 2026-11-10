@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using ExitGames.Client.Photon;
 using Photon.Pun;
 using Photon.Realtime;
+using RTS.Core;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -9,7 +11,7 @@ using UnityEngine.UI;
 /// <summary>
 /// Unity 6 ve Photon PUN 2 ile çalışan, ana menü lobi sistemini yöneten ana sınıftır.
 /// Ana panel, lobi oda listesi ve oda bekleme paneli arasındaki tüm geçişleri,
-/// oda oluşturma, listeleme ve oyunu senkronize başlatma akışlarını kontrol eder.
+/// oda oluşturma (oyun modu seçimi dahil), listeleme ve oyunu senkronize başlatma akışlarını kontrol eder.
 /// </summary>
 public class LobbyManager : MonoBehaviourPunCallbacks
 {
@@ -30,6 +32,9 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     [Tooltip("Oda ekranında odanın adını gösteren metin")]
     [SerializeField] private TMP_Text roomNameText;
 
+    [Tooltip("Oda ekranında seçilen oyun modunu gösteren metin (Örn: Mode: Sci-Fi)")]
+    [SerializeField] private TMP_Text roomModeText;
+
     [Tooltip("1. Oyuncunun (Oda Lideri) adını gösteren metin")]
     [SerializeField] private TMP_Text player1Text;
 
@@ -39,12 +44,15 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     [Tooltip("Listede aktif oda bulunmadığında gösterilen bilgi metni")]
     [SerializeField] private TMP_Text noRoomsText;
 
-    [Header("Girdi Alanları")]
+    [Header("Girdi Alanları ve Mod Seçimi")]
     [Tooltip("Oyuncunun adını girdiği input alanı")]
     [SerializeField] private TMP_InputField playerNameInput;
 
     [Tooltip("Oluşturulacak odanın adının girildiği input alanı")]
     [SerializeField] private TMP_InputField roomNameInput;
+
+    [Tooltip("Oda kurulurken seçilecek oyun modu açılır listesi (Medieval / Sci-Fi)")]
+    [SerializeField] private TMP_Dropdown modeDropdown;
 
     [Header("Butonlar")]
     [Tooltip("Yeni oda oluşturan buton")]
@@ -66,6 +74,11 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// </summary>
     private readonly Dictionary<string, RoomInfo> cachedRoomList = new Dictionary<string, RoomInfo>();
 
+    private readonly List<GameMode> dropdownModes = new List<GameMode>();
+
+    public TMP_Dropdown ModeDropdown => modeDropdown;
+    public TMP_Text RoomModeText => roomModeText;
+
     #region Unity Yaşam Döngüsü (Lifecycle)
 
     private void Awake()
@@ -73,10 +86,14 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         // Master Client sahne yüklediğinde (PhotonNetwork.LoadLevel),
         // odadaki tüm istemcilerin (client) aynı sahneyi otomatik yüklemesini sağlar.
         PhotonNetwork.AutomaticallySyncScene = true;
+        AutoBindModeUIReferences();
     }
 
     private void Start()
     {
+        AutoBindModeUIReferences();
+        PopulateModeDropdown();
+
         // Başlangıç panellerini ayarla: Sadece mainPanel açık olsun
         ShowPanel(mainPanel);
         ClearStatus();
@@ -109,6 +126,119 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             startGameButton.onClick.RemoveListener(OnStartGameClicked);
             startGameButton.onClick.AddListener(OnStartGameClicked);
         }
+    }
+
+    #endregion
+
+    #region Oyun Modu (Medieval / Sci-Fi) Seçim Yardımcıları
+
+    public void ConfigureModeReferences(TMP_Dropdown dropdown, TMP_Text roomModeTxt)
+    {
+        modeDropdown = dropdown;
+        roomModeText = roomModeTxt;
+        PopulateModeDropdown();
+    }
+
+    private void AutoBindModeUIReferences()
+    {
+        if (modeDropdown == null && lobbyPanel != null)
+        {
+            Transform found = FindDeepChild(lobbyPanel.transform, "ModeDropdown");
+            if (found != null)
+            {
+                modeDropdown = found.GetComponent<TMP_Dropdown>();
+            }
+        }
+
+        if (roomModeText == null && roomPanel != null)
+        {
+            Transform found = FindDeepChild(roomPanel.transform, "RoomModeText");
+            if (found != null)
+            {
+                roomModeText = found.GetComponent<TMP_Text>();
+            }
+        }
+    }
+
+    public void PopulateModeDropdown()
+    {
+        dropdownModes.Clear();
+        IReadOnlyList<GameModeData> modes = GameModeRegistry.GetAll();
+        List<string> optionLabels = new List<string>();
+        int defaultIndex = 0;
+
+        for (int i = 0; i < modes.Count; i++)
+        {
+            GameModeData data = modes[i];
+            if (data == null) continue;
+
+            if (data.mode == GameMode.Medieval)
+            {
+                defaultIndex = dropdownModes.Count;
+            }
+
+            dropdownModes.Add(data.mode);
+            string label = !string.IsNullOrWhiteSpace(data.displayName) ? data.displayName : data.mode.ToString();
+            optionLabels.Add(label);
+        }
+
+        if (dropdownModes.Count == 0)
+        {
+            dropdownModes.Add(GameMode.Medieval);
+            dropdownModes.Add(GameMode.SciFi);
+            optionLabels.Add("Medieval");
+            optionLabels.Add("Sci-Fi");
+            defaultIndex = 0;
+        }
+
+        if (modeDropdown != null)
+        {
+            modeDropdown.ClearOptions();
+            modeDropdown.AddOptions(optionLabels);
+            modeDropdown.SetValueWithoutNotify(defaultIndex);
+            modeDropdown.RefreshShownValue();
+        }
+    }
+
+    public GameMode GetSelectedGameMode()
+    {
+        if (dropdownModes.Count == 0)
+        {
+            PopulateModeDropdown();
+        }
+
+        if (modeDropdown != null)
+        {
+            int idx = modeDropdown.value;
+            if (idx >= 0 && idx < dropdownModes.Count)
+            {
+                return dropdownModes[idx];
+            }
+        }
+
+        return GameMode.Medieval;
+    }
+
+    /// <summary>
+    /// Seçilen oyun modunu CustomRoomProperties["mode"] ve CustomRoomPropertiesForLobby içine yazarak
+    /// 2 kişilik Photon RoomOptions nesnesi üretir.
+    /// </summary>
+    public static RoomOptions BuildRoomOptions(GameMode selectedMode, byte maxPlayers = 2)
+    {
+        string modePropertyValue = GameModeRegistry.ToPropertyValue(selectedMode);
+        Hashtable customProps = new Hashtable
+        {
+            { GameModeRegistry.RoomModePropertyKey, modePropertyValue }
+        };
+
+        return new RoomOptions
+        {
+            MaxPlayers = maxPlayers,
+            IsOpen = true,
+            IsVisible = true,
+            CustomRoomProperties = customProps,
+            CustomRoomPropertiesForLobby = new[] { GameModeRegistry.RoomModePropertyKey }
+        };
     }
 
     #endregion
@@ -209,7 +339,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     /// <summary>
     /// 'Oda Kur' butonuna basıldığında çağrılır.
-    /// 2 kişilik yeni bir RTS oda oturumu başlatır.
+    /// Seçilen oyun moduyla (Medieval / Sci-Fi) 2 kişilik yeni bir RTS oda oturumu başlatır.
     /// </summary>
     public void OnCreateRoomClicked()
     {
@@ -229,13 +359,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             roomName = "Room_" + UnityEngine.Random.Range(1000, 9999);
         }
 
-        // 2D RTS oyunu için 2 kişilik oda ayarları (Maksimum 2 oyuncu)
-        RoomOptions roomOptions = new RoomOptions
-        {
-            MaxPlayers = 2,
-            IsOpen = true,
-            IsVisible = true
-        };
+        GameMode selectedMode = GetSelectedGameMode();
+        RoomOptions roomOptions = BuildRoomOptions(selectedMode, 2);
 
         PhotonNetwork.CreateRoom(roomName, roomOptions);
     }
@@ -323,19 +448,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     #region Photon PUN Callback Metodları
 
-    /// <summary>
-    /// Photon Master Sunucusuna (Cloud) başarıyla bağlanıldığında ve işlemler için hazır olunduğunda tetiklenir.
-    /// Not: Bir odadan çıkıldığında (LeaveRoom) da tekrar Master sunucusuna dönüldüğü için çağrılır.
-    /// </summary>
     public override void OnConnectedToMaster()
     {
         ClearStatus();
         PhotonNetwork.JoinLobby();
     }
 
-    /// <summary>
-    /// Oyuncu varsayılan Photon lobisine (TypedLobby.Default) başarıyla katıldığında tetiklenir.
-    /// </summary>
     public override void OnJoinedLobby()
     {
         ClearStatus();
@@ -352,9 +470,6 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         }
     }
 
-    /// <summary>
-    /// Lobiden çıkış tamamlandığında tetiklenir (PhotonNetwork.LeaveLobby çağrısı sonrası).
-    /// </summary>
     public override void OnLeftLobby()
     {
         ClearStatus();
@@ -363,11 +478,6 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         ShowPanel(mainPanel);
     }
 
-    /// <summary>
-    /// Lobideyken oda listesinde bir değişiklik olduğunda (yeni oda açılması, oda silinmesi,
-    /// oyuncu sayısı değişimi vb.) Photon tarafından periyodik olarak tetiklenir.
-    /// </summary>
-    /// <param name="roomList">Değişikliğe uğrayan odaların listesi (Tüm odalar değil, sadece güncellenenler gelir)</param>
     public override void OnRoomListUpdate(List<RoomInfo> roomList)
     {
         // 1. Önbelleği (Dictionary) gelen bilgilere göre güncelle
@@ -392,9 +502,6 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         UpdateRoomListView();
     }
 
-    /// <summary>
-    /// Oyuncu bir odaya başarıyla katıldığında (kendisi oluşturduğunda veya var olan odaya girdiğinde) tetiklenir.
-    /// </summary>
     public override void OnJoinedRoom()
     {
         ClearStatus();
@@ -409,39 +516,32 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         UpdateStartGameButton();
     }
 
-    /// <summary>
-    /// Biz zaten odadayken başka bir oyuncu odaya katıldığında tetiklenir.
-    /// </summary>
-    /// <param name="newPlayer">Odaya yeni giren oyuncu</param>
     public override void OnPlayerEnteredRoom(Player newPlayer)
     {
         UpdateRoomUI();
         UpdateStartGameButton();
     }
 
-    /// <summary>
-    /// Odadaki diğer oyunculardan biri odadan ayrıldığında tetiklenir.
-    /// </summary>
-    /// <param name="otherPlayer">Odadan çıkan oyuncu</param>
     public override void OnPlayerLeftRoom(Player otherPlayer)
     {
         UpdateRoomUI();
         UpdateStartGameButton();
     }
 
-    /// <summary>
-    /// Mevcut oda lideri (Master Client) odadan çıktığında veya liderlik el değiştirdiğinde tetiklenir.
-    /// </summary>
-    /// <param name="newMasterClient">Yeni oda lideri olan oyuncu</param>
     public override void OnMasterClientSwitched(Player newMasterClient)
     {
         UpdateRoomUI();
         UpdateStartGameButton();
     }
 
-    /// <summary>
-    /// Oyuncu mevcut odadan başarıyla ayrıldığında (PhotonNetwork.LeaveRoom sonrası) tetiklenir.
-    /// </summary>
+    public override void OnRoomPropertiesUpdate(Hashtable propertiesThatChanged)
+    {
+        if (propertiesThatChanged != null && propertiesThatChanged.ContainsKey(GameModeRegistry.RoomModePropertyKey))
+        {
+            UpdateRoomUI();
+        }
+    }
+
     public override void OnLeftRoom()
     {
         ClearStatus();
@@ -450,25 +550,16 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         UpdateRoomListView();
     }
 
-    /// <summary>
-    /// Oda oluşturma işlemi başarısız olduğunda (Örn: Aynı isimde oda zaten varsa) tetiklenir.
-    /// </summary>
     public override void OnCreateRoomFailed(short returnCode, string message)
     {
         SetErrorStatus($"Create Room Failed: {message} ({returnCode})");
     }
 
-    /// <summary>
-    /// Belirtilen odaya katılma işlemi başarısız olduğunda (Örn: Oda az önce dolduysa veya kapandıysa) tetiklenir.
-    /// </summary>
     public override void OnJoinRoomFailed(short returnCode, string message)
     {
         SetErrorStatus($"Join Room Failed: {message} ({returnCode})");
     }
 
-    /// <summary>
-    /// İnternet bağlantısı koptuğunda veya sunucu ile iletişim kesildiğinde tetiklenir.
-    /// </summary>
     public override void OnDisconnected(DisconnectCause cause)
     {
         if (cause != DisconnectCause.DisconnectByClientLogic && cause != DisconnectCause.None)
@@ -491,6 +582,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     /// <summary>
     /// cachedRoomList içerisindeki geçerli odaları okuyup ekrandaki ScrollView içerisine satır olarak basar.
+    /// RoomInfo.CustomProperties["mode"] anahtarını okuyarak her satırda odanın oyun modunu gösterir.
     /// </summary>
     private void UpdateRoomListView()
     {
@@ -518,7 +610,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
             if (item != null)
             {
-                item.Setup(info.Name, info.PlayerCount, info.MaxPlayers, JoinRoomFromList);
+                string modeDisplayName = GameModeRegistry.GetDisplayNameFromRoomProperties(info.CustomProperties, GameMode.Medieval);
+                item.Setup(info.Name, info.PlayerCount, info.MaxPlayers, JoinRoomFromList, modeDisplayName);
             }
         }
     }
@@ -537,7 +630,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     }
 
     /// <summary>
-    /// Oda panelindeki oda adı ve oyuncu isim slotlarını (Player 1 / Player 2) günceller.
+    /// Oda panelindeki oda adı, oyun modu (RoomModeText) ve oyuncu isim slotlarını (Player 1 / Player 2) günceller.
     /// </summary>
     private void UpdateRoomUI()
     {
@@ -547,6 +640,15 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         if (roomNameText != null)
         {
             roomNameText.text = $"Room: {PhotonNetwork.CurrentRoom.Name}";
+        }
+
+        // Seçilen oyun modunu göster ("mode" yoksa varsayılan Medieval)
+        if (roomModeText != null)
+        {
+            string modeDisplayName = GameModeRegistry.GetDisplayNameFromRoomProperties(
+                PhotonNetwork.CurrentRoom.CustomProperties,
+                GameMode.Medieval);
+            roomModeText.text = $"Mode: {modeDisplayName}";
         }
 
         // Oyuncu listesini al
@@ -598,6 +700,19 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         // 2 oyuncu olunca tıklanabilir yap
         startGameButton.interactable = isMaster && isFull;
+    }
+
+    private static Transform FindDeepChild(Transform parent, string targetName)
+    {
+        if (parent == null) return null;
+        if (parent.name == targetName) return parent;
+
+        for (int i = 0; i < parent.childCount; i++)
+        {
+            Transform found = FindDeepChild(parent.GetChild(i), targetName);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     #endregion

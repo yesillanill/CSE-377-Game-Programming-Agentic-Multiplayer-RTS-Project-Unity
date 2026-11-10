@@ -48,6 +48,7 @@ MonoBehaviour:
   - RPC_SyncConstruction
   - RPC_SyncHealth
   - RPC_SyncNodeAmount
+  - RPC_SpawnSingleNode
   DisableAutoOpenWizard: 1
   ShowSettings: 1
   DevRegionSetOnce: 0

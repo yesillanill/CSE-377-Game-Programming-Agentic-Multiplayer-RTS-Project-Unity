@@ -1,0 +1,26 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1c86272cdd0a3d545952b475ed15dd18, type: 3}
+  m_Name: SciFiModeData
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.GameModeData
+  mode: 1
+  displayName: Sci-Fi
+  spawnIntervalSeconds: 30
+  spawnAmountPerTick: 1
+  maxActiveNodes: 90
+  initialWoodNodes: 72
+  initialFoodNodes: 12
+  initialGoldNodes: 6
+  guaranteedWoodNodes: 5
+  guaranteedFoodNodes: 2
+  guaranteedGoldNodes: 1
+  theme: {fileID: 11400000, guid: e693cb65d6c9c954ca3bcf36595b15a5, type: 2}

@@ -139,10 +139,11 @@ namespace RTS.Combat
                     movement.StopMoving(setIdleState: false);
                 }
 
-                // Hedefe doğru yüzünü dön
-                if (unit.MainSpriteRenderer != null && Mathf.Abs(targetPos.x - transform.position.x) > 0.05f)
+                // Hedefe doğru yüzünü dön (FlipX veya RotateToMovement moduna göre)
+                Vector2 dirToTarget = targetPos - (Vector2)transform.position;
+                if (movement != null && dirToTarget.sqrMagnitude > 0.0025f)
                 {
-                    unit.MainSpriteRenderer.flipX = targetPos.x < transform.position.x;
+                    movement.FaceTowards(dirToTarget);
                 }
 
                 if (attackCooldownTimer <= 0f)

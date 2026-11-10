@@ -20,6 +20,7 @@ namespace RTS.Units
         [SerializeField] private UnitData unitData;
 
         [Header("Alt Bileşen Referansları")]
+        [SerializeField] private Transform visualTransform;
         [SerializeField] private SpriteRenderer mainSpriteRenderer;
         [SerializeField] private SpriteRenderer teamColorMarker;
         [SerializeField] private GameObject selectionRing;
@@ -32,6 +33,12 @@ namespace RTS.Units
         private bool isVisibleInFog = true;
         private bool populationRegistered = false;
         private Collider2D unitCollider;
+
+        // Tema (ThemeApplier) tarafından çalışma anında atanan görsel/isim geçersiz kılmaları
+        private string themedDisplayNameOverride;
+        private Sprite themedSpriteOverride;
+        private Sprite themedRedTeamSpriteOverride;
+        private Sprite themedPortraitOverride;
 
         // Sadece oyuncunun KENDİ birimlerine hızlı erişim için (Düşman listesi dışarıya açılmaz - Kural 9)
         private static readonly Dictionary<int, List<Unit>> ownUnitsByOwner = new Dictionary<int, List<Unit>>();
@@ -53,10 +60,35 @@ namespace RTS.Units
                 return ownerId == ResourceManager.LocalPlayerActorNumber;
             }
         }
-        public string DisplayName => unitData != null ? unitData.unitName : gameObject.name;
-        public Sprite Icon => unitData != null && unitData.sprite != null
-            ? unitData.sprite
-            : (mainSpriteRenderer != null ? mainSpriteRenderer.sprite : null);
+
+        public string DisplayName
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(themedDisplayNameOverride))
+                {
+                    return themedDisplayNameOverride;
+                }
+                ThemeData activeTheme = GameModeController.CurrentTheme;
+                if (activeTheme != null && unitData != null)
+                {
+                    return activeTheme.GetUnitDisplayName(unitData);
+                }
+                return unitData != null ? unitData.unitName : gameObject.name;
+            }
+        }
+
+        public Sprite Icon
+        {
+            get
+            {
+                if (themedPortraitOverride != null) return themedPortraitOverride;
+                if (themedSpriteOverride != null) return themedSpriteOverride;
+                if (mainSpriteRenderer != null && mainSpriteRenderer.sprite != null) return mainSpriteRenderer.sprite;
+                return unitData != null ? unitData.sprite : null;
+            }
+        }
+
         public int CurrentHealth => currentHealth;
         public int MaxHealth => unitData != null ? unitData.maxHealth : 40;
         public UnitState State => currentState;
@@ -69,6 +101,7 @@ namespace RTS.Units
             ? GridManager.Instance.WorldToCell(transform.position)
             : new Vector2Int(Mathf.FloorToInt(transform.position.x), Mathf.FloorToInt(transform.position.y));
 
+        public Transform VisualTransform => visualTransform;
         public SpriteRenderer MainSpriteRenderer => mainSpriteRenderer;
 
         private void Awake()
@@ -78,7 +111,7 @@ namespace RTS.Units
             if (unitData != null)
             {
                 currentHealth = unitData.maxHealth;
-                if (unitData.sprite != null && mainSpriteRenderer != null)
+                if (unitData.sprite != null && mainSpriteRenderer != null && themedSpriteOverride == null)
                 {
                     mainSpriteRenderer.sprite = unitData.sprite;
                 }
@@ -146,13 +179,96 @@ namespace RTS.Units
             SpriteRenderer mainSr,
             SpriteRenderer markerSr,
             GameObject ring,
-            HealthBarView hb)
+            HealthBarView hb,
+            Transform visualTr = null)
         {
             unitData = data;
             mainSpriteRenderer = mainSr;
             teamColorMarker = markerSr;
             selectionRing = ring;
             healthBar = hb;
+            if (visualTr != null)
+            {
+                visualTransform = visualTr;
+            }
+            else if (mainSr != null && mainSr.transform != transform)
+            {
+                visualTransform = mainSr.transform;
+            }
+        }
+
+        public void SetThemeOverrides(
+            string displayName,
+            Sprite spriteOverride,
+            Sprite redTeamSpriteOverride,
+            Sprite portraitOverride)
+        {
+            if (!string.IsNullOrWhiteSpace(displayName))
+            {
+                themedDisplayNameOverride = displayName;
+            }
+            if (spriteOverride != null)
+            {
+                themedSpriteOverride = spriteOverride;
+            }
+            if (redTeamSpriteOverride != null)
+            {
+                themedRedTeamSpriteOverride = redTeamSpriteOverride;
+            }
+            if (portraitOverride != null)
+            {
+                themedPortraitOverride = portraitOverride;
+            }
+
+            ApplyTeamColor();
+        }
+
+        public Transform EnsureVisualChild()
+        {
+            AutoBindReferences();
+            if (visualTransform != null && visualTransform != transform)
+            {
+                return visualTransform;
+            }
+
+            Transform existingVisual = transform.Find("Visual");
+            if (existingVisual != null)
+            {
+                visualTransform = existingVisual;
+                SpriteRenderer childSr = existingVisual.GetComponent<SpriteRenderer>();
+                if (childSr != null)
+                {
+                    mainSpriteRenderer = childSr;
+                }
+                return visualTransform;
+            }
+
+            GameObject visualGo = new GameObject("Visual");
+            visualGo.transform.SetParent(transform, false);
+            visualGo.transform.localPosition = Vector3.zero;
+            visualGo.transform.localRotation = Quaternion.identity;
+            visualGo.transform.localScale = Vector3.one;
+            visualTransform = visualGo.transform;
+
+            SpriteRenderer rootSr = GetComponent<SpriteRenderer>();
+            SpriteRenderer newSr = visualGo.AddComponent<SpriteRenderer>();
+            if (rootSr != null)
+            {
+                newSr.sprite = rootSr.sprite;
+                newSr.color = rootSr.color;
+                newSr.flipX = rootSr.flipX;
+                newSr.flipY = rootSr.flipY;
+                newSr.sortingLayerID = rootSr.sortingLayerID;
+                newSr.sortingOrder = rootSr.sortingOrder;
+                newSr.sharedMaterial = rootSr.sharedMaterial;
+                newSr.drawMode = rootSr.drawMode;
+                newSr.size = rootSr.size;
+                newSr.enabled = rootSr.enabled;
+                rootSr.enabled = false;
+            }
+
+            mainSpriteRenderer = newSr;
+            return visualTransform;
         }
 
         /// <summary>
@@ -340,15 +456,19 @@ namespace RTS.Units
             }
         }
 
-        private void ApplyTeamColor()
+        public void ApplyTeamColor()
         {
             Color teamColor = TeamColorHelper.GetColor(ownerId);
-            if (mainSpriteRenderer != null && unitData != null)
-            {
-                Sprite targetSprite = (ownerId == 2 && unitData.redTeamSprite != null)
-                    ? unitData.redTeamSprite
-                    : unitData.sprite;
+            Sprite baseSprite = themedSpriteOverride != null
+                ? themedSpriteOverride
+                : (unitData != null ? unitData.sprite : null);
+            Sprite redSprite = themedRedTeamSpriteOverride != null
+                ? themedRedTeamSpriteOverride
+                : (themedSpriteOverride != null ? null : (unitData != null ? unitData.redTeamSprite : null));
 
+            if (mainSpriteRenderer != null)
+            {
+                Sprite targetSprite = (ownerId == 2 && redSprite != null) ? redSprite : baseSprite;
                 if (targetSprite != null)
                 {
                     mainSpriteRenderer.sprite = targetSprite;
@@ -359,9 +479,14 @@ namespace RTS.Units
             if (teamColorMarker != null)
             {
                 teamColorMarker.color = teamColor;
-                if (unitData != null && unitData.redTeamSprite != null)
+                bool hasDedicatedRedSprite = redSprite != null;
+                if (hasDedicatedRedSprite)
                 {
                     teamColorMarker.gameObject.SetActive(false);
+                }
+                else
+                {
+                    teamColorMarker.gameObject.SetActive(true);
                 }
             }
         }
@@ -376,8 +501,23 @@ namespace RTS.Units
 
         private void AutoBindReferences()
         {
+            if (visualTransform == null)
+            {
+                Transform vTr = transform.Find("Visual");
+                if (vTr != null) visualTransform = vTr;
+            }
+
             if (mainSpriteRenderer == null)
-                mainSpriteRenderer = GetComponent<SpriteRenderer>();
+            {
+                if (visualTransform != null)
+                {
+                    mainSpriteRenderer = visualTransform.GetComponent<SpriteRenderer>();
+                }
+                if (mainSpriteRenderer == null)
+                {
+                    mainSpriteRenderer = GetComponent<SpriteRenderer>();
+                }
+            }
 
             if (selectionRing == null)
             {
@@ -396,4 +536,3 @@ namespace RTS.Units
         }
     }
 }
-

@@ -284,9 +284,16 @@ namespace RTS.Core
 
             Vector2Int footprint = bData != null ? bData.footprint : new Vector2Int(2, 2);
 
-            if (bData != null && bData.sprite != null)
+            Sprite ghostSprite = bData != null ? bData.sprite : null;
+            ThemeData activeTheme = GameModeController.CurrentTheme;
+            if (activeTheme != null && activeTheme.TryGetBuildingVisual(buildingType, out BuildingVisual bVis) && bVis != null && bVis.sprite != null)
             {
-                ghostRenderer.sprite = bData.sprite;
+                ghostSprite = bVis.sprite;
+            }
+
+            if (ghostSprite != null)
+            {
+                ghostRenderer.sprite = ghostSprite;
                 ghostObject.transform.localScale = new Vector3(footprint.x, footprint.y, 1f);
             }
             else

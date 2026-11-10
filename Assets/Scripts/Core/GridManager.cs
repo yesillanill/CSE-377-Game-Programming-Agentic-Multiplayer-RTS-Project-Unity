@@ -88,6 +88,29 @@ namespace RTS.Core
         {
             CropSingleTilemap(groundTilemap);
             CropSingleTilemap(obstaclesTilemap);
+            ClearLegacyCenterStoneStrip(obstaclesTilemap);
+        }
+
+        private static void ClearLegacyCenterStoneStrip(Tilemap tm)
+        {
+            if (tm == null) return;
+            bool modified = false;
+            for (int x = 28; x <= 35; x++)
+            {
+                for (int y = 31; y <= 32; y++)
+                {
+                    Vector3Int pos = new Vector3Int(x, y, 0);
+                    if (tm.HasTile(pos))
+                    {
+                        tm.SetTile(pos, null);
+                        modified = true;
+                    }
+                }
+            }
+            if (modified)
+            {
+                tm.CompressBounds();
+            }
         }
 
         private void CropSingleTilemap(Tilemap tm)

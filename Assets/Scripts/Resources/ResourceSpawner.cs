@@ -41,6 +41,11 @@ namespace RTS.Resources
         [SerializeField] private int guaranteedFoodPerBase = 3;
         [SerializeField] private int guaranteedGoldPerBase = 1;
 
+        [Header("Periyodik Kaynak Çıkış Ayarları (GameModeData ile Bağlı)")]
+        [SerializeField, Min(1f)] private float spawnIntervalSeconds = 15f;
+        [SerializeField, Min(0)] private int spawnAmountPerTick = 2;
+        [SerializeField, Min(1)] private int maxActiveNodes = 150;
+
         [Header("Mesafe Kuralları ve Miktarlar")]
         [SerializeField] private int minDistanceFromStart = 4;
         [SerializeField] private int baseResourceMaxRadius = 8;
@@ -56,14 +61,73 @@ namespace RTS.Resources
         private System.Random runtimeRng = new System.Random(12345);
         private Vector2Int cachedStartP1 = new Vector2Int(8, 8);
         private Vector2Int cachedStartP2 = new Vector2Int(55, 55);
+        private float periodicSpawnTimer = 15f;
+        private bool modeSettingsApplied = false;
 
         public IReadOnlyDictionary<int, ResourceNode> ActiveNodes => activeNodes;
         public bool HasSpawned => hasSpawned;
         public int LastUsedSeed => lastUsedSeed;
+        public float SpawnIntervalSeconds => spawnIntervalSeconds;
+        public int SpawnAmountPerTick => spawnAmountPerTick;
+        public int MaxActiveNodes => maxActiveNodes;
+        public int TotalWoodNodes => totalWoodNodes;
+        public int TotalFoodNodes => totalFoodNodes;
+        public int TotalGoldNodes => totalGoldNodes;
 
         private void Awake()
         {
             Instance = this;
+            periodicSpawnTimer = spawnIntervalSeconds;
+        }
+
+        private void Start()
+        {
+            if (!modeSettingsApplied && GameModeController.CurrentModeData != null)
+            {
+                ApplyModeSettings(GameModeController.CurrentModeData);
+            }
+        }
+
+        private void Update()
+        {
+            if (!hasSpawned || spawnIntervalSeconds <= 0f || spawnAmountPerTick <= 0)
+                return;
+
+            // Kural 4: Yalnızca Master Client (veya OfflineMode) periyodik kaynak çıkışını tetikler
+            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && !PhotonNetwork.IsMasterClient)
+                return;
+
+            periodicSpawnTimer -= Time.deltaTime;
+            if (periodicSpawnTimer <= 0f)
+            {
+                periodicSpawnTimer = spawnIntervalSeconds;
+                SpawnPeriodicNodesOnMaster();
+            }
+        }
+
+        /// <summary>
+        /// Aktif oyun modunun (GameModeData) kaynak çıkış sıklığı, tick başına adet,
+        /// maksimum aktif düğüm ve başlangıç düğüm sayılarını spawner'a uygular.
+        /// </summary>
+        public void ApplyModeSettings(GameModeData modeData)
+        {
+            if (modeData == null)
+                return;
+
+            spawnIntervalSeconds = Mathf.Max(1f, modeData.spawnIntervalSeconds);
+            spawnAmountPerTick = Mathf.Max(0, modeData.spawnAmountPerTick);
+            maxActiveNodes = Mathf.Max(1, modeData.maxActiveNodes);
+
+            if (modeData.initialWoodNodes > 0) totalWoodNodes = modeData.initialWoodNodes;
+            if (modeData.initialFoodNodes > 0) totalFoodNodes = modeData.initialFoodNodes;
+            if (modeData.initialGoldNodes > 0) totalGoldNodes = modeData.initialGoldNodes;
+
+            if (modeData.guaranteedWoodNodes >= 0) guaranteedWoodPerBase = modeData.guaranteedWoodNodes;
+            if (modeData.guaranteedFoodNodes >= 0) guaranteedFoodPerBase = modeData.guaranteedFoodNodes;
+            if (modeData.guaranteedGoldNodes >= 0) guaranteedGoldPerBase = modeData.guaranteedGoldNodes;
+
+            periodicSpawnTimer = spawnIntervalSeconds;
+            modeSettingsApplied = true;
         }
 
         public void SetPrefabs(GameObject wood, GameObject food, GameObject gold)
@@ -82,12 +146,18 @@ namespace RTS.Resources
             if (hasSpawned && lastUsedSeed == seed)
                 return;
 
+            if (!modeSettingsApplied && GameModeController.CurrentModeData != null)
+            {
+                ApplyModeSettings(GameModeController.CurrentModeData);
+            }
+
             ClearExistingNodes();
             lastUsedSeed = seed;
             hasSpawned = true;
             cachedStartP1 = startP1;
             cachedStartP2 = startP2;
             runtimeRng = new System.Random(seed ^ 0x5A5A5A5A);
+            periodicSpawnTimer = spawnIntervalSeconds;
 
             Vector2Int mapSize = GridManager.Instance != null ? GridManager.Instance.MapSize : new Vector2Int(64, 64);
             Func<Vector2Int, bool> walkableCheck = cell =>
@@ -95,7 +165,7 @@ namespace RTS.Resources
 
             int effectiveMinDist = Mathf.Clamp(minDistanceFromStart, 3, 4);
             int effectiveMaxBaseRadius = Mathf.Clamp(baseResourceMaxRadius, 6, 8);
-            int effectiveGuaranteedFood = Mathf.Max(3, guaranteedFoodPerBase);
+            int effectiveGuaranteedFood = Mathf.Max(1, guaranteedFoodPerBase);
 
             List<ResourceSpawnEntry> entries = GenerateDeterministicLayout(
                 seed,
@@ -115,6 +185,11 @@ namespace RTS.Resources
                 ResourceNode.GetDefaultAmountForType(ResourceType.Wood),
                 ResourceNode.GetDefaultAmountForType(ResourceType.Food),
                 ResourceNode.GetDefaultAmountForType(ResourceType.Gold));
+
+            if (entries.Count > maxActiveNodes)
+            {
+                entries.RemoveRange(maxActiveNodes, entries.Count - maxActiveNodes);
+            }
 
             int checksum = ComputeLayoutChecksum(entries);
             Debug.Log($"[ResourceSpawner] Seed={seed} ile {entries.Count} kaynak düğümü oluşturuldu. Deterministik Checksum={checksum}");
@@ -378,16 +453,23 @@ namespace RTS.Resources
             {
                 RPC_SyncNodeAmount(nodeId, newRemaining, harvested, workerPhotonViewId);
             }
+        }
 
-            // Kaynak tükendiyse yerine rastgele bir noktada yeni kaynak oluştur (Wood ve Food sık, Gold seyrek)
-            if (newRemaining <= 0)
+        private void SpawnPeriodicNodesOnMaster()
+        {
+            for (int i = 0; i < spawnAmountPerTick; i++)
             {
+                if (activeNodes.Count >= maxActiveNodes)
+                    break;
+
                 SpawnReplacementNodeOnMaster();
             }
         }
 
         private void SpawnReplacementNodeOnMaster()
         {
+            if (activeNodes.Count >= maxActiveNodes)
+                return;
             if (runtimeRng == null)
                 runtimeRng = new System.Random(Environment.TickCount);
 

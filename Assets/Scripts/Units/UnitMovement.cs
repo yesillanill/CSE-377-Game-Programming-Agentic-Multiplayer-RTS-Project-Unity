@@ -9,15 +9,29 @@ namespace RTS.Units
     /// Birimin A* yolunu takip ederek hücre merkezleri boyunca ilerlemesini sağlar (FAZ 2).
     /// Kural 4 gereği yalnızca sahibi olan client (IsMine) hareketi simüle eder;
     /// diğer client'lar konumu PhotonTransformView üzerinden alır.
+    /// Yön yönetimi (FlipX veya RotateToMovement) yalnızca Visual alt objesini etkiler;
+    /// kök obje, collider, sağlık barı, seçim halkası ve PhotonTransformView asla dönmez.
     /// </summary>
     [RequireComponent(typeof(Unit))]
     public class UnitMovement : MonoBehaviourPun
     {
+        [Header("Görsel Yön (Facing) Ayarları")]
+        [SerializeField] private Transform visualTransform;
+        [SerializeField] private FacingMode facingMode = FacingMode.FlipX;
+        [SerializeField] private float spriteForwardAngleOffset = 0f;
+        [SerializeField, Min(30f)] private float rotationSpeedDegreesPerSecond = 540f;
+
         private Unit unit;
         private readonly List<Vector2Int> currentPath = new List<Vector2Int>();
         private int pathIndex = 0;
         private Vector2Int currentTargetCell;
         private bool isMoving = false;
+
+        private float currentFacingAngle = 0f;
+        private float targetFacingAngle = 0f;
+        private bool hasFacingAngle = false;
+        private Vector3 lastObservedPosition;
+        private bool hasObservedPosition = false;
 
         // Birimlerin aynı hedef hücreye üst üste binmesini önleyen statik hücre rezervasyon tablosu
         private static readonly Dictionary<Vector2Int, UnitMovement> reservedTargetCells =
@@ -26,10 +40,23 @@ namespace RTS.Units
 
         public bool IsMoving => isMoving;
         public Vector2Int CurrentTargetCell => currentTargetCell;
+        public Transform VisualTransform => visualTransform;
+        public FacingMode CurrentFacingMode => facingMode;
+        public float SpriteForwardAngleOffset => spriteForwardAngleOffset;
+        public float RotationSpeedDegreesPerSecond
+        {
+            get => rotationSpeedDegreesPerSecond;
+            set => rotationSpeedDegreesPerSecond = Mathf.Max(30f, value);
+        }
+        public float CurrentFacingAngle => currentFacingAngle;
+        public float TargetFacingAngle => targetFacingAngle;
 
         private void Awake()
         {
             unit = GetComponent<Unit>();
+            EnsureVisualBinding();
+            lastObservedPosition = transform.position;
+            hasObservedPosition = true;
         }
 
         private void OnDestroy()
@@ -39,54 +66,292 @@ namespace RTS.Units
 
         private void Update()
         {
-            if (unit == null || !unit.IsAlive || !unit.IsMine)
+            if (unit == null || !unit.IsAlive)
                 return;
 
-            if (!isMoving || pathIndex >= currentPath.Count)
+            // Uzaktaki istemci (remote client): konumu PhotonTransformView günceller;
+            // hareket deltasından yönü hesapla (ekstra RPC kullanılmaz).
+            if (!unit.IsMine)
+            {
+                TickRemoteMovementFacing(Time.deltaTime);
                 return;
-
-            Vector2Int nextCell = currentPath[pathIndex];
-
-            // Yol üzerindeki sonraki hücre dinamik olarak kapandıysa yolu yeniden hesapla
-            if (GridManager.Instance != null && !GridManager.Instance.IsWalkable(nextCell) && pathIndex < currentPath.Count - 1)
-            {
-                RecalculatePath(currentTargetCell);
-                if (!isMoving || pathIndex >= currentPath.Count)
-                    return;
-                nextCell = currentPath[pathIndex];
             }
 
-            Vector2 targetWorld = GridManager.Instance != null
-                ? GridManager.Instance.CellToWorld(nextCell)
-                : new Vector2(nextCell.x + 0.5f, nextCell.y + 0.5f);
-
-            Vector2 currentPos = transform.position;
-            Vector2 delta = targetWorld - currentPos;
-
-            // Yöne göre sprite yatay çevirme (flipX)
-            if (Mathf.Abs(delta.x) > 0.02f && unit.MainSpriteRenderer != null)
+            if (isMoving && pathIndex < currentPath.Count)
             {
-                unit.MainSpriteRenderer.flipX = delta.x < 0f;
-            }
+                Vector2Int nextCell = currentPath[pathIndex];
 
-            float speed = unit.Data != null ? unit.Data.moveSpeed : 2.5f;
-            float step = speed * Time.deltaTime;
-
-            if (delta.magnitude <= step)
-            {
-                transform.position = new Vector3(targetWorld.x, targetWorld.y, 0f);
-                pathIndex++;
-
-                if (pathIndex >= currentPath.Count)
+                // Yol üzerindeki sonraki hücre dinamik olarak kapandıysa yolu yeniden hesapla
+                if (GridManager.Instance != null && !GridManager.Instance.IsWalkable(nextCell) && pathIndex < currentPath.Count - 1)
                 {
-                    StopMoving(setIdleState: unit.State == UnitState.Moving);
+                    RecalculatePath(currentTargetCell);
+                    if (!isMoving || pathIndex >= currentPath.Count)
+                    {
+                        TickVisualRotation(Time.deltaTime);
+                        return;
+                    }
+                    nextCell = currentPath[pathIndex];
+                }
+
+                Vector2 targetWorld = GridManager.Instance != null
+                    ? GridManager.Instance.CellToWorld(nextCell)
+                    : new Vector2(nextCell.x + 0.5f, nextCell.y + 0.5f);
+
+                Vector2 currentPos = transform.position;
+                Vector2 delta = targetWorld - currentPos;
+
+                if (delta.sqrMagnitude > 0.0001f)
+                {
+                    FaceTowards(delta);
+                }
+
+                float speed = unit.Data != null ? unit.Data.moveSpeed : 2.5f;
+                float step = speed * Time.deltaTime;
+
+                if (delta.magnitude <= step)
+                {
+                    transform.position = new Vector3(targetWorld.x, targetWorld.y, 0f);
+                    pathIndex++;
+
+                    if (pathIndex >= currentPath.Count)
+                    {
+                        StopMoving(setIdleState: unit.State == UnitState.Moving);
+                    }
+                }
+                else
+                {
+                    Vector2 nextPos = currentPos + delta.normalized * step;
+                    transform.position = new Vector3(nextPos.x, nextPos.y, 0f);
+                }
+            }
+
+            TickVisualRotation(Time.deltaTime);
+        }
+
+        private void TickRemoteMovementFacing(float deltaTime)
+        {
+            if (!hasObservedPosition)
+            {
+                lastObservedPosition = transform.position;
+                hasObservedPosition = true;
+                return;
+            }
+
+            Vector2 delta = (Vector2)(transform.position - lastObservedPosition);
+            lastObservedPosition = transform.position;
+
+            // Küçük ağ titreşimlerini (jitter) yok say; anlamlı hareket varsa yönü güncelle
+            if (delta.sqrMagnitude >= 0.000025f)
+            {
+                FaceTowards(delta);
+            }
+
+            TickVisualRotation(deltaTime);
+        }
+
+        /// <summary>
+        /// ThemeApplier veya testler tarafından birimin yön modunu (FlipX / RotateToMovement) ve
+        /// varsayılan ileri açı ofsetini yapılandırmak için çağrılır.
+        /// </summary>
+        public void ConfigureFacing(FacingMode mode, float forwardAngleOffset = 0f, Transform customVisual = null)
+        {
+            facingMode = mode;
+            spriteForwardAngleOffset = forwardAngleOffset;
+            if (customVisual != null)
+            {
+                visualTransform = customVisual;
+            }
+
+            EnsureVisualBinding();
+
+            if (facingMode == FacingMode.FlipX)
+            {
+                if (visualTransform != null && visualTransform != transform)
+                {
+                    visualTransform.localRotation = Quaternion.identity;
+                }
+                currentFacingAngle = 0f;
+                targetFacingAngle = 0f;
+                hasFacingAngle = false;
+            }
+            else
+            {
+                SpriteRenderer sr = GetVisualSpriteRenderer();
+                if (sr != null)
+                {
+                    sr.flipX = false;
+                }
+                if (visualTransform != null && visualTransform != transform)
+                {
+                    currentFacingAngle = NormalizeAngle180(visualTransform.localEulerAngles.z);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Birimin görselini verilen dünya yön vektörüne çevirir.
+        /// FlipX modunda yatay flip uygular; RotateToMovement modunda yalnızca Visual alt objesinin
+        /// hedef Z açısını günceller (veya immediate=true ise anında döndürür).
+        /// </summary>
+        public void FaceTowards(Vector2 worldDirection, bool immediate = false)
+        {
+            if (worldDirection.sqrMagnitude < 0.000001f)
+            {
+                return;
+            }
+
+            EnsureVisualBinding();
+
+            if (facingMode == FacingMode.FlipX)
+            {
+                if (visualTransform != null && visualTransform != transform && visualTransform.localRotation != Quaternion.identity)
+                {
+                    visualTransform.localRotation = Quaternion.identity;
+                }
+
+                SpriteRenderer sr = GetVisualSpriteRenderer();
+                if (sr != null && Mathf.Abs(worldDirection.x) > 0.02f)
+                {
+                    sr.flipX = worldDirection.x < 0f;
                 }
             }
             else
             {
-                Vector2 nextPos = currentPos + delta.normalized * step;
-                transform.position = new Vector3(nextPos.x, nextPos.y, 0f);
+                SpriteRenderer sr = GetVisualSpriteRenderer();
+                if (sr != null && sr.flipX)
+                {
+                    sr.flipX = false;
+                }
+
+                targetFacingAngle = CalculateTargetFacingAngle(worldDirection, spriteForwardAngleOffset);
+                if (!hasFacingAngle || immediate)
+                {
+                    currentFacingAngle = targetFacingAngle;
+                    hasFacingAngle = true;
+                    ApplyAngleToVisualOnly(currentFacingAngle);
+                }
             }
+        }
+
+        /// <summary>
+        /// RotateToMovement modunda Visual alt objesini hedef açıya doğru yumuşakça döndürür.
+        /// Birim durduğunda son baktığı açıyı korur; kök obje (transform) asla döndürülmez.
+        /// </summary>
+        public void TickVisualRotation(float deltaTime)
+        {
+            // Kök objenin rotasyonu her zaman sıfır kalmalı (collider, healthbar, selection ring etkilenmez)
+            if (transform.localRotation != Quaternion.identity)
+            {
+                transform.localRotation = Quaternion.identity;
+            }
+
+            if (facingMode != FacingMode.RotateToMovement)
+            {
+                if (visualTransform != null && visualTransform != transform && visualTransform.localRotation != Quaternion.identity)
+                {
+                    visualTransform.localRotation = Quaternion.identity;
+                }
+                return;
+            }
+
+            if (!hasFacingAngle)
+            {
+                return;
+            }
+
+            currentFacingAngle = StepFacingAngle(currentFacingAngle, targetFacingAngle, rotationSpeedDegreesPerSecond, deltaTime);
+            ApplyAngleToVisualOnly(currentFacingAngle);
+        }
+
+        private void ApplyAngleToVisualOnly(float angleDeg)
+        {
+            EnsureVisualBinding();
+            if (visualTransform != null && visualTransform != transform)
+            {
+                visualTransform.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
+            }
+        }
+
+        private void EnsureVisualBinding()
+        {
+            if (unit == null)
+            {
+                unit = GetComponent<Unit>();
+            }
+
+            if (visualTransform != null && visualTransform != transform)
+            {
+                return;
+            }
+
+            if (unit != null && unit.VisualTransform != null && unit.VisualTransform != transform)
+            {
+                visualTransform = unit.VisualTransform;
+                return;
+            }
+
+            Transform found = transform.Find("Visual");
+            if (found != null)
+            {
+                visualTransform = found;
+                return;
+            }
+
+            if (unit != null)
+            {
+                visualTransform = unit.EnsureVisualChild();
+            }
+        }
+
+        private SpriteRenderer GetVisualSpriteRenderer()
+        {
+            if (unit != null && unit.MainSpriteRenderer != null)
+            {
+                return unit.MainSpriteRenderer;
+            }
+            if (visualTransform != null)
+            {
+                return visualTransform.GetComponent<SpriteRenderer>();
+            }
+            return GetComponent<SpriteRenderer>();
+        }
+
+        /// <summary>
+        /// Saf (pure) açı hesaplama fonksiyonu (EditMode testlerinde doğrudan çağrılabilir).
+        /// Sağ (1,0) -> 0 + offset, Yukarı (0,1) -> 90 + offset, Sol (-1,0) -> 180 + offset, Aşağı (0,-1) -> -90 + offset.
+        /// Sonuç (-180, 180] aralığına normalize edilir.
+        /// </summary>
+        public static float CalculateTargetFacingAngle(Vector2 movementDirection, float spriteForwardAngleOffset = 0f)
+        {
+            if (movementDirection.sqrMagnitude < 0.000001f)
+            {
+                return NormalizeAngle180(spriteForwardAngleOffset);
+            }
+
+            float rawAngleDeg = Mathf.Atan2(movementDirection.y, movementDirection.x) * Mathf.Rad2Deg;
+            return NormalizeAngle180(rawAngleDeg + spriteForwardAngleOffset);
+        }
+
+        /// <summary>
+        /// Saf (pure) yumuşak açı ilerletme fonksiyonu (Mathf.MoveTowardsAngle tabanlı).
+        /// </summary>
+        public static float StepFacingAngle(float currentAngleDeg, float targetAngleDeg, float rotationSpeedDegPerSec, float deltaTime)
+        {
+            if (deltaTime <= 0f || rotationSpeedDegPerSec <= 0f)
+            {
+                return NormalizeAngle180(currentAngleDeg);
+            }
+
+            float stepped = Mathf.MoveTowardsAngle(currentAngleDeg, targetAngleDeg, rotationSpeedDegPerSec * deltaTime);
+            return NormalizeAngle180(stepped);
+        }
+
+        public static float NormalizeAngle180(float angleDeg)
+        {
+            angleDeg %= 360f;
+            if (angleDeg > 180f) angleDeg -= 360f;
+            if (angleDeg <= -180f) angleDeg += 360f;
+            return angleDeg;
         }
 
         /// <summary>
@@ -339,4 +604,3 @@ namespace RTS.Units
         }
     }
 }
-

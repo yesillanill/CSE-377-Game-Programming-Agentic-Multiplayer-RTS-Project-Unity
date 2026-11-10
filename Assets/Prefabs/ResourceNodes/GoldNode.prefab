@@ -12,6 +12,7 @@ GameObject:
   - component: {fileID: 989726721371571265}
   - component: {fileID: 5030696267390658786}
   - component: {fileID: 1899864412601127192}
+  - component: {fileID: 1414929592586460295}
   m_Layer: 8
   m_Name: GoldNode
   m_TagString: Untagged
@@ -144,8 +145,22 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Resources.ResourceNode
   nodeId: 0
   resourceType: 2
-  maxAmount: 500
-  remainingAmount: 500
   maxAmount: 30
   remainingAmount: 30
   gridCell: {x: 0, y: 0}
+--- !u!114 &1414929592586460295
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 60220891334682436}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: fe0e6d09ad56d454ba8cd0778ef5a032, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.ThemeApplier
+  targetKind: 3
+  fallbackId: gold
+  visualTransform: {fileID: 5283575867980783785}
+  targetSpriteRenderer: {fileID: 989726721371571265}

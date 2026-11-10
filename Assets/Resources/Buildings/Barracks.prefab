@@ -154,6 +154,7 @@ GameObject:
   - component: {fileID: 6384544092569986535}
   - component: {fileID: 819093054211751844}
   - component: {fileID: 972364305276012730}
+  - component: {fileID: 9178896909402729381}
   m_Layer: 7
   m_Name: Barracks
   m_TagString: Untagged
@@ -326,6 +327,22 @@ MonoBehaviour:
   healthBar: {fileID: 5415220582405902111}
   spawnPoint: {fileID: 5477555812801336476}
   constructionVisual: {fileID: 9062026735382218988}
+--- !u!114 &9178896909402729381
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4468979815304998839}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: fe0e6d09ad56d454ba8cd0778ef5a032, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.ThemeApplier
+  targetKind: 2
+  fallbackId: barracks
+  visualTransform: {fileID: 2395094413663889610}
+  targetSpriteRenderer: {fileID: 7488862976565549806}
 --- !u!1 &5447182143043449342
 GameObject:
   m_ObjectHideFlags: 0

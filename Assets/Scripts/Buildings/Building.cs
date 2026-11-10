@@ -39,6 +39,12 @@ namespace RTS.Buildings
         private bool footprintRegistered = false;
         private Vector2Int bottomLeftCell;
 
+        // Tema (ThemeApplier) tarafından atanan görsel/isim geçersiz kılmaları
+        private string themedDisplayNameOverride;
+        private Sprite themedSpriteOverride;
+        private Sprite themedIconOverride;
+        private float themedSpriteScale = 1f;
+
         // Birim üretim kuyruğu (max 5)
         private readonly List<UnitType> trainingQueue = new List<UnitType>(MaxTrainingQueueSize);
         private float currentTrainTimer = 0f;
@@ -67,10 +73,35 @@ namespace RTS.Buildings
                 return ownerId == ResourceManager.LocalPlayerActorNumber;
             }
         }
-        public string DisplayName => buildingData != null ? buildingData.buildingName : gameObject.name;
-        public Sprite Icon => buildingData != null && buildingData.sprite != null
-            ? buildingData.sprite
-            : (mainSpriteRenderer != null ? mainSpriteRenderer.sprite : null);
+        public string DisplayName
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(themedDisplayNameOverride))
+                {
+                    return themedDisplayNameOverride;
+                }
+                ThemeData activeTheme = GameModeController.CurrentTheme;
+                if (activeTheme != null && buildingData != null)
+                {
+                    return activeTheme.GetBuildingDisplayName(buildingData);
+                }
+                return buildingData != null ? buildingData.buildingName : gameObject.name;
+            }
+        }
+
+        public Sprite Icon
+        {
+            get
+            {
+                if (themedIconOverride != null) return themedIconOverride;
+                if (themedSpriteOverride != null) return themedSpriteOverride;
+                if (mainSpriteRenderer != null && mainSpriteRenderer.sprite != null) return mainSpriteRenderer.sprite;
+                return buildingData != null ? buildingData.sprite : null;
+            }
+        }
+
+        public SpriteRenderer MainSpriteRenderer => mainSpriteRenderer;
         public int CurrentHealth => currentHealth;
         public int MaxHealth => buildingData != null ? buildingData.maxHealth : 400;
         public bool IsConstructed => isConstructed;
@@ -96,7 +127,7 @@ namespace RTS.Buildings
             if (buildingData != null)
             {
                 currentHealth = buildingData.maxHealth;
-                if (buildingData.sprite != null && mainSpriteRenderer != null)
+                if (buildingData.sprite != null && mainSpriteRenderer != null && themedSpriteOverride == null)
                 {
                     mainSpriteRenderer.sprite = buildingData.sprite;
                 }
@@ -187,6 +218,24 @@ namespace RTS.Buildings
             healthBar = hb;
             spawnPoint = spawnTr;
             constructionVisual = constrVis;
+        }
+
+        public void SetThemeOverrides(string displayName, Sprite spriteOverride, Sprite iconOverride, float spriteScale = 1f)
+        {
+            if (!string.IsNullOrWhiteSpace(displayName))
+            {
+                themedDisplayNameOverride = displayName;
+            }
+            if (spriteOverride != null)
+            {
+                themedSpriteOverride = spriteOverride;
+            }
+            if (iconOverride != null)
+            {
+                themedIconOverride = iconOverride;
+            }
+            themedSpriteScale = Mathf.Max(0.1f, spriteScale);
+            ApplyTeamColorAndConstructionVisual();
         }
 
         public void InitializeForTest(BuildingData data, int ownerActorId, Vector2Int cell, bool constructed = true)
@@ -581,12 +630,16 @@ namespace RTS.Buildings
             Color teamColor = TeamColorHelper.GetColor(ownerId);
             if (mainSpriteRenderer != null)
             {
-                if (buildingData != null && buildingData.sprite != null)
+                Sprite targetSprite = themedSpriteOverride != null
+                    ? themedSpriteOverride
+                    : (buildingData != null ? buildingData.sprite : null);
+                if (targetSprite != null)
                 {
-                    mainSpriteRenderer.sprite = buildingData.sprite;
+                    mainSpriteRenderer.sprite = targetSprite;
                 }
                 mainSpriteRenderer.drawMode = SpriteDrawMode.Sliced;
-                mainSpriteRenderer.size = new Vector2(Footprint.x, Footprint.y);
+                float scale = Mathf.Max(0.1f, themedSpriteScale);
+                mainSpriteRenderer.size = new Vector2(Footprint.x * scale, Footprint.y * scale);
 
                 Color baseCol = Color.white;
                 if (!isConstructed)

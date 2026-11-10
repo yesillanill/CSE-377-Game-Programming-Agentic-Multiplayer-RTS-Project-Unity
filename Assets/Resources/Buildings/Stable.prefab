@@ -461,6 +461,7 @@ GameObject:
   - component: {fileID: 6961266706604673188}
   - component: {fileID: 2464509411684622615}
   - component: {fileID: 2785524203411373592}
+  - component: {fileID: 6107422592388150733}
   m_Layer: 7
   m_Name: Stable
   m_TagString: Untagged
@@ -633,3 +634,19 @@ MonoBehaviour:
   healthBar: {fileID: 6785708960573819911}
   spawnPoint: {fileID: 5106674582855362990}
   constructionVisual: {fileID: 4082840995376745530}
+--- !u!114 &6107422592388150733
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8950388958809477347}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: fe0e6d09ad56d454ba8cd0778ef5a032, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.ThemeApplier
+  targetKind: 2
+  fallbackId: stable
+  visualTransform: {fileID: 1019890001303607625}
+  targetSpriteRenderer: {fileID: 4075019002836763147}

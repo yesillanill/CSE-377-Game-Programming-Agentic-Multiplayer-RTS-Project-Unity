@@ -55,6 +55,12 @@ namespace RTS.Resources
             if (spriteRenderer == null)
                 spriteRenderer = GetComponent<SpriteRenderer>();
 
+            ThemeApplier applier = GetComponent<ThemeApplier>();
+            if (applier != null)
+            {
+                applier.ApplyActiveTheme();
+            }
+
             if (Application.isPlaying)
             {
                 FogState state = RTS.Fog.VisibilityService.Instance != null

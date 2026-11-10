@@ -68,7 +68,7 @@ namespace RTS.Core
         public int Food = 200;
         public int Gold = 100;
         public int CurrentPopulation = 0;
-        public int MaxPopulation = 10;
+        public int MaxPopulation = 20;
         public Vector2Int MapSize = new Vector2Int(64, 64);
 
         // Tamamlanmış binaların türleri

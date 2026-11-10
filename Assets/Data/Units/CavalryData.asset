@@ -12,6 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f08f277575c37e54c8b49cfd86dcf26e, type: 3}
   m_Name: CavalryData
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.UnitData
+  id: cavalry
   unitType: 4
   unitName: Cavalry
   sprite: {fileID: 3383122314683472410, guid: 3473a8e3bbc73e74f85a8d992de00401, type: 3}

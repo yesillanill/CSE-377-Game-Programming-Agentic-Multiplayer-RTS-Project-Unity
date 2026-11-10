@@ -320,9 +320,9 @@ namespace RTS.Units
                 float speed = unit != null && unit.Data != null ? unit.Data.moveSpeed : 2.5f;
                 Vector2 nextPos = Vector2.MoveTowards(transform.position, contactPos, speed * Time.deltaTime);
 
-                if (unit.MainSpriteRenderer != null && Mathf.Abs(nodePos.x - transform.position.x) > 0.02f)
+                if (movement != null && (nodePos - (Vector2)transform.position).sqrMagnitude > 0.0004f)
                 {
-                    unit.MainSpriteRenderer.flipX = nodePos.x < transform.position.x;
+                    movement.FaceTowards(nodePos - (Vector2)transform.position);
                 }
 
                 transform.position = new Vector3(nextPos.x, nextPos.y, 0f);
@@ -376,9 +376,9 @@ namespace RTS.Units
             lastNodePosition = targetNode.transform.position;
 
             // Kaynağa doğru dön ve toplama animasyonu (hafif çalışma salınımı) uygula
-            if (unit.MainSpriteRenderer != null && Mathf.Abs(targetNode.transform.position.x - transform.position.x) > 0.05f)
+            if (movement != null && ((Vector2)targetNode.transform.position - (Vector2)transform.position).sqrMagnitude > 0.0025f)
             {
-                unit.MainSpriteRenderer.flipX = targetNode.transform.position.x < transform.position.x;
+                movement.FaceTowards((Vector2)targetNode.transform.position - (Vector2)transform.position);
             }
 
             float pulse = 1.0f + 0.07f * Mathf.Sin(Time.time * 14f);
