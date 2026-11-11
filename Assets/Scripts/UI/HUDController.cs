@@ -60,14 +60,24 @@ namespace RTS.UI
 
         private readonly List<GameObject> spawnedMultiIcons = new List<GameObject>();
         private readonly List<GameObject> spawnedCommandButtons = new List<GameObject>();
-        private readonly List<GameObject> spawnedMinimapDots = new List<GameObject>();
+
+        // Minimap noktaları her güncellemede silinip yeniden oluşturulmak yerine havuzdan kullanılır
+        private readonly List<Image> minimapDotPool = new List<Image>();
+        private int minimapDotsUsed;
 
         private ISelectable primarySelected;
+        private bool primaryBuildingWasConstructed;
+        private int currentSelectionCount;
         private Coroutine toastCoroutine;
+
+        // Portre artık takım rengiyle boyanmaz; takım rengi bu çerçeveye uygulanır.
+        private Image portraitFrame;
 
         private void Awake()
         {
             Instance = this;
+
+            // Görünüm sahneye kaydedilidir (Tools/RTS/Apply UI Theme To Scenes); burada sadece referanslar bağlanır.
             AutoBindHUDByNames();
         }
 
@@ -120,12 +130,14 @@ namespace RTS.UI
             if (MatchManager.Instance != null)
             {
                 MatchManager.Instance.OnMatchEnded += HandleMatchEnded;
+                MatchManager.Instance.OnRematchStateChanged += HandleRematchStateChanged;
             }
 
             if (ResearchManager.Instance != null)
             {
                 ResearchManager.Instance.OnTechResearched += HandleTechResearched;
                 ResearchManager.Instance.OnResearchProgressChanged += HandleResearchProgress;
+                ResearchManager.Instance.OnResearchCancelled += HandleResearchCancelled;
             }
 
             if (VisibilityService.Instance != null)
@@ -152,12 +164,14 @@ namespace RTS.UI
             if (MatchManager.Instance != null)
             {
                 MatchManager.Instance.OnMatchEnded -= HandleMatchEnded;
+                MatchManager.Instance.OnRematchStateChanged -= HandleRematchStateChanged;
             }
 
             if (ResearchManager.Instance != null)
             {
                 ResearchManager.Instance.OnTechResearched -= HandleTechResearched;
                 ResearchManager.Instance.OnResearchProgressChanged -= HandleResearchProgress;
+                ResearchManager.Instance.OnResearchCancelled -= HandleResearchCancelled;
             }
 
             if (VisibilityService.Instance != null)
@@ -186,11 +200,26 @@ namespace RTS.UI
             if (playerId == ResourceManager.LocalPlayerActorNumber)
             {
                 RefreshTechBadge();
-                ShowWarningToast($"{techType} completed! Infantry damage +20%.");
+                string techName = UpgradeCatalog.GetTechDisplayName(GameModeController.CurrentModeType, techType);
+                string effect = UpgradeCatalog.TryGetTier(techType, out UpgradeLine line, out int level)
+                    ? " " + UpgradeCatalog.GetEffectDescription(line, level) + "."
+                    : string.Empty;
+                ShowWarningToast($"{techName} completed!{effect}");
                 if (SelectionManager.Instance != null)
                 {
                     RefreshSelectionUI(new List<ISelectable>(SelectionManager.Instance.CurrentSelection));
                 }
+            }
+        }
+
+        private void HandleResearchCancelled(TechType techType)
+        {
+            RefreshTechBadge();
+            string techName = UpgradeCatalog.GetTechDisplayName(GameModeController.CurrentModeType, techType);
+            ShowWarningToast($"{techName} cancelled: research building was destroyed. Resources refunded.");
+            if (SelectionManager.Instance != null)
+            {
+                RefreshSelectionUI(new List<ISelectable>(SelectionManager.Instance.CurrentSelection));
             }
         }
 
@@ -199,7 +228,8 @@ namespace RTS.UI
             if (techStatusText != null && ResearchManager.Instance != null && ResearchManager.Instance.IsResearching)
             {
                 int pct = Mathf.RoundToInt(progress * 100f);
-                techStatusText.text = $"Researching: {techType} ({pct}%)";
+                string techName = UpgradeCatalog.GetTechDisplayName(GameModeController.CurrentModeType, techType);
+                techStatusText.text = $"Researching: {techName} ({pct}%)";
             }
         }
 
@@ -207,15 +237,23 @@ namespace RTS.UI
         {
             if (techStatusText == null) return;
 
-            int localId = ResourceManager.LocalPlayerActorNumber;
-            if (ResearchManager.Instance != null && ResearchManager.Instance.HasTech(localId, TechType.IronWeapons))
-            {
-                techStatusText.text = "Tech: Iron Weapons (+20% Damage)";
-            }
-            else if (ResearchManager.Instance == null || !ResearchManager.Instance.IsResearching)
+            if (ResearchManager.Instance == null)
             {
                 techStatusText.text = string.Empty;
+                return;
             }
+
+            if (ResearchManager.Instance.IsResearching)
+                return; // İlerleme metni HandleResearchProgress tarafından yazılır
+
+            // Mevcut silah ve zırh kademesi (örn. "Weapons: Copper  |  Armor: None")
+            int localId = ResourceManager.LocalPlayerActorNumber;
+            GameMode mode = GameModeController.CurrentModeType;
+            int weaponLevel = ResearchManager.Instance.GetWeaponLevel(localId);
+            int armorLevel = ResearchManager.Instance.GetArmorLevel(localId);
+            techStatusText.text =
+                $"Weapons: {UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Weapon, weaponLevel)}  |  " +
+                $"Armor: {UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Armor, armorLevel)}";
         }
 
         public void SetShowModeLabel(bool show)
@@ -316,11 +354,20 @@ namespace RTS.UI
             ClearContainerList(spawnedMultiIcons);
             ClearContainerList(spawnedCommandButtons);
 
+            currentSelectionCount = selectedList != null ? selectedList.Count : 0;
+
             if (selectedList == null || selectedList.Count == 0)
             {
-                if (selectionNameText != null) selectionNameText.text = "No Selection";
-                if (selectionStatsText != null) selectionStatsText.text = string.Empty;
+                if (selectionNameText != null)
+                {
+                    selectionNameText.text = $"<color=#{ColorUtility.ToHtmlStringRGB(UITheme.TextMuted)}>No Selection</color>";
+                }
+                if (selectionStatsText != null)
+                {
+                    selectionStatsText.text = $"<color=#{ColorUtility.ToHtmlStringRGB(UITheme.TextMuted)}><i>Click a unit or drag to select a group.</i></color>";
+                }
                 if (portraitImage != null) portraitImage.enabled = false;
+                if (portraitFrame != null) portraitFrame.color = UITheme.BorderStrong;
                 if (selectionHealthSlider != null) selectionHealthSlider.gameObject.SetActive(false);
                 return;
             }
@@ -358,6 +405,8 @@ namespace RTS.UI
             else if (sel is Building b)
             {
                 b.OnQueueChanged += OnPrimaryBuildingQueueChanged;
+                b.OnStateChanged += OnPrimaryBuildingStateChanged;
+                primaryBuildingWasConstructed = b.IsConstructed;
             }
         }
 
@@ -375,8 +424,30 @@ namespace RTS.UI
             else if (primarySelected is Building b)
             {
                 b.OnQueueChanged -= OnPrimaryBuildingQueueChanged;
+                b.OnStateChanged -= OnPrimaryBuildingStateChanged;
             }
             primarySelected = null;
+        }
+
+        /// <summary>
+        /// Seçili binanın canı / inşa yüzdesi değiştiğinde paneli günceller;
+        /// inşa tamamlandıysa eğitim / araştırma butonlarının çıkması için seçim arayüzünü baştan kurar.
+        /// </summary>
+        private void OnPrimaryBuildingStateChanged(Building b)
+        {
+            if (primarySelected != (ISelectable)b) return;
+
+            if (b.IsConstructed && !primaryBuildingWasConstructed)
+            {
+                primaryBuildingWasConstructed = true;
+                if (SelectionManager.Instance != null)
+                {
+                    RefreshSelectionUI(new List<ISelectable>(SelectionManager.Instance.CurrentSelection));
+                    return;
+                }
+            }
+
+            UpdatePrimarySelectionPanel(primarySelected);
         }
 
         private void OnPrimaryUnitDamaged(Unit u)
@@ -411,7 +482,15 @@ namespace RTS.UI
             {
                 portraitImage.enabled = sel.Icon != null;
                 portraitImage.sprite = sel.Icon;
-                portraitImage.color = TeamColorHelper.GetColor(sel.OwnerId);
+                // Görsel kendi renkleriyle gösterilir (eskiden takım rengiyle çarpıldığı için mavimsi görünüyordu)
+                portraitImage.color = Color.white;
+                portraitImage.preserveAspect = true;
+            }
+
+            Color teamColor = TeamColorHelper.GetColor(sel.OwnerId);
+            if (portraitFrame != null)
+            {
+                portraitFrame.color = teamColor;
             }
 
             if (selectionHealthSlider != null)
@@ -420,44 +499,90 @@ namespace RTS.UI
                 selectionHealthSlider.minValue = 0f;
                 selectionHealthSlider.maxValue = Mathf.Max(1, sel.MaxHealth);
                 selectionHealthSlider.value = sel.CurrentHealth;
+
+                if (selectionHealthSlider.fillRect != null)
+                {
+                    Image fill = selectionHealthSlider.fillRect.GetComponent<Image>();
+                    if (fill != null)
+                    {
+                        float ratio = sel.MaxHealth > 0 ? (float)sel.CurrentHealth / sel.MaxHealth : 0f;
+                        fill.color = UITheme.HealthColor(ratio);
+                    }
+                }
             }
 
+            string muted = ColorUtility.ToHtmlStringRGB(UITheme.TextMuted);
+            string accent = ColorUtility.ToHtmlStringRGB(UITheme.Accent);
+
             string details = $"HP: {sel.CurrentHealth}/{sel.MaxHealth}";
+            List<string> lines = new List<string>(4)
+            {
+                $"<color=#{muted}>HP</color>  {sel.CurrentHealth} / {sel.MaxHealth}"
+            };
+
             if (sel is Unit u && u.Data != null)
             {
-                bool hasIron = ResearchManager.Instance != null &&
-                               ResearchManager.Instance.HasTech(u.OwnerId, TechType.IronWeapons);
-                int effectiveDmg = UnitCombat.CalculateFinalDamage(u.Data, UnitType.None, hasIron);
+                // Yükseltme kademeleri yereldir: yalnızca kendi birimlerimiz için bilinir
+                bool ownUnit = u.IsMine;
+                float weaponMult = ownUnit && ResearchManager.Instance != null
+                    ? ResearchManager.Instance.GetDamageMultiplier(u.OwnerId, u.Data)
+                    : 1f;
+                int effectiveDmg = UnitCombat.CalculateFinalDamage(u.Data, UnitType.None, weaponMult);
                 details += $" | Dmg: {effectiveDmg} | Spd: {u.Data.moveSpeed}";
+                lines[0] += $"     <color=#{muted}>DMG</color>  {effectiveDmg}     <color=#{muted}>SPD</color>  {u.Data.moveSpeed}";
+
+                if (ownUnit && ResearchManager.Instance != null && UpgradeCatalog.AppliesTo(u.Data))
+                {
+                    GameMode mode = GameModeController.CurrentModeType;
+                    int weaponLevel = ResearchManager.Instance.GetWeaponLevel(u.OwnerId);
+                    int armorLevel = ResearchManager.Instance.GetArmorLevel(u.OwnerId);
+                    int armorPct = Mathf.RoundToInt(UpgradeCatalog.GetArmorDamageReduction(armorLevel) * 100f);
+                    string weaponName = UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Weapon, weaponLevel);
+                    string armorName = UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Armor, armorLevel);
+                    details += $" | Weapon: {weaponName} | Armor: {armorName}";
+                    lines.Add($"<color=#{muted}>WEAPON</color>  {weaponName}     <color=#{muted}>ARMOR</color>  {armorName}" +
+                              (armorPct > 0 ? $" <color=#{muted}>(-{armorPct}%)</color>" : string.Empty));
+                }
 
                 string counterLabel = GetCounterLabel(u.Data, GameModeController.CurrentTheme);
                 if (!string.IsNullOrEmpty(counterLabel))
                 {
                     details += $" | {counterLabel}";
+                    lines.Add($"<color=#{accent}>{counterLabel}</color>");
                 }
 
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
                 if (wg != null && wg.IsActivelyGathering)
                 {
                     details += $" | Gathering {wg.ActiveResourceType} ({wg.CarriedAmount}/{wg.MaxCapacity})";
+                    lines.Add($"Gathering {wg.ActiveResourceType}  <color=#{muted}>({wg.CarriedAmount}/{wg.MaxCapacity})</color>");
                 }
             }
             else if (sel is Building b)
             {
                 if (!b.IsConstructed)
                 {
-                    details += $" | Building: {Mathf.RoundToInt(b.ConstructionProgress * 100f)}%";
+                    int pct = Mathf.RoundToInt(b.ConstructionProgress * 100f);
+                    details += $" | Building: {pct}%";
+                    lines.Add($"<color=#{accent}>Under construction</color>  {pct}%");
                 }
                 else if (b.TrainingQueue.Count > 0)
                 {
                     details += $" | Queue: {b.TrainingQueue.Count}/{Building.MaxTrainingQueueSize}";
+                    lines.Add($"<color=#{muted}>Training queue</color>  {b.TrainingQueue.Count} / {Building.MaxTrainingQueueSize}");
                 }
             }
 
             if (selectionStatsText != null)
             {
-                if (selectionNameText != null) selectionNameText.text = sel.DisplayName;
-                selectionStatsText.text = details;
+                if (selectionNameText != null)
+                {
+                    string extra = currentSelectionCount > 1
+                        ? $"  <size=70%><color=#{muted}>+{currentSelectionCount - 1} more</color></size>"
+                        : string.Empty;
+                    selectionNameText.text = $"<noparse>{sel.DisplayName}</noparse>{extra}";
+                }
+                selectionStatsText.text = string.Join("\n", lines);
             }
             else if (selectionNameText != null)
             {
@@ -478,18 +603,9 @@ namespace RTS.UI
                 go.transform.SetParent(multiSelectGrid, false);
             }
 
-            Image img = go.GetComponent<Image>();
-            if (img != null)
-            {
-                if (item.Icon != null) img.sprite = item.Icon;
-                img.color = TeamColorHelper.GetColor(item.OwnerId);
-            }
-
-            TMP_Text label = go.GetComponentInChildren<TMP_Text>();
-            if (label != null)
-            {
-                label.text = item.DisplayName.Length > 3 ? item.DisplayName.Substring(0, 3) : item.DisplayName;
-            }
+            string shortLabel = item.DisplayName.Length > 3 ? item.DisplayName.Substring(0, 3) : item.DisplayName;
+            // Birim görseli beyaz (orijinal renkleriyle) gösterilir, takım rengi çerçeveye uygulanır
+            HUDStyler.SetUnitIconData(go, item.Icon, TeamColorHelper.GetColor(item.OwnerId), shortLabel);
 
             spawnedMultiIcons.Add(go);
         }
@@ -514,28 +630,12 @@ namespace RTS.UI
 
             if (hasWorker)
             {
-                ThemeData activeTheme = GameModeController.CurrentTheme;
-                string houseName = activeTheme != null ? activeTheme.GetBuildingDisplayName(BuildingType.House, "House") : "House";
-                string barracksName = activeTheme != null ? activeTheme.GetBuildingDisplayName(BuildingType.Barracks, "Barracks") : "Barracks";
-                string stableName = activeTheme != null ? activeTheme.GetBuildingDisplayName(BuildingType.Stable, "Stable") : "Stable";
-
-                CreateCommandButton($"{houseName}\n(30 Wood)", () =>
-                {
-                    if (CommandInput.Instance != null)
-                        CommandInput.Instance.StartBuildingPlacement(BuildingType.House);
-                });
-
-                CreateCommandButton($"{barracksName}\n(100 Wood)", () =>
-                {
-                    if (CommandInput.Instance != null)
-                        CommandInput.Instance.StartBuildingPlacement(BuildingType.Barracks);
-                });
-
-                CreateCommandButton($"{stableName}\n(120W 20G)", () =>
-                {
-                    if (CommandInput.Instance != null)
-                        CommandInput.Instance.StartBuildingPlacement(BuildingType.Stable);
-                });
+                // İnşa butonları: isim aktif temadan, maliyet BuildingData'dan okunur (kodda sabit fiyat tutulmaz).
+                // Silah / zırh araştırma binası: Medieval'da Blacksmith, Sci-Fi'da Tech Lab.
+                CreateBuildButton(BuildingType.House, "House", "30W");
+                CreateBuildButton(BuildingType.Barracks, "Barracks", "100W");
+                CreateBuildButton(BuildingType.Stable, "Stable", "120W 20G");
+                CreateBuildButton(BuildingType.Blacksmith, "Blacksmith", "120W 40G");
                 return;
             }
 
@@ -565,17 +665,30 @@ namespace RTS.UI
                     }
                 }
 
+                // Silah ve zırh yükseltmeleri: her hat için sıradaki kademe tek bir butonla gösterilir
+                if (UpgradeCatalog.IsResearchBuilding(b.Data.buildingType))
+                {
+                    CreateUpgradeButton(b, UpgradeLine.Weapon);
+                    CreateUpgradeButton(b, UpgradeLine.Armor);
+                }
+
                 if (b.Data.researchableTechs != null)
                 {
                     for (int i = 0; i < b.Data.researchableTechs.Length; i++)
                     {
                         TechType tType = b.Data.researchableTechs[i];
+                        if (UpgradeCatalog.IsUpgradeTech(tType))
+                            continue; // Yukarıda yükseltme butonu olarak gösterildi
+
                         bool alreadyDone = ResearchManager.Instance != null &&
                                            ResearchManager.Instance.HasTech(b.OwnerId, tType);
 
+                        TechData tData = ResourceManager.Instance != null ? ResourceManager.Instance.GetTechData(tType) : null;
+                        string techTitle = tData != null && !string.IsNullOrWhiteSpace(tData.techName) ? tData.techName : tType.ToString();
+                        string techCost = tData != null ? FormatCostShort(tData.woodCost, tData.foodCost, tData.goldCost) : string.Empty;
                         string label = alreadyDone
-                            ? $"{tType}\n(Done)"
-                            : $"Iron Wpn\n(50F 100G)";
+                            ? $"{techTitle}\n(Done)"
+                            : $"{techTitle}\n({techCost})";
 
                         Building capturedBuilding = b;
                         TechType capturedTech = tType;
@@ -590,6 +703,83 @@ namespace RTS.UI
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Bir yükseltme hattının (silah / zırh) sıradaki kademesi için araştırma butonu oluşturur.
+        /// Etiket örneği: "Copper / Weapons / 60F 80G". Hat tamamlandıysa veya başka araştırma sürüyorsa buton pasiftir.
+        /// </summary>
+        private void CreateUpgradeButton(Building building, UpgradeLine line)
+        {
+            ResearchManager rm = ResearchManager.Instance;
+            GameMode mode = GameModeController.CurrentModeType;
+            int currentLevel = rm != null ? rm.GetUpgradeLevel(building.OwnerId, line) : 0;
+            int maxLevel = UpgradeCatalog.GetMaxLevel(line);
+            string lineName = UpgradeCatalog.GetLineName(line);
+
+            if (currentLevel >= maxLevel)
+            {
+                string maxName = UpgradeCatalog.GetMaterialName(mode, line, currentLevel);
+                Button maxBtn = CreateCommandButton($"{maxName}\n{lineName}\nMAX", () => { });
+                if (maxBtn != null) maxBtn.interactable = false;
+                return;
+            }
+
+            int nextLevel = currentLevel + 1;
+            TechType nextTech = UpgradeCatalog.GetTech(line, nextLevel);
+            string nextName = UpgradeCatalog.GetMaterialName(mode, line, nextLevel);
+
+            bool busy = rm != null && rm.IsResearching;
+            bool isResearchingThis = busy && rm.ActiveTech == nextTech;
+
+            string status;
+            if (isResearchingThis)
+            {
+                status = "Researching...";
+            }
+            else if (busy)
+            {
+                status = "Busy";
+            }
+            else
+            {
+                UpgradeCatalog.GetCost(nextTech, out int w, out int f, out int g);
+                status = FormatCostShort(w, f, g);
+            }
+
+            Building capturedBuilding = building;
+            TechType capturedTech = nextTech;
+            Button btn = CreateCommandButton($"{nextName}\n{lineName}\n{status}", () =>
+            {
+                if (GameCommands.RequestResearch(capturedBuilding, capturedTech).Ok)
+                {
+                    if (SelectionManager.Instance != null)
+                    {
+                        RefreshSelectionUI(new List<ISelectable>(SelectionManager.Instance.CurrentSelection));
+                    }
+                }
+            });
+
+            if (btn != null && busy)
+            {
+                btn.interactable = false;
+            }
+        }
+
+        private void CreateBuildButton(BuildingType buildingType, string fallbackName, string fallbackCost)
+        {
+            ThemeData activeTheme = GameModeController.CurrentTheme;
+            string displayName = activeTheme != null ? activeTheme.GetBuildingDisplayName(buildingType, fallbackName) : fallbackName;
+            BuildingData data = ResourceManager.Instance != null ? ResourceManager.Instance.GetBuildingData(buildingType) : null;
+            string cost = data != null ? FormatCostShort(data.woodCost, data.foodCost, data.goldCost) : fallbackCost;
+            if (string.IsNullOrEmpty(cost)) cost = "Free";
+
+            BuildingType captured = buildingType;
+            CreateCommandButton($"{displayName}\n({cost})", () =>
+            {
+                if (CommandInput.Instance != null)
+                    CommandInput.Instance.StartBuildingPlacement(captured);
+            });
         }
 
         private string FormatCostShort(int w, int f, int g)
@@ -640,6 +830,7 @@ namespace RTS.UI
             {
                 btn.onClick.RemoveAllListeners();
                 btn.onClick.AddListener(onClick);
+                HUDStyler.SetCommandButtonLabel(btn, text);
             }
 
             spawnedCommandButtons.Add(go);
@@ -677,10 +868,62 @@ namespace RTS.UI
             if (matchResultText != null)
             {
                 matchResultText.text = title;
-                matchResultText.color = isLocalWinner
-                    ? new Color(0.25f, 0.95f, 0.35f, 1f)
-                    : new Color(0.95f, 0.25f, 0.25f, 1f);
+                Color resultColor = isLocalWinner
+                    ? UITheme.Lighten(UITheme.Success, 0.25f)
+                    : UITheme.Lighten(UITheme.Danger, 0.15f);
+                matchResultText.enableVertexGradient = true;
+                matchResultText.color = Color.white;
+                matchResultText.colorGradient = new VertexGradient(
+                    UITheme.Lighten(resultColor, 0.5f), UITheme.Lighten(resultColor, 0.5f), resultColor, resultColor);
             }
+
+            RefreshPlayAgainButton();
+        }
+
+        private void HandleRematchStateChanged(int votes, int needed)
+        {
+            RefreshPlayAgainButton();
+
+            MatchManager mm = MatchManager.Instance;
+            if (mm != null && mm.IsMatchEnded && mm.CanRematch && votes > 0 && !mm.HasLocalPlayerVotedRematch)
+            {
+                ShowWarningToast("Your opponent wants a rematch!");
+            }
+        }
+
+        /// <summary>
+        /// Maç sonu "Play Again" butonunun yazısını ve tıklanabilirliğini rövanş durumuna göre günceller:
+        /// rakip ayrıldıysa pasif, oy verildiyse rakibi bekler.
+        /// </summary>
+        private void RefreshPlayAgainButton()
+        {
+            if (playAgainButton == null) return;
+
+            MatchManager mm = MatchManager.Instance;
+            string label = "Play Again";
+            bool interactable = true;
+
+            if (mm != null)
+            {
+                if (!mm.CanRematch)
+                {
+                    label = "Opponent Left";
+                    interactable = false;
+                }
+                else if (mm.HasLocalPlayerVotedRematch)
+                {
+                    label = $"Waiting... ({mm.RematchVoteCount}/{mm.RematchVotesNeeded})";
+                    interactable = false;
+                }
+                else if (mm.RematchVoteCount > 0)
+                {
+                    label = $"Accept Rematch ({mm.RematchVoteCount}/{mm.RematchVotesNeeded})";
+                }
+            }
+
+            playAgainButton.interactable = interactable;
+            TMP_Text lbl = playAgainButton.GetComponentInChildren<TMP_Text>(true);
+            if (lbl != null) lbl.text = label;
         }
 
         /// <summary>
@@ -692,7 +935,7 @@ namespace RTS.UI
             if (minimapIconsContainer == null || GridManager.Instance == null || VisibilityService.Instance == null)
                 return;
 
-            ClearContainerList(spawnedMinimapDots);
+            minimapDotsUsed = 0;
 
             int localId = ResourceManager.LocalPlayerActorNumber;
             Vector2Int mapSize = GridManager.Instance.MapSize;
@@ -702,24 +945,18 @@ namespace RTS.UI
                 rectSize = new Vector2(200f, 200f);
             }
 
+            // Noktalar havuzdan kullanılır (her 0.2 sn'de tüm GameObject'leri silip yeniden üretmek yerine)
             void SpawnDot(Vector2Int cell, Color col, float dotSize)
             {
-                GameObject dot = new GameObject("MinimapDot", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-                dot.transform.SetParent(minimapIconsContainer, false);
-                RectTransform rt = dot.GetComponent<RectTransform>();
-                rt.anchorMin = Vector2.zero;
-                rt.anchorMax = Vector2.zero;
-                rt.pivot = new Vector2(0.5f, 0.5f);
+                Image img = GetPooledMinimapDot();
+                RectTransform rt = img.rectTransform;
                 rt.sizeDelta = new Vector2(dotSize, dotSize);
 
                 float nx = Mathf.Clamp01((cell.x + 0.5f) / Mathf.Max(1f, mapSize.x));
                 float ny = Mathf.Clamp01((cell.y + 0.5f) / Mathf.Max(1f, mapSize.y));
                 rt.anchoredPosition = new Vector2(nx * rectSize.x, ny * rectSize.y);
 
-                Image img = dot.GetComponent<Image>();
                 img.color = col;
-                img.raycastTarget = false;
-                spawnedMinimapDots.Add(dot);
             }
 
             Color myCol = TeamColorHelper.GetColor(localId);
@@ -757,6 +994,47 @@ namespace RTS.UI
                     SpawnDot(b.GridCell, TeamColorHelper.GetColor(b.OwnerId), 8f);
                 }
             }
+
+            // Bu güncellemede kullanılmayan havuz noktalarını gizle
+            for (int i = minimapDotsUsed; i < minimapDotPool.Count; i++)
+            {
+                if (minimapDotPool[i] != null && minimapDotPool[i].gameObject.activeSelf)
+                {
+                    minimapDotPool[i].gameObject.SetActive(false);
+                }
+            }
+        }
+
+        private Image GetPooledMinimapDot()
+        {
+            // Yok edilmiş (ör. container değişmiş) havuz elemanlarını temizle
+            while (minimapDotsUsed < minimapDotPool.Count && minimapDotPool[minimapDotsUsed] == null)
+            {
+                minimapDotPool.RemoveAt(minimapDotsUsed);
+            }
+
+            Image img;
+            if (minimapDotsUsed < minimapDotPool.Count)
+            {
+                img = minimapDotPool[minimapDotsUsed];
+            }
+            else
+            {
+                GameObject dot = new GameObject("MinimapDot", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                dot.transform.SetParent(minimapIconsContainer, false);
+                RectTransform rt = dot.GetComponent<RectTransform>();
+                rt.anchorMin = Vector2.zero;
+                rt.anchorMax = Vector2.zero;
+                rt.pivot = new Vector2(0.5f, 0.5f);
+
+                img = dot.GetComponent<Image>();
+                img.raycastTarget = false;
+                minimapDotPool.Add(img);
+            }
+
+            if (!img.gameObject.activeSelf) img.gameObject.SetActive(true);
+            minimapDotsUsed++;
+            return img;
         }
 
         private void ClearContainerList(List<GameObject> list)
@@ -835,6 +1113,11 @@ namespace RTS.UI
                 if (selectionHealthSlider == null)
                 {
                     selectionHealthSlider = selInfo.GetComponentInChildren<Slider>(true);
+                }
+                if (portraitFrame == null)
+                {
+                    Transform pf = selInfo.Find(HUDStyler.PortraitFrameName);
+                    if (pf != null) portraitFrame = pf.GetComponent<Image>();
                 }
             }
             else

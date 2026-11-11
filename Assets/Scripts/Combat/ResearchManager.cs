@@ -8,8 +8,12 @@ using UnityEngine;
 namespace RTS.Combat
 {
     /// <summary>
-    /// Oyuncuların teknoloji araştırmalarını (örn. Iron Weapons: piyade hasarı +%20)
+    /// Oyuncuların teknoloji araştırmalarını (silah ve zırh yükseltme kademeleri)
     /// ve araştırma zamanlayıcısını yöneten sınıf (FAZ 5).
+    /// Kademe isimleri, maliyetleri ve etkileri <see cref="UpgradeCatalog"/> içindedir.
+    ///
+    /// Araştırma yereldir: saldıran birimin sahibi kendi silah kademesini hasara uygular,
+    /// hasar alan birimin sahibi kendi zırh kademesini gelen hasara uygular (Kural 4 RPC akışı).
     /// </summary>
     public class ResearchManager : MonoBehaviour
     {
@@ -21,6 +25,18 @@ namespace RTS.Combat
         private TechType activeTech = TechType.None;
         private float researchTimer = 0f;
         private float researchDuration = 20f;
+
+        // Araştırmayı yürüten bina ve iptalde iade edilecek maliyet
+        private RTS.Buildings.Building researchBuilding;
+        private bool hasResearchBuilding = false;
+        private int refundWood;
+        private int refundFood;
+        private int refundGold;
+
+        /// <summary>
+        /// Araştırmayı yürüten bina yıkıldığı için araştırma iptal edildiğinde tetiklenir.
+        /// </summary>
+        public event Action<TechType> OnResearchCancelled;
 
         /// <summary>
         /// Bir teknoloji tamamlandığında tetiklenir: (playerId, techType).
@@ -49,35 +65,86 @@ namespace RTS.Combat
             if (!isResearching)
                 return;
 
+            // Araştırmayı yürüten bina yıkıldıysa araştırma iptal edilir ve kaynaklar iade edilir
+            if (hasResearchBuilding && (researchBuilding == null || !researchBuilding.IsAlive))
+            {
+                CancelActiveResearch(refund: true);
+                return;
+            }
+
             researchTimer -= Time.deltaTime;
             OnResearchProgressChanged?.Invoke(activeTech, ResearchProgressNormalized);
 
             if (researchTimer <= 0f)
             {
                 TechType completed = activeTech;
-                isResearching = false;
-                activeTech = TechType.None;
-                researchTimer = 0f;
+                ClearActiveResearchState();
 
                 int localPlayerId = ResourceManager.LocalPlayerActorNumber;
                 UnlockTech(localPlayerId, completed);
             }
         }
 
-        public bool StartResearch(TechType techType)
+        /// <summary>
+        /// Araştırmayı başlatır. <paramref name="researcherBuilding"/> verilirse araştırma o binaya bağlanır:
+        /// bina tamamlanmadan yıkılırsa araştırma iptal edilir ve verilen maliyet iade edilir.
+        /// </summary>
+        public bool StartResearch(TechType techType, RTS.Buildings.Building researcherBuilding = null,
+            int spentWood = 0, int spentFood = 0, int spentGold = 0)
         {
             int localPlayerId = ResourceManager.LocalPlayerActorNumber;
             if (isResearching || HasTech(localPlayerId, techType))
                 return false;
 
-            TechData data = ResourceManager.Instance != null ? ResourceManager.Instance.GetTechData(techType) : null;
-            researchDuration = data != null ? Mathf.Max(1f, data.researchTime) : 20f;
+            researchDuration = GetResearchDuration(techType);
             researchTimer = researchDuration;
             activeTech = techType;
             isResearching = true;
 
+            researchBuilding = researcherBuilding;
+            hasResearchBuilding = researcherBuilding != null;
+            refundWood = spentWood;
+            refundFood = spentFood;
+            refundGold = spentGold;
+
             OnResearchProgressChanged?.Invoke(activeTech, 0f);
             return true;
+        }
+
+        /// <summary>Süren araştırmayı iptal eder; istenirse harcanan kaynakları iade eder.</summary>
+        public void CancelActiveResearch(bool refund)
+        {
+            if (!isResearching) return;
+
+            TechType cancelled = activeTech;
+            if (refund && ResourceManager.Instance != null)
+            {
+                ResourceManager.Instance.Add(refundWood, refundFood, refundGold);
+            }
+
+            ClearActiveResearchState();
+            OnResearchCancelled?.Invoke(cancelled);
+        }
+
+        private void ClearActiveResearchState()
+        {
+            isResearching = false;
+            activeTech = TechType.None;
+            researchTimer = 0f;
+            researchBuilding = null;
+            hasResearchBuilding = false;
+            refundWood = refundFood = refundGold = 0;
+        }
+
+        private static float GetResearchDuration(TechType techType)
+        {
+            if (UpgradeCatalog.IsUpgradeTech(techType))
+            {
+                return Mathf.Max(1f, UpgradeCatalog.GetResearchTime(techType));
+            }
+
+            TechData data = ResourceManager.Instance != null ? ResourceManager.Instance.GetTechData(techType) : null;
+            return data != null ? Mathf.Max(1f, data.researchTime) : 20f;
         }
 
         public void UnlockTech(int playerId, TechType techType)
@@ -91,6 +158,7 @@ namespace RTS.Combat
             if (set.Add(techType))
             {
                 Debug.Log($"[ResearchManager] Oyuncu {playerId} için {techType} araştırması tamamlandı!");
+                RTS.Stats.PlayerStatsTracker.NotifyTechResearched(playerId);
                 OnTechResearched?.Invoke(playerId, techType);
             }
         }
@@ -107,31 +175,44 @@ namespace RTS.Combat
             return Array.Empty<TechType>();
         }
 
+        // =====================================================================
+        // Silah / Zırh kademeleri
+        // =====================================================================
+
         /// <summary>
-        /// Verilen birim için teknoloji hasar çarpanını döndürür.
-        /// Iron Weapons araştırıldıysa piyade (Spearman, Archer; Worker hariç) hasarı +%20 artar (FAZ 5).
+        /// Oyuncunun ilgili hattaki mevcut kademesi (art arda araştırılmış en yüksek kademe).
+        /// Silah: 0 = başlangıç (Wood / Platinum). Zırh: 0 = zırh yok.
+        /// </summary>
+        public int GetUpgradeLevel(int playerId, UpgradeLine line)
+        {
+            int level = 0;
+            int max = UpgradeCatalog.GetMaxLevel(line);
+            while (level < max && HasTech(playerId, UpgradeCatalog.GetTech(line, level + 1)))
+            {
+                level++;
+            }
+            return level;
+        }
+
+        public int GetWeaponLevel(int playerId) => GetUpgradeLevel(playerId, UpgradeLine.Weapon);
+        public int GetArmorLevel(int playerId) => GetUpgradeLevel(playerId, UpgradeLine.Armor);
+
+        /// <summary>
+        /// Verilen birim için silah kademesinden gelen hasar çarpanını döndürür (Worker hariç askeri birimler).
         /// </summary>
         public float GetDamageMultiplier(int playerId, UnitData attackerData)
         {
-            if (attackerData == null) return 1.0f;
+            if (!UpgradeCatalog.AppliesTo(attackerData)) return 1.0f;
+            return UpgradeCatalog.GetWeaponDamageMultiplier(GetWeaponLevel(playerId));
+        }
 
-            float multiplier = 1.0f;
-            // Worker hariç piyadeler (Spearman ve Archer)
-            bool isInfantryUnit = attackerData.isInfantry ||
-                                  attackerData.unitType == UnitType.Spearman ||
-                                  attackerData.unitType == UnitType.Archer;
-
-            if (isInfantryUnit && attackerData.unitType != UnitType.Worker && HasTech(playerId, TechType.IronWeapons))
-            {
-                TechData tech = ResourceManager.Instance != null
-                    ? ResourceManager.Instance.GetTechData(TechType.IronWeapons)
-                    : null;
-                float bonus = tech != null ? tech.infantryDamageBonusMultiplier : 0.20f;
-                multiplier += bonus;
-            }
-
-            return multiplier;
+        /// <summary>
+        /// Verilen birim için zırh kademesi (Worker hariç askeri birimler; diğerleri için 0).
+        /// </summary>
+        public int GetArmorLevelFor(int playerId, UnitData defenderData)
+        {
+            if (!UpgradeCatalog.AppliesTo(defenderData)) return 0;
+            return GetArmorLevel(playerId);
         }
     }
 }
-

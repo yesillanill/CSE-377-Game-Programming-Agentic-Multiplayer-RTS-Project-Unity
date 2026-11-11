@@ -135,7 +135,7 @@ namespace RTS.Core
                 attackers.Count,
                 allOwned,
                 target.OwnerId,
-                target.GridCell,
+                GetVisibilityCheckCell(target),
                 target.IsAlive);
 
             if (!validation.Ok)
@@ -225,6 +225,12 @@ namespace RTS.Core
             int goldCost = bData != null ? bData.goldCost : state.KnownBuildings[buildingType].GoldCost;
             Vector2Int footprint = bData != null ? bData.footprint : state.KnownBuildings[buildingType].Footprint;
 
+            // Görünür düşman birimlerinin üzerine bina kurulamaz (kendi birimlerimiz bina doğunca dışarı yürütülür)
+            if (HasVisibleEnemyUnitInArea(originCell, footprint))
+            {
+                return Reject("Enemy units are in the way.");
+            }
+
             if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(woodCost, foodCost, goldCost))
             {
                 return Reject("Not enough resources to build.");
@@ -276,6 +282,53 @@ namespace RTS.Core
         }
 
         /// <summary>
+        /// Saldırı doğrulamasında sis kontrolü için kullanılacak hücre.
+        /// Binalarda yalnızca sol-alt hücreye bakmak, kısmen görünen binalara saldırıyı reddediyordu;
+        /// footprint'in görünen herhangi bir hücresi kullanılır (UnitCombat ile aynı kural).
+        /// </summary>
+        private static Vector2Int GetVisibilityCheckCell(ISelectable target)
+        {
+            if (target is Building b && RTS.Fog.VisibilityService.Instance != null)
+            {
+                Vector2Int bl = b.BottomLeftCell;
+                Vector2Int fp = b.Footprint;
+                for (int dx = 0; dx < fp.x; dx++)
+                {
+                    for (int dy = 0; dy < fp.y; dy++)
+                    {
+                        Vector2Int c = new Vector2Int(bl.x + dx, bl.y + dy);
+                        if (RTS.Fog.VisibilityService.Instance.IsCellVisible(c))
+                            return c;
+                    }
+                }
+            }
+            return target.GridCell;
+        }
+
+        /// <summary>
+        /// Verilen footprint alanında yerel oyuncunun gördüğü bir düşman birimi var mı?
+        /// </summary>
+        public static bool HasVisibleEnemyUnitInArea(Vector2Int originCell, Vector2Int footprint)
+        {
+            if (RTS.Fog.VisibilityService.Instance == null)
+                return false;
+
+            List<Unit> enemies = RTS.Fog.VisibilityService.Instance.GetVisibleEnemyUnits(ResourceManager.LocalPlayerActorNumber);
+            for (int i = 0; i < enemies.Count; i++)
+            {
+                Unit e = enemies[i];
+                if (e == null || !e.IsAlive) continue;
+                Vector2Int c = e.GridCell;
+                if (c.x >= originCell.x && c.x < originCell.x + footprint.x &&
+                    c.y >= originCell.y && c.y < originCell.y + footprint.y)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
         /// Sağ tıkla kendi tamamlanmamış binasına tıkladığında seçili işçileri inşaata yönlendirir (FAZ 2 & FAZ 4).
         /// </summary>
         public static ValidationResult RequestAssistBuild(List<Unit> workers, Building unfinishedBuilding)
@@ -322,8 +375,9 @@ namespace RTS.Core
                 return Reject($"Training queue is full! (Max {Building.MaxTrainingQueueSize})");
             }
 
-            // Kuyruktaki bekleyen birimlerin nüfus yükünü de hesaba kat
-            int queuedPop = producerBuilding.TrainingQueue.Count;
+            // Oyuncunun TÜM binalarının kuyruklarında bekleyen birimlerin nüfus yükünü hesaba kat
+            // (yalnızca seçili binaya bakmak, farklı binalarda nüfus sınırının aşılmasına izin veriyordu)
+            int queuedPop = Building.GetQueuedPopulation(producerBuilding.OwnerId);
             PlayerState state = GetCurrentPlayerState(queuedPop);
 
             BuildingType bType = producerBuilding.Data != null ? producerBuilding.Data.buildingType : BuildingType.None;
@@ -389,7 +443,7 @@ namespace RTS.Core
 
             if (ResearchManager.Instance != null)
             {
-                ResearchManager.Instance.StartResearch(techType);
+                ResearchManager.Instance.StartResearch(techType, researcherBuilding, spec.WoodCost, spec.FoodCost, spec.GoldCost);
             }
 
             return ValidationResult.Success();

@@ -76,6 +76,12 @@ MonoBehaviour:
     sprite: {fileID: -8331992519338638112, guid: 255a6d81f35f8b94baa544bb056df8d5, type: 3}
     hudIcon: {fileID: -8331992519338638112, guid: 255a6d81f35f8b94baa544bb056df8d5, type: 3}
     spriteScale: 1
+  - buildingId: blacksmith
+    buildingType: 5
+    displayName: Blacksmith
+    sprite: {fileID: -3816659231837063499, guid: 948d9329f67469443843574461f55ed0, type: 3}
+    hudIcon: {fileID: -3816659231837063499, guid: 948d9329f67469443843574461f55ed0, type: 3}
+    spriteScale: 1
   resourceNodeVisuals:
   - resourceType: 0
     displayName: Wood

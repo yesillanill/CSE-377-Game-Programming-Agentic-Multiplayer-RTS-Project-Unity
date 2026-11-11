@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Photon.Pun;
 using Photon.Realtime;
 using RTS.Buildings;
@@ -12,6 +13,7 @@ namespace RTS.Networking
     /// <summary>
     /// Maç kazanma/kaybetme koşullarını (TownCenter yıkılması veya rakibin oyundan ayrılması)
     /// Master Client yetkisiyle takip eden ve sonucu RPC ile tüm oyunculara yayan sınıf (FAZ 5 & Kural 4).
+    /// Maç sonrası "Play Again" (rövanş) yalnızca odadaki iki oyuncu da onay verdiğinde başlar.
     /// </summary>
     [RequireComponent(typeof(PhotonView))]
     public class MatchManager : MonoBehaviourPunCallbacks
@@ -21,20 +23,44 @@ namespace RTS.Networking
         private bool isMatchEnded = false;
         private int winnerActorNumber = -1;
         private bool leavingToMainMenu = false;
+        private bool restartRequested = false;
+
+        // Rövanş oyu veren oyuncuların ActorNumber listesi
+        private readonly HashSet<int> rematchVotes = new HashSet<int>();
 
         /// <summary>
         /// Maç sona erdiğinde tetiklenir: (isLocalPlayerWinner, resultTitleText).
         /// </summary>
         public event Action<bool, string> OnMatchEnded;
 
+        /// <summary>
+        /// Rövanş oyları veya rövanş yapılabilirlik durumu değiştiğinde tetiklenir: (oyVerenSayısı, gerekenSayı).
+        /// </summary>
+        public event Action<int, int> OnRematchStateChanged;
+
         public bool IsMatchEnded => isMatchEnded;
         public int WinnerActorNumber => winnerActorNumber;
+
+        private static bool IsOnlineRoom => PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode;
+
+        /// <summary>Rövanş mümkün mü? Online odada rakip ayrıldıysa rövanş yapılamaz.</summary>
+        public bool CanRematch =>
+            !IsOnlineRoom || (PhotonNetwork.CurrentRoom != null && PhotonNetwork.CurrentRoom.PlayerCount >= 2);
+
+        public bool HasLocalPlayerVotedRematch =>
+            IsOnlineRoom && PhotonNetwork.LocalPlayer != null && rematchVotes.Contains(PhotonNetwork.LocalPlayer.ActorNumber);
+
+        public int RematchVoteCount => rematchVotes.Count;
+
+        public int RematchVotesNeeded =>
+            IsOnlineRoom && PhotonNetwork.CurrentRoom != null ? Mathf.Max(2, (int)PhotonNetwork.CurrentRoom.PlayerCount) : 1;
 
         private void Awake()
         {
             Instance = this;
             isMatchEnded = false;
             GameCommands.CommandsLocked = false;
+            RTS.Stats.PlayerStatsTracker.NotifyMatchStarted(gameObject.scene);
         }
 
         /// <summary>
@@ -50,13 +76,12 @@ namespace RTS.Networking
                 return;
 
             int defeatedOwner = destroyedBuilding.OwnerId;
-            int winningOwner = (defeatedOwner == 1) ? 2 : 1;
 
-            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode)
+            if (IsOnlineRoom)
             {
                 if (PhotonNetwork.IsMasterClient)
                 {
-                    photonView.RPC(nameof(RPC_BroadcastMatchResult), RpcTarget.All, winningOwner, "Town Center destroyed!");
+                    BroadcastDefeat(defeatedOwner, "Town Center destroyed!");
                 }
                 else
                 {
@@ -65,7 +90,7 @@ namespace RTS.Networking
             }
             else
             {
-                RPC_BroadcastMatchResult(winningOwner, "Town Center destroyed!");
+                RPC_BroadcastMatchResult(PlayerSlots.GetOpponentActor(defeatedOwner), "Town Center destroyed!");
             }
         }
 
@@ -79,8 +104,14 @@ namespace RTS.Networking
             if (!PhotonNetwork.IsMasterClient || isMatchEnded)
                 return;
 
-            int winningOwner = (defeatedActorNumber == 1) ? 2 : 1;
-            photonView.RPC(nameof(RPC_BroadcastMatchResult), RpcTarget.All, winningOwner, "Town Center destroyed!");
+            BroadcastDefeat(defeatedActorNumber, "Town Center destroyed!");
+        }
+
+        private void BroadcastDefeat(int defeatedActorNumber, string reason)
+        {
+            // Kazanan, yenilen oyuncunun rakibidir (ActorNumber'lar 1/2 olmak zorunda değildir)
+            int winningOwner = PlayerSlots.GetOpponentActor(defeatedActorNumber);
+            photonView.RPC(nameof(RPC_BroadcastMatchResult), RpcTarget.All, winningOwner, reason);
         }
 
         /// <summary>
@@ -95,25 +126,33 @@ namespace RTS.Networking
             isMatchEnded = true;
             winnerActorNumber = winningActorNumber;
             GameCommands.CommandsLocked = true;
+            rematchVotes.Clear();
 
             int localActor = ResourceManager.LocalPlayerActorNumber;
             bool isLocalWinner = (localActor == winningActorNumber);
             string title = isLocalWinner ? "VICTORY!" : "DEFEAT!";
 
             Debug.Log($"[MatchManager] Match Ended! Winner={winningActorNumber}, LocalResult={title} ({reason})");
+            RTS.Stats.PlayerStatsTracker.NotifyMatchEnded(isLocalWinner);
             OnMatchEnded?.Invoke(isLocalWinner, title);
+            OnRematchStateChanged?.Invoke(rematchVotes.Count, RematchVotesNeeded);
         }
 
         /// <summary>
-        /// Photon callback: Rakip oyuncu odadan ayrıldığında kalan tüm client'larda otomatik tetiklenir.
-        /// Kalan oyuncu hükmen ZAFER alır (FAZ 5).
+        /// Photon callback: Bir oyuncu odadan ayrıldığında kalan tüm client'larda otomatik tetiklenir.
+        /// Maç sürüyorsa kalan oyuncu hükmen ZAFER alır (FAZ 5); maç bittiyse rövanş artık mümkün değildir.
         /// </summary>
         public override void OnPlayerLeftRoom(Player otherPlayer)
         {
-            if (isMatchEnded) return;
+            if (isMatchEnded)
+            {
+                if (otherPlayer != null) rematchVotes.Remove(otherPlayer.ActorNumber);
+                OnRematchStateChanged?.Invoke(rematchVotes.Count, RematchVotesNeeded);
+                return;
+            }
 
             int remainingWinner = ResourceManager.LocalPlayerActorNumber;
-            if (PhotonNetwork.IsMasterClient && PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode)
+            if (PhotonNetwork.IsMasterClient && IsOnlineRoom)
             {
                 photonView.RPC(nameof(RPC_BroadcastMatchResult), RpcTarget.All, remainingWinner, "Opponent left the match.");
             }
@@ -125,46 +164,76 @@ namespace RTS.Networking
 
         /// <summary>
         /// MatchResultPanel üzerindeki "Tekrar Oyna" butonuna basıldığında çağrılır (FAZ 5).
-        /// Master Client sahneyi yeniden yükleyerek maçı sıfırlar.
+        /// Online: oyuncunun rövanş oyu tüm odaya iletilir; iki oyuncu da onaylayınca Master maçı yeniden başlatır.
+        /// Çevrimdışı: sahne yeni bir seed ile hemen yeniden yüklenir.
         /// </summary>
         public void OnPlayAgainClicked()
         {
+            if (IsOnlineRoom)
+            {
+                if (!CanRematch)
+                {
+                    OnRematchStateChanged?.Invoke(rematchVotes.Count, RematchVotesNeeded);
+                    return;
+                }
+
+                if (HasLocalPlayerVotedRematch)
+                    return;
+
+                photonView.RPC(nameof(RPC_VoteRematch), RpcTarget.All, PhotonNetwork.LocalPlayer.ActorNumber);
+                return;
+            }
+
             GameCommands.CommandsLocked = false;
 
-            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode)
+            // Çevrimdışı: aynı haritanın tekrar açılmaması için yeni seed (offline odada özellik anında güncellenir)
+            int newSeed = GenerateSeed();
+            GameBootstrap.SetPendingMasterSeed(newSeed);
+            if (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom != null)
             {
-                if (PhotonNetwork.IsMasterClient)
+                PhotonNetwork.CurrentRoom.SetCustomProperties(new ExitGames.Client.Photon.Hashtable
                 {
-                    RestartMatchAsMaster();
-                }
-                else
-                {
-                    photonView.RPC(nameof(RPC_RequestPlayAgainOnMaster), RpcTarget.MasterClient);
-                }
+                    { GameBootstrap.MapSeedPropertyKey, newSeed }
+                });
             }
-            else
-            {
-                SceneManager.LoadScene(SceneManager.GetActiveScene().name);
-            }
+
+            SceneManager.LoadScene(SceneManager.GetActiveScene().name);
         }
 
         /// <summary>
-        /// [PunRPC] Master Client olmayan oyuncu "Tekrar Oyna"ya bastığında Master Client üzerinde çalışır.
+        /// [PunRPC] Bir oyuncu rövanş istediğinde tüm client'larda çalışır.
+        /// Odadaki herkes oy verdiğinde Master Client maçı yeniden başlatır.
         /// </summary>
         [PunRPC]
-        private void RPC_RequestPlayAgainOnMaster()
+        private void RPC_VoteRematch(int voterActorNumber)
         {
-            if (PhotonNetwork.IsMasterClient)
+            if (!isMatchEnded) return;
+
+            rematchVotes.Add(voterActorNumber);
+            int needed = RematchVotesNeeded;
+            OnRematchStateChanged?.Invoke(rematchVotes.Count, needed);
+
+            if (PhotonNetwork.IsMasterClient && CanRematch && rematchVotes.Count >= needed)
             {
                 RestartMatchAsMaster();
             }
         }
 
+        private static int GenerateSeed()
+        {
+            int seed = Environment.TickCount ^ UnityEngine.Random.Range(1000, 999999);
+            return seed == 0 ? 20260377 : seed;
+        }
+
         private void RestartMatchAsMaster()
         {
-            if (!PhotonNetwork.IsMasterClient) return;
+            if (!PhotonNetwork.IsMasterClient || restartRequested) return;
+            restartRequested = true;
 
-            int newSeed = Environment.TickCount ^ UnityEngine.Random.Range(1000, 999999);
+            int newSeed = GenerateSeed();
+
+            // Master yeni sahnede bu seed'i doğrudan kullanır; diğer client oda özelliğinden okur
+            GameBootstrap.SetPendingMasterSeed(newSeed);
             if (PhotonNetwork.CurrentRoom != null)
             {
                 ExitGames.Client.Photon.Hashtable props = new ExitGames.Client.Photon.Hashtable
@@ -174,6 +243,7 @@ namespace RTS.Networking
                 PhotonNetwork.CurrentRoom.SetCustomProperties(props);
             }
 
+            GameCommands.CommandsLocked = false;
             PhotonNetwork.DestroyAll();
             string activeScene = SceneManager.GetActiveScene().name;
             PhotonNetwork.LoadLevel(activeScene);
@@ -187,6 +257,7 @@ namespace RTS.Networking
             if (leavingToMainMenu) return;
             leavingToMainMenu = true;
             GameCommands.CommandsLocked = false;
+            GameBootstrap.ClearPendingMasterSeed();
 
             if (PhotonNetwork.InRoom)
             {
@@ -203,6 +274,7 @@ namespace RTS.Networking
         /// </summary>
         public override void OnLeftRoom()
         {
+            GameBootstrap.ClearPendingMasterSeed();
             if (PhotonNetwork.OfflineMode)
             {
                 PhotonNetwork.OfflineMode = false;
@@ -216,4 +288,3 @@ namespace RTS.Networking
         }
     }
 }
-

@@ -76,6 +76,12 @@ MonoBehaviour:
     sprite: {fileID: 3986011624540768646, guid: 4674e8b675ff7ca44a1b2a787ee7c92a, type: 3}
     hudIcon: {fileID: 3986011624540768646, guid: 4674e8b675ff7ca44a1b2a787ee7c92a, type: 3}
     spriteScale: 1
+  - buildingId: blacksmith
+    buildingType: 5
+    displayName: Tech Lab
+    sprite: {fileID: -8611991873134483157, guid: cb1526da3558eb043b8cfcb8322bd886, type: 3}
+    hudIcon: {fileID: -8611991873134483157, guid: cb1526da3558eb043b8cfcb8322bd886, type: 3}
+    spriteScale: 1
   resourceNodeVisuals:
   - resourceType: 0
     displayName: Wood

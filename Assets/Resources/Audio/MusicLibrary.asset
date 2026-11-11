@@ -1,0 +1,17 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 9e12542b05784d50b4ae73e00f027350, type: 3}
+  m_Name: MusicLibrary
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Audio.MusicLibrary
+  menuMusic: {fileID: 8300000, guid: a1d18f0d87eed954db710fb30ac4e6a8, type: 3}
+  medievalMusic: {fileID: 8300000, guid: ac2be49eb61e02c4da3ca98032bb3bfc, type: 3}
+  sciFiMusic: {fileID: 8300000, guid: dd73084c112319b4582d3becc160f5f7, type: 3}

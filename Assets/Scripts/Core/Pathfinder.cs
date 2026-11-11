@@ -64,7 +64,6 @@ namespace RTS.Core
 
             while (openSet.Count > 0 && iterations < maxIterations)
             {
-                iterations++;
                 Vector2Int current = openSet.Pop();
 
                 if (current == targetCell)
@@ -72,8 +71,12 @@ namespace RTS.Core
                     return ReconstructPath(cameFrom, current, startCell);
                 }
 
+                // Heap'teki eski (daha kötü skorlu) kopyalar atlanır ve deneme sınırına sayılmaz;
+                // aksi halde uzun dolambaçlı yollar sınır dolduğu için bulunamıyordu.
                 if (!closedSet.Add(current))
                     continue;
+
+                iterations++;
 
                 float currentG = gScore[current];
                 List<Vector2Int> neighbors = grid.GetNeighbors(current);

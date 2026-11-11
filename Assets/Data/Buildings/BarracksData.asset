@@ -27,4 +27,4 @@ MonoBehaviour:
   visionRadius: 7
   isResourceDropOff: 0
   trainableUnits: 0200000003000000i
-  researchableTechs: 01000000i
+  researchableTechs: 

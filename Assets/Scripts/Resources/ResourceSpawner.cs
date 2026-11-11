@@ -50,9 +50,7 @@ namespace RTS.Resources
         [SerializeField] private int minDistanceFromStart = 4;
         [SerializeField] private int baseResourceMaxRadius = 8;
         [SerializeField] private int minSpacingBetweenResources = 2;
-        [SerializeField] private int woodInitialAmount = 20;
-        [SerializeField] private int foodInitialAmount = 20;
-        [SerializeField] private int goldInitialAmount = 30;
+        // Düğüm miktarları ResourceNode.GetDefaultAmountForType ile belirlenir (eski *InitialAmount alanları kullanılmıyordu).
 
         private readonly Dictionary<int, ResourceNode> activeNodes = new Dictionary<int, ResourceNode>();
         private bool hasSpawned = false;

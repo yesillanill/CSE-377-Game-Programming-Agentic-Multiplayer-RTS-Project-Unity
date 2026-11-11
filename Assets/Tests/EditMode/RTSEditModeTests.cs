@@ -12,7 +12,7 @@ namespace RTS.Tests
 {
     /// <summary>
     /// FAZ 2 (Pathfinder), FAZ 3 (Deterministik ResourceSpawner), FAZ 4 (GameActionValidator),
-    /// FAZ 5 (Counter & Iron Weapons Hasar Hesabı) ve FAZ 6 (VisibilityService / Fog of War)
+    /// FAZ 5 (Counter, Silah / Zırh Yükseltme Hasar Hesabı) ve FAZ 6 (VisibilityService / Fog of War)
     /// için kapsamlı NUnit EditMode testleri.
     /// </summary>
     [TestFixture]
@@ -298,7 +298,9 @@ namespace RTS.Tests
             Assert.IsTrue(GameActionValidator.ValidateTrainUnit(state, UnitType.Spearman, 2, BuildingType.Barracks).Ok);
             Assert.IsTrue(GameActionValidator.ValidateBuild(state, BuildingType.House, new Vector2Int(12, 12), 1).Ok);
             Assert.IsTrue(GameActionValidator.ValidateMove(state, 3, true, new Vector2Int(20, 20)).Ok);
-            Assert.IsTrue(GameActionValidator.ValidateResearch(state, TechType.IronWeapons, BuildingType.Barracks).Ok);
+            Assert.IsTrue(GameActionValidator.ValidateBuild(state, BuildingType.Blacksmith, new Vector2Int(20, 12), 1).Ok);
+            Assert.IsTrue(GameActionValidator.ValidateResearch(state, TechType.WeaponUpgrade1, BuildingType.Blacksmith).Ok);
+            Assert.IsTrue(GameActionValidator.ValidateResearch(state, TechType.ArmorUpgrade1, BuildingType.Blacksmith).Ok);
         }
 
         // =====================================================================
@@ -306,29 +308,37 @@ namespace RTS.Tests
         // =====================================================================
 
         [Test]
-        public void Combat_CounterBonusAndIronWeapons_CalculatesCorrectly()
+        public void Combat_CounterBonusAndWeaponUpgrades_CalculatesCorrectly()
         {
-            // Spearman vs Cavalry -> 8 * 2 = 16 hasar
+            // Spearman vs Cavalry -> 8 * 2 = 16 hasar (başlangıç silahı: çarpan 1.0)
             int spearmanVsCav = UnitCombat.CalculateFinalDamagePure(
-                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, true, UnitType.Cavalry, hasIronWeaponsTech: false);
+                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, UnitType.Cavalry, 1f);
             Assert.AreEqual(16, spearmanVsCav);
 
-            // Iron Weapons sonrası Spearman vs Cavalry -> 8 * 2 * 1.2 = 19.2 -> 19 hasar
-            int spearmanVsCavIron = UnitCombat.CalculateFinalDamagePure(
-                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, true, UnitType.Cavalry, hasIronWeaponsTech: true);
-            Assert.AreEqual(19, spearmanVsCavIron);
+            // 1. silah yükseltmesi (Copper / Meteorite, +%15) -> 8 * 2 * 1.15 = 18.4 -> 18 hasar
+            float tier1 = UpgradeCatalog.GetWeaponDamageMultiplier(1);
+            int spearmanVsCavTier1 = UnitCombat.CalculateFinalDamagePure(
+                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, UnitType.Cavalry, tier1);
+            Assert.AreEqual(18, spearmanVsCavTier1);
 
-            // Worker Iron Weapons bonusu ALMAMALI (3 hasar sabit kalmalı)
-            int workerWithIron = UnitCombat.CalculateFinalDamagePure(
-                UnitType.Worker, 3, false, UnitType.None, 1.0f, false, UnitType.Spearman, hasIronWeaponsTech: true);
-            Assert.AreEqual(3, workerWithIron);
+            // Son silah kademesi (Gold / Titanium, +%50) -> 8 * 2 * 1.5 = 24 hasar
+            int spearmanVsCavMax = UnitCombat.CalculateFinalDamagePure(
+                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, UnitType.Cavalry,
+                UpgradeCatalog.GetWeaponDamageMultiplier(UpgradeCatalog.MaxWeaponLevel));
+            Assert.AreEqual(24, spearmanVsCavMax);
+
+            // Worker silah yükseltmesi bonusu ALMAMALI (3 hasar sabit kalmalı)
+            int workerWithUpgrade = UnitCombat.CalculateFinalDamagePure(
+                UnitType.Worker, 3, false, UnitType.None, 1.0f, UnitType.Spearman,
+                UpgradeCatalog.GetWeaponDamageMultiplier(UpgradeCatalog.MaxWeaponLevel));
+            Assert.AreEqual(3, workerWithUpgrade);
 
             // 5 Spearman (toplam 400 HP, vuruş başına 5*16=80 hasar) vs 5 Cavalry (toplam 500 HP, vuruş başına 5*12=60 hasar):
             int totalSpearmanHp = 5 * 80;
             int totalCavalryHp = 5 * 100;
             int spearmanDpsPerVolley = 5 * spearmanVsCav;
             int cavalryDpsPerVolley = 5 * UnitCombat.CalculateFinalDamagePure(
-                UnitType.Cavalry, 12, true, UnitType.Archer, 2.0f, false, UnitType.Spearman, false);
+                UnitType.Cavalry, 12, true, UnitType.Archer, 2.0f, UnitType.Spearman, 1f);
 
             while (totalSpearmanHp > 0 && totalCavalryHp > 0)
             {
@@ -338,6 +348,58 @@ namespace RTS.Tests
             }
 
             Assert.IsTrue(totalSpearmanHp > 0 && totalCavalryHp <= 0, "5 Spearman 5 Cavalry'yi counter çarpanıyla belirgin şekilde yenmeli.");
+        }
+
+        [Test]
+        public void Upgrades_TierNames_MatchModeMaterials()
+        {
+            // Medieval silah: Wood (başlangıç) -> Copper -> Iron -> Gold
+            Assert.AreEqual("Wood", UpgradeCatalog.GetMaterialName(GameMode.Medieval, UpgradeLine.Weapon, 0));
+            Assert.AreEqual("Copper", UpgradeCatalog.GetMaterialName(GameMode.Medieval, UpgradeLine.Weapon, 1));
+            Assert.AreEqual("Iron", UpgradeCatalog.GetMaterialName(GameMode.Medieval, UpgradeLine.Weapon, 2));
+            Assert.AreEqual("Gold", UpgradeCatalog.GetMaterialName(GameMode.Medieval, UpgradeLine.Weapon, 3));
+
+            // Sci-Fi silah: Platinum (başlangıç) -> Meteorite -> Obsidian -> Titanium
+            Assert.AreEqual("Platinum", UpgradeCatalog.GetMaterialName(GameMode.SciFi, UpgradeLine.Weapon, 0));
+            Assert.AreEqual("Meteorite", UpgradeCatalog.GetMaterialName(GameMode.SciFi, UpgradeLine.Weapon, 1));
+            Assert.AreEqual("Obsidian", UpgradeCatalog.GetMaterialName(GameMode.SciFi, UpgradeLine.Weapon, 2));
+            Assert.AreEqual("Titanium", UpgradeCatalog.GetMaterialName(GameMode.SciFi, UpgradeLine.Weapon, 3));
+
+            // Zırh: başlangıçta yok, toplam 4 yükseltme
+            Assert.AreEqual(4, UpgradeCatalog.MaxArmorLevel);
+            Assert.AreEqual("None", UpgradeCatalog.GetMaterialName(GameMode.Medieval, UpgradeLine.Armor, 0));
+            Assert.AreEqual("Wood", UpgradeCatalog.GetMaterialName(GameMode.Medieval, UpgradeLine.Armor, 1));
+            Assert.AreEqual("Gold", UpgradeCatalog.GetMaterialName(GameMode.Medieval, UpgradeLine.Armor, 4));
+            Assert.AreEqual("Platinum", UpgradeCatalog.GetMaterialName(GameMode.SciFi, UpgradeLine.Armor, 1));
+            Assert.AreEqual("Titanium", UpgradeCatalog.GetMaterialName(GameMode.SciFi, UpgradeLine.Armor, 4));
+        }
+
+        [Test]
+        public void Upgrades_ArmorReducesDamage_AndTiersRequirePrevious()
+        {
+            Assert.AreEqual(20, UpgradeCatalog.ApplyArmor(20, 0), "Zırhsız birim tam hasar almalı.");
+            Assert.AreEqual(12, UpgradeCatalog.ApplyArmor(20, UpgradeCatalog.MaxArmorLevel), "Son zırh kademesi hasarı %40 azaltmalı.");
+            Assert.AreEqual(1, UpgradeCatalog.ApplyArmor(1, UpgradeCatalog.MaxArmorLevel), "En az 1 hasar her zaman geçmeli.");
+
+            PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
+            state.CompletedBuildings.Add(BuildingType.Blacksmith);
+            state.Wood = 1000;
+            state.Food = 1000;
+            state.Gold = 1000;
+
+            // 2. kademe, 1. kademe araştırılmadan başlatılamaz
+            Assert.IsFalse(GameActionValidator.ValidateResearch(state, TechType.ArmorUpgrade2, BuildingType.Blacksmith).Ok);
+            state.ResearchedTechs.Add(TechType.ArmorUpgrade1);
+            Assert.IsTrue(GameActionValidator.ValidateResearch(state, TechType.ArmorUpgrade2, BuildingType.Blacksmith).Ok);
+
+            // Yükseltmeler yalnızca Blacksmith (Sci-Fi: Tech Lab) binasında araştırılır; var olan binalarda yapılamaz
+            Assert.IsTrue(GameActionValidator.ValidateResearch(state, TechType.WeaponUpgrade1, BuildingType.Blacksmith).Ok);
+            Assert.IsFalse(GameActionValidator.ValidateResearch(state, TechType.WeaponUpgrade1, BuildingType.TownCenter).Ok);
+            Assert.IsFalse(GameActionValidator.ValidateResearch(state, TechType.WeaponUpgrade1, BuildingType.Barracks).Ok);
+            Assert.IsFalse(GameActionValidator.ValidateResearch(state, TechType.WeaponUpgrade1, BuildingType.Stable).Ok);
+            Assert.IsFalse(GameActionValidator.ValidateResearch(state, TechType.WeaponUpgrade1, BuildingType.House).Ok);
+            Assert.IsTrue(UpgradeCatalog.IsResearchBuilding(BuildingType.Blacksmith));
+            Assert.IsFalse(UpgradeCatalog.IsResearchBuilding(BuildingType.Barracks));
         }
 
         // =====================================================================
@@ -479,9 +541,18 @@ namespace RTS.Tests
             bool found = sciFiTheme.TryGetUnitVisual("cavalry", UnitType.Cavalry, out UnitVisual cavalryVisual);
             Assert.IsTrue(found, "Sci-Fi ThemeData içinde 'cavalry' girdisi bulunmalı.");
             Assert.AreEqual("Tank", cavalryVisual.displayName);
+
+            Assert.AreEqual("Tech Lab", sciFiTheme.GetBuildingDisplayName(BuildingType.Blacksmith, "Blacksmith"));
+            Assert.AreEqual("Blacksmith", GameModeRegistry.Get(GameMode.Medieval).theme.GetBuildingDisplayName(BuildingType.Blacksmith, "?"));
             Assert.AreEqual(FacingMode.RotateToMovement, cavalryVisual.facingMode);
 
-            // Oyun mantığı (can, hasar, maliyet, counter ilişkisi) moddan bağımsız kalmalı
+            // Sci-Fi birimleri Medieval birimlerine göre daha fazla can ve saldırı gücüne sahip olmalı
+            GameModeData medievalMode = GameModeRegistry.Get(GameMode.Medieval);
+            Assert.IsNotNull(medievalMode);
+            Assert.Greater(scifiMode.unitHealthMultiplier, medievalMode.unitHealthMultiplier);
+            Assert.Greater(scifiMode.unitDamageMultiplier, medievalMode.unitDamageMultiplier);
+
+            // Maliyet ve counter ilişkisi (saf hesap) moddan bağımsız kalmalı
             PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
             var cavCost = state.KnownUnits[UnitType.Cavalry];
             Assert.AreEqual(80, cavCost.FoodCost);
@@ -489,9 +560,9 @@ namespace RTS.Tests
             Assert.AreEqual(BuildingType.Stable, cavCost.RequiredBuilding);
 
             int spearmanVsTankDmg = UnitCombat.CalculateFinalDamagePure(
-                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, true, UnitType.Cavalry, false);
+                UnitType.Spearman, 8, true, UnitType.Cavalry, 2.0f, UnitType.Cavalry, 1f);
             int tankVsSniperDmg = UnitCombat.CalculateFinalDamagePure(
-                UnitType.Cavalry, 12, true, UnitType.Archer, 2.0f, false, UnitType.Archer, false);
+                UnitType.Cavalry, 12, true, UnitType.Archer, 2.0f, UnitType.Archer, 1f);
             Assert.AreEqual(16, spearmanVsTankDmg);
             Assert.AreEqual(24, tankVsSniperDmg);
 
@@ -640,6 +711,103 @@ namespace RTS.Tests
             Assert.AreEqual("SciFi", opts.CustomRoomProperties["mode"]);
             Assert.IsNotNull(opts.CustomRoomPropertiesForLobby);
             CollectionAssert.Contains(opts.CustomRoomPropertiesForLobby, "mode");
+        }
+
+        // =====================================================================
+        // HATA DÜZELTME REGRESYON TESTLERİ
+        // =====================================================================
+
+        [Test]
+        public void PlayerSlots_OutsideOnlineRoom_MapsActorToSlotAndFindsOpponent()
+        {
+            PlayerSlots.Reset();
+
+            Assert.AreEqual(1, PlayerSlots.GetSlot(1));
+            Assert.AreEqual(2, PlayerSlots.GetSlot(2));
+            Assert.AreEqual(0, PlayerSlots.GetSlot(3), "Çevrimdışında 1 ve 2 dışındaki ActorNumber'lar slot almaz.");
+            Assert.AreEqual(2, PlayerSlots.GetOpponentActor(1));
+            Assert.AreEqual(1, PlayerSlots.GetOpponentActor(2));
+
+            Assert.AreEqual(TeamColorHelper.Player1Blue, TeamColorHelper.GetColor(1));
+            Assert.AreEqual(TeamColorHelper.Player2Red, TeamColorHelper.GetColor(2));
+            Assert.AreEqual(TeamColorHelper.NeutralColor, TeamColorHelper.GetColor(3));
+            Assert.IsTrue(TeamColorHelper.IsSecondPlayer(2));
+            Assert.IsFalse(TeamColorHelper.IsSecondPlayer(1));
+        }
+
+        [Test]
+        public void Pathfinder_LongSerpentineMaze_FindsCompletePath()
+        {
+            // Yılan şeklinde koridor: her tek satır bir duvar, geçit sırayla sol / sağ uçta
+            MockGridProvider grid = new MockGridProvider(20, 20);
+            for (int y = 1; y < 20; y += 2)
+            {
+                int gapX = ((y / 2) % 2 == 0) ? 19 : 0;
+                for (int x = 0; x < 20; x++)
+                {
+                    if (x != gapX) grid.SetBlocked(x, y, true);
+                }
+            }
+
+            Vector2Int start = new Vector2Int(0, 0);
+            Vector2Int target = new Vector2Int(0, 18);
+            List<Vector2Int> path = Pathfinder.FindPath(grid, start, target);
+
+            Assert.IsNotNull(path);
+            Assert.IsTrue(path.Count > 100, $"Labirentte uzun bir yol bulunmalı (bulunan: {path.Count}).");
+            Assert.AreEqual(target, path[path.Count - 1]);
+            for (int i = 0; i < path.Count; i++)
+            {
+                Assert.IsTrue(grid.IsWalkable(path[i]), $"Yol üzerindeki {path[i]} hücresi yürünebilir olmalı!");
+            }
+        }
+
+        [Test]
+        public void Validator_BuildInUnexploredTerritory_Fails()
+        {
+            PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
+            state.Wood = 500;
+            // Yalnızca x < 30 olan hücreler keşfedilmiş kabul edilsin
+            state.IsCellExplored = c => c.x < 30;
+
+            Assert.IsTrue(GameActionValidator.ValidateBuild(state, BuildingType.House, new Vector2Int(10, 10), 1).Ok);
+
+            ValidationResult hidden = GameActionValidator.ValidateBuild(state, BuildingType.House, new Vector2Int(40, 10), 1);
+            Assert.IsFalse(hidden.Ok);
+            StringAssert.Contains("unexplored", hidden.Reason);
+
+            // Footprint'in bir kısmı keşfedilmemişse de reddedilmeli (House 2x2: x=29..30)
+            Assert.IsFalse(GameActionValidator.ValidateBuild(state, BuildingType.House, new Vector2Int(29, 10), 1).Ok);
+        }
+
+        [Test]
+        public void Building_DamageTakenDuringConstruction_IsNotHealedByConstructionWork()
+        {
+            BuildingData data = ScriptableObject.CreateInstance<BuildingData>();
+            data.buildingType = BuildingType.House;
+            data.maxHealth = 200;
+            data.constructionTime = 10f;
+            data.footprint = new Vector2Int(2, 2);
+            data.populationBonus = 0;
+
+            GameObject go = new GameObject("TestHouseUnderConstruction");
+            RTS.Buildings.Building b = go.AddComponent<RTS.Buildings.Building>();
+            b.InitializeForTest(data, 1, new Vector2Int(40, 40), constructed: false);
+
+            Assert.AreEqual(40, b.CurrentHealth, "İnşa halindeki bina azami canın %20'siyle başlamalı.");
+
+            b.AddConstructionWork(5f); // %50 ilerleme → +80 can
+            Assert.AreEqual(120, b.CurrentHealth);
+
+            b.RequestDamageFromAttacker(30);
+            Assert.AreEqual(90, b.CurrentHealth);
+
+            b.AddConstructionWork(5f); // tamamlanır → +80 can, alınan 30 hasar korunur
+            Assert.IsTrue(b.IsConstructed);
+            Assert.AreEqual(170, b.CurrentHealth, "İnşa çalışması alınan hasarı silmemeli.");
+
+            Object.DestroyImmediate(go);
+            Object.DestroyImmediate(data);
         }
     }
 }

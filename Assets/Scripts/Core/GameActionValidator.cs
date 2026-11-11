@@ -89,8 +89,11 @@ namespace RTS.Core
         public Func<Vector2Int, bool> IsCellWalkable;
         public Func<Vector2Int, bool> IsCellVisible;
 
+        // Hücre Fog of War'da en az bir kez keşfedilmiş mi? (null ise kontrol yapılmaz)
+        public Func<Vector2Int, bool> IsCellExplored;
+
         /// <summary>
-        /// Standart oyun tablolarıyla (Worker, Spearman, Archer, Cavalry, TownCenter, House, Barracks, Stable, IronWeapons)
+        /// Standart oyun tablolarıyla (Worker, Spearman, Archer, Cavalry, TownCenter, House, Barracks, Stable, silah/zırh yükseltmeleri)
         /// varsayılan bir PlayerState oluşturur.
         /// </summary>
         public static PlayerState CreateWithDefaultCatalog(int playerId = 1)
@@ -138,13 +141,14 @@ namespace RTS.Core
                 BuildingType = BuildingType.Stable, WoodCost = 120, FoodCost = 0, GoldCost = 20,
                 Footprint = new Vector2Int(3, 3)
             };
-
-            state.KnownTechs[TechType.IronWeapons] = new TechSpec
+            state.KnownBuildings[BuildingType.Blacksmith] = new BuildingSpec
             {
-                TechType = TechType.IronWeapons, WoodCost = 0, FoodCost = 50, GoldCost = 100,
-                AllowedBuildings = new[] { BuildingType.Barracks, BuildingType.TownCenter },
-                Prerequisites = Array.Empty<TechType>()
+                BuildingType = BuildingType.Blacksmith, WoodCost = 120, FoodCost = 0, GoldCost = 40,
+                Footprint = new Vector2Int(3, 3)
             };
+
+            // Silah (3 kademe) ve zırh (4 kademe) yükseltmeleri
+            UpgradeCatalog.RegisterAll(state.KnownTechs);
 
             state.IsCellWalkable = cell =>
                 cell.x >= 0 && cell.x < state.MapSize.x &&
@@ -249,6 +253,9 @@ namespace RTS.Core
 
                     if (state.IsCellWalkable != null && !state.IsCellWalkable(cell))
                         return ValidationResult.Fail($"Target cell ({cell.x},{cell.y}) is blocked for construction.");
+
+                    if (state.IsCellExplored != null && !state.IsCellExplored(cell))
+                        return ValidationResult.Fail("You cannot build in unexplored territory.");
                 }
             }
 
@@ -336,7 +343,7 @@ namespace RTS.Core
             }
 
             if (state.Wood < spec.WoodCost || state.Food < spec.FoodCost || state.Gold < spec.GoldCost)
-                return ValidationResult.Fail($"Not enough resources for research! Required: {spec.FoodCost} Food, {spec.GoldCost} Gold.");
+                return ValidationResult.Fail($"Not enough resources for research! Required: {spec.WoodCost} Wood, {spec.FoodCost} Food, {spec.GoldCost} Gold.");
 
             return ValidationResult.Success();
         }

@@ -4,6 +4,7 @@ using ExitGames.Client.Photon;
 using Photon.Pun;
 using Photon.Realtime;
 using RTS.Core;
+using RTS.UI;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -636,10 +637,10 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     {
         if (PhotonNetwork.CurrentRoom == null) return;
 
-        // Oda adını göster
+        // Oda adını göster (üstündeki "GAME ROOM" etiketi bağlamı verdiği için ön ek kullanılmaz)
         if (roomNameText != null)
         {
-            roomNameText.text = $"Room: {PhotonNetwork.CurrentRoom.Name}";
+            roomNameText.text = $"<noparse>{PhotonNetwork.CurrentRoom.Name}</noparse>";
         }
 
         // Seçilen oyun modunu göster ("mode" yoksa varsayılan Medieval)
@@ -654,33 +655,43 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         // Oyuncu listesini al
         Player[] players = PhotonNetwork.PlayerList;
 
-        // 1. Oyuncu (Slot 1)
+        // 1. ve 2. Oyuncu slotları
         if (player1Text != null)
         {
-            if (players.Length > 0 && players[0] != null)
-            {
-                string tag = players[0].IsMasterClient ? " (Host)" : "";
-                player1Text.text = $"Player 1: {players[0].NickName}{tag}";
-            }
-            else
-            {
-                player1Text.text = "Player 1: Empty";
-            }
+            player1Text.text = FormatPlayerSlot(1, players.Length > 0 ? players[0] : null, "Empty");
         }
 
-        // 2. Oyuncu (Slot 2)
         if (player2Text != null)
         {
-            if (players.Length > 1 && players[1] != null)
-            {
-                string tag = players[1].IsMasterClient ? " (Host)" : "";
-                player2Text.text = $"Player 2: {players[1].NickName}{tag}";
-            }
-            else
-            {
-                player2Text.text = "Player 2: Waiting for player...";
-            }
+            player2Text.text = FormatPlayerSlot(2, players.Length > 1 ? players[1] : null, "Waiting for player...");
         }
+    }
+
+    /// <summary>
+    /// Oyuncu slotu için iki satırlı zengin metin üretir: üstte soluk "PLAYER N" etiketi,
+    /// altta oyuncu adı ve HOST / YOU rozetleri.
+    /// </summary>
+    private static string FormatPlayerSlot(int slotIndex, Player player, string emptyLabel)
+    {
+        string muted = ColorUtility.ToHtmlStringRGB(UITheme.TextMuted);
+        string header = $"<size=65%><b><color=#{muted}>PLAYER {slotIndex}</color></b></size>";
+
+        if (player == null)
+        {
+            return $"{header}\n<i><color=#{muted}>{emptyLabel}</color></i>";
+        }
+
+        string badges = string.Empty;
+        if (player.IsMasterClient)
+        {
+            badges += $"   <size=65%><b><color=#{ColorUtility.ToHtmlStringRGB(UITheme.Gold)}>HOST</color></b></size>";
+        }
+        if (player.IsLocal)
+        {
+            badges += $"   <size=65%><b><color=#{ColorUtility.ToHtmlStringRGB(UITheme.TextSecondary)}>YOU</color></b></size>";
+        }
+
+        return $"{header}\n<b><noparse>{player.NickName}</noparse></b>{badges}";
     }
 
     /// <summary>

@@ -23,4 +23,6 @@ MonoBehaviour:
   guaranteedWoodNodes: 8
   guaranteedFoodNodes: 3
   guaranteedGoldNodes: 1
+  unitHealthMultiplier: 1
+  unitDamageMultiplier: 1
   theme: {fileID: 11400000, guid: a67f0361be30df64687221166c3eaa82, type: 2}

@@ -32,6 +32,15 @@ namespace RTS.Core
         [Min(0)] public int guaranteedFoodNodes = 3;
         [Min(0)] public int guaranteedGoldNodes = 1;
 
+        [Header("Unit Stat Scaling")]
+        [Min(0.1f)]
+        [Tooltip("Multiplier applied to every unit's UnitData.maxHealth in this mode (Medieval=1.0, Sci-Fi=1.5).")]
+        public float unitHealthMultiplier = 1f;
+
+        [Min(0.1f)]
+        [Tooltip("Multiplier applied to every unit's UnitData.attackDamage in this mode (Medieval=1.0, Sci-Fi=1.5).")]
+        public float unitDamageMultiplier = 1f;
+
         [Header("Visual Theme")]
         public ThemeData theme;
 
@@ -50,6 +59,8 @@ namespace RTS.Core
                 guaranteedWoodNodes = 5;
                 guaranteedFoodNodes = 2;
                 guaranteedGoldNodes = 1;
+                unitHealthMultiplier = 1.5f;
+                unitDamageMultiplier = 1.5f;
             }
             else
             {
@@ -63,6 +74,8 @@ namespace RTS.Core
                 guaranteedWoodNodes = 8;
                 guaranteedFoodNodes = 3;
                 guaranteedGoldNodes = 1;
+                unitHealthMultiplier = 1f;
+                unitDamageMultiplier = 1f;
             }
         }
 
@@ -139,6 +152,13 @@ namespace RTS.Core
                     displayName = "Vehicle Bay",
                     spriteScale = 1f
                 });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "blacksmith",
+                    buildingType = BuildingType.Blacksmith,
+                    displayName = "Tech Lab",
+                    spriteScale = 1f
+                });
             }
             else
             {
@@ -205,6 +225,13 @@ namespace RTS.Core
                     buildingId = "stable",
                     buildingType = BuildingType.Stable,
                     displayName = "Stable",
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "blacksmith",
+                    buildingType = BuildingType.Blacksmith,
+                    displayName = "Blacksmith",
                     spriteScale = 1f
                 });
             }

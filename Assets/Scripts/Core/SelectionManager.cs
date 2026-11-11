@@ -70,9 +70,13 @@ namespace RTS.Core
             if (mouse == null || mainCam == null) return;
 
             // Eğer bina yerleştirme (hayalet önizleme) modundaysak sol tık seçim yapmasın
-            if (CommandInput.Instance != null && CommandInput.Instance.IsPlacingBuilding)
+            // Yerleştirme modu bu karede bittiyse (bina kuruldu veya Esc/sağ tık ile iptal edildi)
+            // aynı tıklama/tuş seçimi değiştirmesin (CommandInput ile çalışma sırası tanımsızdır).
+            if (CommandInput.Instance != null &&
+                (CommandInput.Instance.IsPlacingBuilding || CommandInput.Instance.LastPlacementEndFrame == Time.frameCount))
             {
                 if (isDraggingBox) CancelBoxDrag();
+                isPointerDownInWorld = false;
                 return;
             }
 
@@ -149,12 +153,13 @@ namespace RTS.Core
                 ResourceNode clickedNode = CommandInput.FindRevealedResourceNodeAt(worldPoint, 0.85f);
                 if (clickedNode != null)
                 {
-                    if (GetSelectedWorkers().Count == 0)
+                    // Yalnızca hiç birim seçili değilken en yakın işçiyi seç; asker seçiliyse seçimi bozma
+                    if (GetSelectedUnits().Count == 0)
                     {
                         SelectNearestFriendlyWorker(worldPoint);
                     }
 
-                    if (GetSelectedWorkers().Count > 0)
+                    if (GetSelectedUnits().Count > 0)
                     {
                         CommandInput.Instance.ExecuteContextualCommandAtWorldPoint(worldPoint);
                         lastClickedSelectable = null;
@@ -184,9 +189,10 @@ namespace RTS.Core
 
             if (hitSelectable == null)
             {
-                // Eğer halihazırda seçili birimlerimiz varsa ve Shift basılı değilse,
-                // sol tık ile de bağlamsal komut (Move / Gather / Build / Attack) verilebilmesini sağla
-                if (!shiftHeld && GetSelectedUnits().Count > 0 && CommandInput.Instance != null)
+                // Seçili birimler varken görünür düşmana / kaynağa / kendi yarım binamıza sol tıklamak bağlamsal komut verir.
+                // Boş zemine sol tıklamak ise seçimi bırakır (hareket emri sağ tıkla verilir).
+                if (!shiftHeld && GetSelectedUnits().Count > 0 && CommandInput.Instance != null &&
+                    CommandInput.Instance.HasContextTargetAt(worldPoint))
                 {
                     CommandInput.Instance.ExecuteContextualCommandAtWorldPoint(worldPoint);
                     lastClickedSelectable = null;

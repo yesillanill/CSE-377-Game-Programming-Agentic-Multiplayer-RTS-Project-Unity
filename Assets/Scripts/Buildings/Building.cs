@@ -52,6 +52,14 @@ namespace RTS.Buildings
         private bool hasRallyPoint = false;
         private Vector2 rallyPointWorld;
 
+        // İnşa ilerlemesi: can artışı ilerleme farkıyla eklenir (inşa sırasında alınan hasar silinmez),
+        // ağ senkronu her karede değil belirli aralıklarla yapılır.
+        private const float ConstructionSyncInterval = 0.25f;
+        private const float ConstructionStartHealthRatio = 0.2f;
+        private float constructionHpRemainder = 0f;
+        private float nextConstructionSyncTime = 0f;
+        private int lastNotifiedConstructionPct = -1;
+
         // Oyuncuya göre bina kayıtları (Kural 9: düşman binaları dışarıya sadece VisibilityService üzerinden açılır)
         private static readonly Dictionary<int, List<Building>> buildingsByOwner = new Dictionary<int, List<Building>>();
 
@@ -59,6 +67,9 @@ namespace RTS.Buildings
         public static event Action<Building> OnBuildingCompleted;
         public static event Action<Building> OnBuildingDestroyed;
         public event Action<Building> OnQueueChanged;
+
+        /// <summary>Can, inşa yüzdesi veya tamamlanma durumu değiştiğinde tetiklenir (HUD seçim paneli için).</summary>
+        public event Action<Building> OnStateChanged;
 
         public BuildingData Data => buildingData;
         public int OwnerId => ownerId;
@@ -124,6 +135,14 @@ namespace RTS.Buildings
         private void Awake()
         {
             AutoBindReferences();
+
+            // Prefab'da ThemeApplier yoksa (ör. Blacksmith) aktif temanın görseli uygulanmazdı
+            // (Sci-Fi'da Tech Lab yerine Medieval Blacksmith sprite'ı görünüyordu).
+            if (GetComponent<ThemeApplier>() == null)
+            {
+                gameObject.AddComponent<ThemeApplier>();
+            }
+
             if (buildingData != null)
             {
                 currentHealth = buildingData.maxHealth;
@@ -191,7 +210,7 @@ namespace RTS.Buildings
                 constructionProgress = isConstructed ? 1f : 0f;
                 if (!isConstructed)
                 {
-                    currentHealth = Mathf.Max(1, MaxHealth / 5);
+                    currentHealth = Mathf.Max(1, Mathf.RoundToInt(MaxHealth * ConstructionStartHealthRatio));
                 }
             }
 
@@ -245,7 +264,9 @@ namespace RTS.Buildings
             bottomLeftCell = cell;
             isConstructed = constructed;
             constructionProgress = constructed ? 1f : 0f;
-            currentHealth = data != null ? data.maxHealth : 400;
+            int maxHp = data != null ? data.maxHealth : 400;
+            // Online akışla aynı: inşa halindeki bina azami canın %20'siyle başlar
+            currentHealth = constructed ? maxHp : Mathf.Max(1, Mathf.RoundToInt(maxHp * ConstructionStartHealthRatio));
             RegisterFootprintAndBuilding();
         }
 
@@ -293,6 +314,7 @@ namespace RTS.Buildings
             {
                 GridManager.Instance.SetFootprintBlocked(bottomLeftCell, Footprint, true);
                 footprintRegistered = true;
+                EvictLocalUnitsFromFootprint();
             }
 
             if (RTS.Fog.VisibilityService.Instance != null)
@@ -324,6 +346,60 @@ namespace RTS.Buildings
                 ResourceManager.Instance.AddPopulationCap(-buildingData.populationBonus);
                 populationCapGranted = false;
             }
+        }
+
+        /// <summary>Hücre bu binanın footprint alanı içinde mi?</summary>
+        public bool ContainsCell(Vector2Int cell)
+        {
+            Vector2Int fp = Footprint;
+            return cell.x >= bottomLeftCell.x && cell.x < bottomLeftCell.x + fp.x &&
+                   cell.y >= bottomLeftCell.y && cell.y < bottomLeftCell.y + fp.y;
+        }
+
+        /// <summary>
+        /// Footprint'in üzerinde kalan (bu client'a ait) birimleri en yakın boş komşu hücreye yürütür.
+        /// Aksi halde bina, üstünde duran birimleri içine hapsederdi.
+        /// </summary>
+        private void EvictLocalUnitsFromFootprint()
+        {
+            if (GridManager.Instance == null) return;
+
+            IReadOnlyList<Unit> localUnits = Unit.GetUnitsByOwner(ResourceManager.LocalPlayerActorNumber);
+            for (int i = 0; i < localUnits.Count; i++)
+            {
+                Unit u = localUnits[i];
+                if (u == null || !u.IsAlive || !u.IsMine) continue;
+
+                Vector2Int cell = u.GridCell;
+                if (!ContainsCell(cell)) continue;
+
+                UnitMovement mv = u.GetComponent<UnitMovement>();
+                if (mv == null) continue;
+
+                Vector2Int exitCell = GridManager.Instance.GetNearestWalkableAroundFootprint(bottomLeftCell, Footprint, cell);
+                mv.MoveToCell(exitCell, changeUnitStateToMoving: false, reserveCell: true);
+            }
+        }
+
+        /// <summary>
+        /// Oyuncunun tüm binalarının üretim kuyruklarındaki birimlerin toplam nüfus yükü.
+        /// </summary>
+        public static int GetQueuedPopulation(int requestedOwnerId)
+        {
+            int total = 0;
+            IReadOnlyList<Building> list = GetBuildingsByOwner(requestedOwnerId);
+            for (int i = 0; i < list.Count; i++)
+            {
+                Building b = list[i];
+                if (b == null || !b.IsAlive) continue;
+
+                for (int q = 0; q < b.trainingQueue.Count; q++)
+                {
+                    UnitData uData = ResourceManager.Instance != null ? ResourceManager.Instance.GetUnitData(b.trainingQueue[q]) : null;
+                    total += uData != null ? Mathf.Max(0, uData.populationCost) : 1;
+                }
+            }
+            return total;
         }
 
         public static IReadOnlyList<Building> GetBuildingsByOwner(int requestedOwnerId)
@@ -364,32 +440,44 @@ namespace RTS.Buildings
                 return;
 
             float totalTime = buildingData != null ? Mathf.Max(1f, buildingData.constructionTime) : 8f;
-            float nextProgress = Mathf.Clamp01(constructionProgress + (deltaSeconds / totalTime));
-
-            int targetHp = Mathf.Clamp(Mathf.RoundToInt(Mathf.Lerp(MaxHealth * 0.2f, MaxHealth, nextProgress)), 1, MaxHealth);
+            float previousProgress = constructionProgress;
+            float nextProgress = Mathf.Clamp01(previousProgress + (deltaSeconds / totalTime));
             bool completedNow = nextProgress >= 1f;
 
-            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null)
+            // Can, mevcut cana ilerleme farkı kadar eklenir: inşa sırasında alınan hasar korunur
+            float hpGain = (nextProgress - previousProgress) * MaxHealth * (1f - ConstructionStartHealthRatio) + constructionHpRemainder;
+            int hpGainInt = completedNow ? Mathf.RoundToInt(hpGain) : Mathf.FloorToInt(hpGain);
+            constructionHpRemainder = completedNow ? 0f : hpGain - hpGainInt;
+            int targetHp = Mathf.Clamp(currentHealth + hpGainInt, 1, MaxHealth);
+
+            // Sahibi durumu yerelde hemen uygular; diğer client'lara her karede değil aralıklarla yayınlar
+            ApplyConstructionState(nextProgress, targetHp, completedNow);
+
+            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null &&
+                (completedNow || Time.unscaledTime >= nextConstructionSyncTime))
             {
-                photonView.RPC(nameof(RPC_SyncConstruction), RpcTarget.All, nextProgress, targetHp, completedNow);
-            }
-            else
-            {
-                RPC_SyncConstruction(nextProgress, targetHp, completedNow);
+                nextConstructionSyncTime = Time.unscaledTime + ConstructionSyncInterval;
+                photonView.RPC(nameof(RPC_SyncConstruction), RpcTarget.Others, nextProgress, targetHp, completedNow);
             }
         }
 
         /// <summary>
-        /// [PunRPC] Binanın sahibi tarafından tetiklenir ve odadaki TÜM client'larda (RpcTarget.All) çalışır.
+        /// [PunRPC] Binanın sahibi tarafından tetiklenir ve diğer client'larda (RpcTarget.Others) çalışır.
         /// İnşa yüzdesini, canını ve tamamlanma durumunu senkronlar.
         /// </summary>
         [PunRPC]
         private void RPC_SyncConstruction(float progress, int syncedHealth, bool completed)
         {
+            ApplyConstructionState(progress, syncedHealth, completed);
+        }
+
+        private void ApplyConstructionState(float progress, int syncedHealth, bool completed)
+        {
             constructionProgress = progress;
+            bool healthChanged = currentHealth != syncedHealth;
             currentHealth = syncedHealth;
             bool wasConstructed = isConstructed;
-            isConstructed = completed;
+            isConstructed = isConstructed || completed;
 
             ApplyTeamColorAndConstructionVisual();
             UpdateHealthBar();
@@ -403,6 +491,13 @@ namespace RTS.Buildings
                 }
                 GrantPopulationBonusIfMine();
                 OnBuildingCompleted?.Invoke(this);
+            }
+
+            int pct = Mathf.RoundToInt(constructionProgress * 100f);
+            if (healthChanged || pct != lastNotifiedConstructionPct || wasConstructed != isConstructed)
+            {
+                lastNotifiedConstructionPct = pct;
+                OnStateChanged?.Invoke(this);
             }
         }
 
@@ -519,6 +614,11 @@ namespace RTS.Buildings
                 }
             }
 
+            if (spawnedGo != null)
+            {
+                RTS.Stats.PlayerStatsTracker.NotifyUnitTrained(ownerId);
+            }
+
             if (spawnedGo != null && hasRallyPoint)
             {
                 UnitMovement mv = spawnedGo.GetComponent<UnitMovement>();
@@ -595,6 +695,7 @@ namespace RTS.Buildings
         {
             currentHealth = syncedHealth;
             UpdateHealthBar();
+            OnStateChanged?.Invoke(this);
 
             if (currentHealth <= 0 && RTS.Networking.MatchManager.Instance != null)
             {

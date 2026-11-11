@@ -74,6 +74,8 @@ namespace RTS.EditorTools
         private const string PlaceholderDir = "Assets/Art/Placeholders";
         private const string DataUnitsDir = "Assets/Data/Units";
         private const string DataBuildingsDir = "Assets/Data/Buildings";
+        // Sahne kataloğunda olmasa da ResourceManager tarafından Resources üzerinden bulunur
+        private const string ResourcesBuildingDataDir = "Assets/Resources/BuildingData";
         private const string DataTechsDir = "Assets/Data/Techs";
         private const string PrefabUnitsDir = "Assets/Resources/Units";
         private const string PrefabBuildingsDir = "Assets/Resources/Buildings";
@@ -254,9 +256,9 @@ namespace RTS.EditorTools
             Sprite houseSprite = LoadMedievalSprite("Assets/Art/Medieval/Structure/medievalStructure_18.png", fallbackSquare);
             Sprite barracksSprite = LoadMedievalSprite("Assets/Art/Medieval/Structure/medievalStructure_05.png", fallbackSquare);
             Sprite stableSprite = LoadMedievalSprite("Assets/Art/Medieval/Structure/medievalStructure_21.png", fallbackSquare);
+            Sprite blacksmithSprite = LoadMedievalSprite("Assets/Art/Medieval/Structure/medievalStructure_20.png", fallbackSquare);
 
             // Teknoloji ikonu
-            Sprite ironWeaponsIcon = LoadMedievalSprite("Assets/Art/Medieval/Unit/medievalUnit_03.png", fallbackSquare);
 
             // BİRİM TABLOSU (UnitData)
             CreateOrLoadUnitData("WorkerData.asset", data =>
@@ -385,7 +387,7 @@ namespace RTS.EditorTools
                 data.visionRadius = 8;
                 data.isResourceDropOff = true;
                 data.trainableUnits = new UnitType[] { UnitType.Worker };
-                data.researchableTechs = new TechType[] { TechType.IronWeapons };
+                data.researchableTechs = new TechType[0]; // Silah/zırh yükseltmeleri UpgradeCatalog'dan gelir
             });
 
             CreateOrLoadBuildingData("HouseData.asset", data =>
@@ -423,7 +425,7 @@ namespace RTS.EditorTools
                 data.visionRadius = 7;
                 data.isResourceDropOff = false;
                 data.trainableUnits = new UnitType[] { UnitType.Spearman, UnitType.Archer };
-                data.researchableTechs = new TechType[] { TechType.IronWeapons };
+                data.researchableTechs = new TechType[0]; // Silah/zırh yükseltmeleri UpgradeCatalog'dan gelir
             });
 
             CreateOrLoadBuildingData("StableData.asset", data =>
@@ -445,20 +447,30 @@ namespace RTS.EditorTools
                 data.researchableTechs = new TechType[0];
             });
 
-            // TEKNOLOJİ TABLOSU (TechData)
-            CreateOrLoadTechData("IronWeaponsData.asset", data =>
+            // Silah / zırh araştırma binası (Sci-Fi temasında "Tech Lab" olarak görünür)
+            EnsureDirectory(ResourcesBuildingDataDir);
+            CreateOrLoadBuildingData("BlacksmithData.asset", data =>
             {
-                data.techType = TechType.IronWeapons;
-                data.techName = "Iron Weapons";
-                data.icon = ironWeaponsIcon;
-                data.woodCost = 0;
-                data.foodCost = 50;
-                data.goldCost = 100;
-                data.researchTime = 20f;
-                data.researchedAt = new BuildingType[] { BuildingType.Barracks, BuildingType.TownCenter };
-                data.prerequisites = new TechType[0];
-                data.infantryDamageBonusMultiplier = 0.20f;
-            });
+                data.id = "blacksmith";
+                data.buildingType = BuildingType.Blacksmith;
+                data.buildingName = "Blacksmith";
+                data.sprite = blacksmithSprite;
+                data.resourcePrefabPath = "Buildings/Blacksmith";
+                data.woodCost = 120;
+                data.foodCost = 0;
+                data.goldCost = 40;
+                data.constructionTime = 14f;
+                data.footprint = new Vector2Int(3, 3);
+                data.maxHealth = 450;
+                data.populationBonus = 0;
+                data.visionRadius = 6;
+                data.isResourceDropOff = false;
+                data.trainableUnits = new UnitType[0];
+                data.researchableTechs = new TechType[0];
+            }, ResourcesBuildingDataDir);
+
+            // TEKNOLOJİ: Silah ve zırh yükseltmeleri (isim, maliyet, süre, etki) koddan gelir: RTS.Core.UpgradeCatalog
+            // (Barracks ve Stable üzerinden araştırılır). Ayrı bir TechData asset'i gerekmez.
 
             AssetDatabase.SaveAssets();
             Debug.Log("[RTSSetupTools] Create Data Assets tamamlandı (Medieval sprite'ları atandı).");
@@ -499,9 +511,9 @@ namespace RTS.EditorTools
             return created;
         }
 
-        private static BuildingData CreateOrLoadBuildingData(string fileName, System.Action<BuildingData> initializer)
+        private static BuildingData CreateOrLoadBuildingData(string fileName, System.Action<BuildingData> initializer, string directory = DataBuildingsDir)
         {
-            string path = $"{DataBuildingsDir}/{fileName}";
+            string path = $"{directory}/{fileName}";
             BuildingData existing = AssetDatabase.LoadAssetAtPath<BuildingData>(path);
             if (existing != null)
             {
@@ -571,6 +583,7 @@ namespace RTS.EditorTools
             CreateBuildingPrefab("House", AssetDatabase.LoadAssetAtPath<BuildingData>($"{DataBuildingsDir}/HouseData.asset"), ringSprite, squareSprite, constructionSprite);
             CreateBuildingPrefab("Barracks", AssetDatabase.LoadAssetAtPath<BuildingData>($"{DataBuildingsDir}/BarracksData.asset"), ringSprite, squareSprite, constructionSprite);
             CreateBuildingPrefab("Stable", AssetDatabase.LoadAssetAtPath<BuildingData>($"{DataBuildingsDir}/StableData.asset"), ringSprite, squareSprite, constructionSprite);
+            CreateBuildingPrefab("Blacksmith", AssetDatabase.LoadAssetAtPath<BuildingData>($"{ResourcesBuildingDataDir}/BlacksmithData.asset"), ringSprite, squareSprite, constructionSprite);
 
             // Kaynak Düğümü Prefabları (Assets/Prefabs/ResourceNodes)
             CreateResourceNodePrefab("WoodNode", ResourceType.Wood, 200, treeSprite);
@@ -952,12 +965,10 @@ namespace RTS.EditorTools
                     AssetDatabase.LoadAssetAtPath<BuildingData>($"{DataBuildingsDir}/TownCenterData.asset"),
                     AssetDatabase.LoadAssetAtPath<BuildingData>($"{DataBuildingsDir}/HouseData.asset"),
                     AssetDatabase.LoadAssetAtPath<BuildingData>($"{DataBuildingsDir}/BarracksData.asset"),
-                    AssetDatabase.LoadAssetAtPath<BuildingData>($"{DataBuildingsDir}/StableData.asset")
+                    AssetDatabase.LoadAssetAtPath<BuildingData>($"{DataBuildingsDir}/StableData.asset"),
+                    AssetDatabase.LoadAssetAtPath<BuildingData>($"{ResourcesBuildingDataDir}/BlacksmithData.asset")
                 },
-                new TechData[]
-                {
-                    AssetDatabase.LoadAssetAtPath<TechData>($"{DataTechsDir}/IronWeaponsData.asset")
-                });
+                new TechData[0]); // Silah/zırh yükseltmeleri UpgradeCatalog'dan gelir
             EditorUtility.SetDirty(resourceManager);
 
             ResearchManager researchManager = GetOrAddComponent<ResearchManager>(GetOrCreateSceneObject("ResearchManager"));

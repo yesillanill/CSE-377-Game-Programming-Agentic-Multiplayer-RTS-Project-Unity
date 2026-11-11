@@ -1,4 +1,5 @@
 using Photon.Pun;
+using RTS.Audio;
 using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -8,8 +9,8 @@ namespace RTS.UI
 {
     /// <summary>
     /// Hem MainMenu sahnesindeki Settings butonunu hem de oyun içi PausePanel üzerindeki
-    /// Settings butonunu yöneten, Full Screen (Tam Ekran) / Windowed (Pencere Modu)
-    /// geçişlerini uygulayan ve PlayerPrefs ile kaydeden kontrolcü.
+    /// Settings butonunu yöneten, Full Screen (Tam Ekran) / Windowed (Pencere Modu) geçişlerini,
+    /// müzik ses seviyesi / aç-kapa ve ekran parlaklığı ayarlarını uygulayan ve PlayerPrefs ile kaydeden kontrolcü.
     /// Sahne yüklendiğinde eksik SettingsPanel objesini otomatik oluşturur veya var olanı bağlar.
     /// </summary>
     public class SettingsMenuController : MonoBehaviour
@@ -27,6 +28,14 @@ namespace RTS.UI
         [SerializeField] private TMP_Text modeStatusText;
         [SerializeField] private TMP_Text fullscreenButtonText;
         [SerializeField] private TMP_Text windowedButtonText;
+
+        [Header("Müzik / Parlaklık")]
+        [SerializeField] private Slider musicVolumeSlider;
+        [SerializeField] private TMP_Text musicVolumeValueText;
+        [SerializeField] private Button musicToggleButton;
+        [SerializeField] private Slider brightnessSlider;
+        [SerializeField] private TMP_Text brightnessValueText;
+        [SerializeField] private Button brightnessResetButton;
 
         [Header("Pencere Modu Varsayılan Çözünürlük")]
         [SerializeField] private int windowedWidth = 1280;
@@ -172,6 +181,7 @@ namespace RTS.UI
                 }
             }
 
+            EnsureAudioVideoControls();
             BindChildReferences();
 
             if (openSettingsButton != null)
@@ -202,6 +212,34 @@ namespace RTS.UI
             {
                 backButton.onClick.RemoveListener(CloseSettings);
                 backButton.onClick.AddListener(CloseSettings);
+            }
+
+            if (musicVolumeSlider != null)
+            {
+                musicVolumeSlider.minValue = 0f;
+                musicVolumeSlider.maxValue = 1f;
+                musicVolumeSlider.onValueChanged.RemoveListener(OnMusicVolumeChanged);
+                musicVolumeSlider.onValueChanged.AddListener(OnMusicVolumeChanged);
+            }
+
+            if (musicToggleButton != null)
+            {
+                musicToggleButton.onClick.RemoveListener(ToggleMusic);
+                musicToggleButton.onClick.AddListener(ToggleMusic);
+            }
+
+            if (brightnessSlider != null)
+            {
+                brightnessSlider.minValue = ScreenBrightness.MinBrightness;
+                brightnessSlider.maxValue = ScreenBrightness.MaxBrightness;
+                brightnessSlider.onValueChanged.RemoveListener(OnBrightnessChanged);
+                brightnessSlider.onValueChanged.AddListener(OnBrightnessChanged);
+            }
+
+            if (brightnessResetButton != null)
+            {
+                brightnessResetButton.onClick.RemoveListener(ResetBrightness);
+                brightnessResetButton.onClick.AddListener(ResetBrightness);
             }
 
             if (settingsPanel != null)
@@ -284,6 +322,116 @@ namespace RTS.UI
             {
                 Transform t = FindDeepChild(root, "SettingsBackButton");
                 if (t != null) backButton = t.GetComponent<Button>();
+            }
+
+            if (musicVolumeSlider == null) musicVolumeSlider = FindComponentDeep<Slider>(root, MainMenuStyler.MusicVolumeSliderName);
+            if (musicVolumeValueText == null) musicVolumeValueText = FindComponentDeep<TMP_Text>(root, MainMenuStyler.MusicVolumeValueName);
+            if (musicToggleButton == null) musicToggleButton = FindComponentDeep<Button>(root, MainMenuStyler.MusicToggleButtonName);
+            if (brightnessSlider == null) brightnessSlider = FindComponentDeep<Slider>(root, MainMenuStyler.BrightnessSliderName);
+            if (brightnessValueText == null) brightnessValueText = FindComponentDeep<TMP_Text>(root, MainMenuStyler.BrightnessValueName);
+            if (brightnessResetButton == null) brightnessResetButton = FindComponentDeep<Button>(root, MainMenuStyler.BrightnessResetButtonName);
+        }
+
+        /// <summary>
+        /// Sahnedeki SettingsPanel, müzik / parlaklık kontrolleri eklenmeden önce kaydedildiyse
+        /// (ya da panel çalışma zamanında yeni oluşturulduysa) paneli yeni düzene göre stillendirip kontrolleri ekler.
+        /// UI tema editör aracı tekrar çalıştırıldığında bu kontroller sahneye kalıcı olarak kaydedilir.
+        /// </summary>
+        private void EnsureAudioVideoControls()
+        {
+            if (settingsPanel == null) return;
+
+            Transform root = settingsPanel.transform;
+            bool hasControls = FindDeepChild(root, MainMenuStyler.MusicVolumeSliderName) != null
+                && FindDeepChild(root, MainMenuStyler.BrightnessSliderName) != null;
+            if (hasControls) return;
+
+            TMP_Text anyText = root.GetComponentInChildren<TMP_Text>(true);
+            TMP_FontAsset font = anyText != null ? anyText.font : TMP_Settings.defaultFontAsset;
+            MainMenuStyler.StyleSettingsPanel(root as RectTransform, font);
+        }
+
+        // =====================================================================
+        // Müzik
+        // =====================================================================
+        private void OnMusicVolumeChanged(float value)
+        {
+            MusicManager.SetVolume(value);
+            // Müzik kapalıyken kaydırıcı hareket ettirilirse müziği tekrar aç
+            if (value > 0.001f && !MusicManager.MusicEnabled)
+            {
+                MusicManager.SetMusicEnabled(true);
+            }
+            RefreshAudioVideoState();
+        }
+
+        /// <summary>Müziği tamamen açar / kapatır.</summary>
+        public void ToggleMusic()
+        {
+            bool enable = !MusicManager.MusicEnabled;
+            MusicManager.SetMusicEnabled(enable);
+            if (enable && MusicManager.Volume <= 0.001f)
+            {
+                MusicManager.SetVolume(MusicManager.DefaultVolume);
+            }
+
+            if (musicToggleButton != null) UIStyler.ReleaseSelection(musicToggleButton.gameObject);
+            RefreshAudioVideoState();
+        }
+
+        // =====================================================================
+        // Parlaklık
+        // =====================================================================
+        private void OnBrightnessChanged(float value)
+        {
+            ScreenBrightness.SetBrightness(value);
+            RefreshAudioVideoState();
+        }
+
+        public void ResetBrightness()
+        {
+            ScreenBrightness.SetBrightness(ScreenBrightness.DefaultBrightness);
+            if (brightnessResetButton != null) UIStyler.ReleaseSelection(brightnessResetButton.gameObject);
+            RefreshAudioVideoState();
+        }
+
+        private void RefreshAudioVideoState()
+        {
+            bool musicOn = MusicManager.MusicEnabled;
+            float volume = MusicManager.Volume;
+
+            if (musicVolumeSlider != null)
+            {
+                musicVolumeSlider.SetValueWithoutNotify(volume);
+            }
+
+            if (musicVolumeValueText != null)
+            {
+                musicVolumeValueText.text = musicOn && volume > 0.001f
+                    ? Mathf.RoundToInt(volume * 100f) + "%"
+                    : "Off";
+            }
+
+            if (musicToggleButton != null)
+            {
+                TMP_Text label = musicToggleButton.GetComponentInChildren<TMP_Text>(true);
+                if (label != null) label.text = musicOn ? "On" : "Off";
+            }
+
+            float brightness = ScreenBrightness.Brightness;
+            if (brightnessSlider != null)
+            {
+                brightnessSlider.SetValueWithoutNotify(brightness);
+            }
+
+            if (brightnessValueText != null)
+            {
+                brightnessValueText.text = Mathf.RoundToInt(brightness * 100f) + "%";
+            }
+
+            if (brightnessResetButton != null)
+            {
+                brightnessResetButton.interactable = !Mathf.Approximately(brightness, ScreenBrightness.DefaultBrightness);
             }
         }
 
@@ -385,6 +533,8 @@ namespace RTS.UI
 
         private void RefreshUIState()
         {
+            RefreshAudioVideoState();
+
             if (displayModeDropdown != null)
             {
                 int targetIdx = isFullScreenState ? 0 : 1;
@@ -691,6 +841,12 @@ namespace RTS.UI
                 PhotonNetwork.LeaveRoom();
             }
             SceneManager.LoadScene("MainMenu");
+        }
+
+        private static T FindComponentDeep<T>(Transform parent, string targetName) where T : Component
+        {
+            Transform t = FindDeepChild(parent, targetName);
+            return t != null ? t.GetComponent<T>() : null;
         }
 
         private static Transform FindDeepChild(Transform parent, string targetName)

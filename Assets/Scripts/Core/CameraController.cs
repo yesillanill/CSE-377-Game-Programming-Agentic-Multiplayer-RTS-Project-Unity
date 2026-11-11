@@ -79,11 +79,12 @@ namespace RTS.Core
                 if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) moveDir.x -= 1f;
             }
 
-            // 2. Ekran kenarı kaydırma (Fare HUD üzerinde değilse ve oyun penceresi içindeyse)
+            // 2. Ekran kenarı kaydırma (oyun penceresi içindeyken).
+            // HUD çubukları ekran kenarlarını kapladığı için "fare UI üzerinde değilse" koşulu kenar kaydırmayı
+            // üst/alt kenarda tamamen engelliyordu; kenar bandı yalnızca birkaç piksel olduğundan UI kontrolü yapılmaz.
             Mouse mouse = Mouse.current;
-            bool pointerOverUI = EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
 
-            if (enableEdgeScrolling && mouse != null && !pointerOverUI && Application.isFocused)
+            if (enableEdgeScrolling && mouse != null && Application.isFocused)
             {
                 Vector2 mousePos = mouse.position.ReadValue();
                 if (mousePos.x >= 0f && mousePos.x <= Screen.width &&

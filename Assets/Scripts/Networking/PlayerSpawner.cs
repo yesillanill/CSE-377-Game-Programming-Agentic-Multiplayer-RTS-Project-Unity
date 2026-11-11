@@ -53,10 +53,14 @@ namespace RTS.Networking
             }
         }
 
-        public Vector2Int GetStartCell(int actorNumber)
+        /// <summary>
+        /// Oyuncu sırasına (slot 1 / slot 2) göre başlangıç hücresini döndürür.
+        /// ActorNumber değil slot verilmelidir (bkz. <see cref="PlayerSlots"/>).
+        /// </summary>
+        public Vector2Int GetStartCell(int playerSlot)
         {
             AutoFindStartPoints();
-            Transform targetTr = (actorNumber == 2) ? startPointP2 : startPointP1;
+            Transform targetTr = (playerSlot == 2) ? startPointP2 : startPointP1;
 
             if (targetTr != null)
             {
@@ -65,7 +69,7 @@ namespace RTS.Networking
                 return new Vector2Int(Mathf.FloorToInt(targetTr.position.x), Mathf.FloorToInt(targetTr.position.y));
             }
 
-            return (actorNumber == 2) ? new Vector2Int(55, 55) : new Vector2Int(8, 8);
+            return (playerSlot == 2) ? new Vector2Int(55, 55) : new Vector2Int(8, 8);
         }
 
         /// <summary>
@@ -77,7 +81,8 @@ namespace RTS.Networking
             hasSpawnedLocalPlayer = true;
 
             int actorNumber = ResourceManager.LocalPlayerActorNumber;
-            Vector2Int baseCell = GetStartCell(actorNumber);
+            int slot = PlayerSlots.GetSlot(actorNumber);
+            Vector2Int baseCell = GetStartCell(slot == 2 ? 2 : 1);
 
             if (GridManager.Instance != null)
             {

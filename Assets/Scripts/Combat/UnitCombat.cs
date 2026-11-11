@@ -10,7 +10,7 @@ using UnityEngine;
 namespace RTS.Combat
 {
     /// <summary>
-    /// Birimlerin saldırı, menzil takibi, 2x Counter çarpanı, Iron Weapons teknoloji bonusu,
+    /// Birimlerin saldırı, menzil takibi, 2x Counter çarpanı, silah kademesi bonusu,
     /// otomatik hedef bulma (auto-acquire - yalnızca görünür düşmanlar) ve okçu mermi çizgisi
     /// görselini yöneten sınıf (FAZ 5, Kural 4 & Kural 9).
     /// </summary>
@@ -179,10 +179,12 @@ namespace RTS.Combat
                 ? targetUnit.Data.unitType
                 : UnitType.None;
 
-            bool hasIronWeapons = ResearchManager.Instance != null &&
-                                  ResearchManager.Instance.HasTech(unit.OwnerId, TechType.IronWeapons);
+            // Saldıranın sahibi (bu client) kendi silah kademesini uygular; zırh hedefin sahibinde uygulanır
+            float weaponMultiplier = ResearchManager.Instance != null
+                ? ResearchManager.Instance.GetDamageMultiplier(unit.OwnerId, unit.Data)
+                : 1f;
 
-            int finalDamage = CalculateFinalDamage(unit.Data, defenderType, hasIronWeapons);
+            int finalDamage = CalculateFinalDamage(unit.Data, defenderType, weaponMultiplier);
 
             // Okçu ise yerel mermi/çizgi görsel efekti oluştur (senkron gerekmez - FAZ 5)
             if (unit.Data != null && unit.Data.unitType == UnitType.Archer)
@@ -202,36 +204,35 @@ namespace RTS.Combat
         }
 
         /// <summary>
-        /// Saf C# hasar hesaplama metodu:
-        /// - Temel hasar (UnitData.attackDamage)
+        /// Hasar hesaplama metodu:
+        /// - Temel hasar (UnitData.attackDamage × oyun modu saldırı çarpanı; Sci-Fi birimleri daha güçlü)
         /// - Counter çarpanı (2x: Spearman > Cavalry, Cavalry > Archer, Archer > Spearman)
-        /// - Iron Weapons teknoloji bonusu (+%20: Spearman ve Archer; Worker hariç)
+        /// - Silah kademesi çarpanı (UpgradeCatalog; Worker hariç askeri birimler)
+        /// Zırh azaltması hedefin sahibinde (Unit.RPC_RequestDamageOnOwner) uygulanır.
         /// </summary>
-        public static int CalculateFinalDamage(UnitData attackerData, UnitType defenderUnitType, bool hasIronWeaponsTech)
+        public static int CalculateFinalDamage(UnitData attackerData, UnitType defenderUnitType, float weaponMultiplier)
         {
             if (attackerData == null)
                 return 1;
 
             return CalculateFinalDamagePure(
                 attackerData.unitType,
-                attackerData.attackDamage,
+                UnitStatScaling.GetBaseDamage(attackerData),
                 attackerData.hasCounterBonus,
                 attackerData.strongAgainst,
                 attackerData.counterMultiplier,
-                attackerData.isInfantry,
                 defenderUnitType,
-                hasIronWeaponsTech);
+                weaponMultiplier);
         }
 
         public static int CalculateFinalDamagePure(
             UnitType attackerType,
-            int baseDamage,
+            float baseDamage,
             bool hasCounterBonus,
             UnitType strongAgainst,
             float counterMultiplier,
-            bool isInfantryFlag,
             UnitType defenderUnitType,
-            bool hasIronWeaponsTech)
+            float weaponMultiplier = 1f)
         {
             float dmg = baseDamage;
 
@@ -250,15 +251,10 @@ namespace RTS.Combat
                 }
             }
 
-            // 2. Iron Weapons teknolojisi (+%20 piyade hasarı, Worker hariç)
-            bool isInfantry = (isInfantryFlag ||
-                               attackerType == UnitType.Spearman ||
-                               attackerType == UnitType.Archer) &&
-                              attackerType != UnitType.Worker;
-
-            if (hasIronWeaponsTech && isInfantry)
+            // 2. Silah kademesi (Wood/Copper/Iron/Gold veya Platinum/Meteorite/Obsidian/Titanium) — Worker hariç
+            if (UpgradeCatalog.AppliesTo(attackerType) && weaponMultiplier > 0f)
             {
-                dmg *= 1.20f;
+                dmg *= weaponMultiplier;
             }
 
             return Mathf.Max(1, Mathf.RoundToInt(dmg));
@@ -340,6 +336,21 @@ namespace RTS.Combat
             return transform.position;
         }
 
+        private static Material sharedArrowMaterial;
+
+        private static Material GetSharedArrowMaterial()
+        {
+            if (sharedArrowMaterial == null)
+            {
+                Shader spriteShader = Shader.Find("Sprites/Default");
+                if (spriteShader != null)
+                {
+                    sharedArrowMaterial = new Material(spriteShader) { name = "ArcherArrowEffect (Shared)" };
+                }
+            }
+            return sharedArrowMaterial;
+        }
+
         private void SpawnProjectileLineEffect(Vector2 from, Vector2 to)
         {
             GameObject lineGo = new GameObject("ArcherArrowEffect");
@@ -352,10 +363,11 @@ namespace RTS.Combat
             lr.sortingLayerName = "UI-World";
             lr.sortingOrder = 25;
 
-            Shader spriteShader = Shader.Find("Sprites/Default");
-            if (spriteShader != null)
+            // Her atışta yeni Material oluşturmak (ve hiç yok etmemek) bellek sızıntısıydı; tek paylaşılan materyal kullanılır
+            Material arrowMaterial = GetSharedArrowMaterial();
+            if (arrowMaterial != null)
             {
-                lr.material = new Material(spriteShader);
+                lr.sharedMaterial = arrowMaterial;
             }
             lr.startColor = new Color(1f, 0.92f, 0.45f, 1f);
             lr.endColor = new Color(1f, 0.65f, 0.2f, 0.9f);

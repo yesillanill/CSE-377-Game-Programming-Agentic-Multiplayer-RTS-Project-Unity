@@ -79,7 +79,8 @@ namespace RTS.EditorTools
             "Assets/Resources/Buildings/TownCenter.prefab",
             "Assets/Resources/Buildings/House.prefab",
             "Assets/Resources/Buildings/Barracks.prefab",
-            "Assets/Resources/Buildings/Stable.prefab"
+            "Assets/Resources/Buildings/Stable.prefab",
+            "Assets/Resources/Buildings/Blacksmith.prefab"
         };
 
         private static readonly string[] ResourceNodePrefabPaths =
@@ -383,7 +384,8 @@ namespace RTS.EditorTools
                 ("Assets/Data/Buildings/TownCenterData.asset", "towncenter"),
                 ("Assets/Data/Buildings/HouseData.asset", "house"),
                 ("Assets/Data/Buildings/BarracksData.asset", "barracks"),
-                ("Assets/Data/Buildings/StableData.asset", "stable")
+                ("Assets/Data/Buildings/StableData.asset", "stable"),
+                ("Assets/Resources/BuildingData/BlacksmithData.asset", "blacksmith")
             };
 
             for (int i = 0; i < buildingAssets.Length; i++)
@@ -435,6 +437,7 @@ namespace RTS.EditorTools
             BuildingData houseData = AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/Buildings/HouseData.asset");
             BuildingData barracksData = AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/Buildings/BarracksData.asset");
             BuildingData stableData = AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/Buildings/StableData.asset");
+            BuildingData blacksmithData = AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Resources/BuildingData/BlacksmithData.asset");
 
             Sprite woodSprite = mode == GameMode.SciFi
                 ? LoadFirstSpriteAtPath("Assets/Art/Scifi/Environment/scifiEnvironment_12.png")
@@ -486,6 +489,9 @@ namespace RTS.EditorTools
             Sprite stableSprite = mode == GameMode.SciFi
                 ? LoadFirstSpriteAtPath("Assets/Art/Scifi/Structure/scifiStructure_03.png")
                 : (stableData != null ? stableData.sprite : null);
+            Sprite blacksmithSprite = mode == GameMode.SciFi
+                ? LoadFirstSpriteAtPath("Assets/Art/Scifi/Structure/scifiStructure_08.png")
+                : (blacksmithData != null ? blacksmithData.sprite : null);
 
             EnsureUnitVisualEntry(theme, "worker", UnitType.Worker,
                 mode == GameMode.SciFi ? "Engineer" : "Worker",
@@ -526,6 +532,10 @@ namespace RTS.EditorTools
             EnsureBuildingVisualEntry(theme, "stable", BuildingType.Stable,
                 mode == GameMode.SciFi ? "Vehicle Bay" : "Stable",
                 stableSprite);
+
+            EnsureBuildingVisualEntry(theme, "blacksmith", BuildingType.Blacksmith,
+                mode == GameMode.SciFi ? "Tech Lab" : "Blacksmith",
+                blacksmithSprite);
 
             EnsureResourceVisualEntry(theme, ResourceType.Wood, "Wood", woodSprite);
             EnsureResourceVisualEntry(theme, ResourceType.Food, "Food", foodSprite);

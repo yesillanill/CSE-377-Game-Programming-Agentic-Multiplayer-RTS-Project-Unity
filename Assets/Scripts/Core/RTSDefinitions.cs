@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using Photon.Pun;
+using Photon.Realtime;
 using UnityEngine;
 
 namespace RTS.Core
@@ -66,16 +69,28 @@ namespace RTS.Core
         TownCenter = 1,
         House = 2,
         Barracks = 3,
-        Stable = 4
+        Stable = 4,
+        /// <summary>Silah / zırh yükseltmelerinin araştırıldığı bina (Medieval: Blacksmith, Sci-Fi: Tech Lab).</summary>
+        Blacksmith = 5
     }
 
     /// <summary>
     /// Araştırılabilir teknoloji türleri.
+    /// Silah ve zırh yükseltmelerinin moda göre isimleri / etkileri <see cref="UpgradeCatalog"/> içindedir:
+    ///   Silah (başlangıç kademesi 0): Medieval Wood → Copper → Iron → Gold, Sci-Fi Platinum → Meteorite → Obsidian → Titanium
+    ///   Zırh  (başlangıçta zırh yok): aynı malzemelerle 4 kademe.
+    /// WeaponUpgrade1 = 1 değeri, kayıtlı asset'lerle uyum için eski IronWeapons değerini korur.
     /// </summary>
     public enum TechType
     {
         None = 0,
-        IronWeapons = 1
+        WeaponUpgrade1 = 1,
+        WeaponUpgrade2 = 2,
+        WeaponUpgrade3 = 3,
+        ArmorUpgrade1 = 11,
+        ArmorUpgrade2 = 12,
+        ArmorUpgrade3 = 13,
+        ArmorUpgrade4 = 14
     }
 
     /// <summary>
@@ -105,7 +120,102 @@ namespace RTS.Core
     }
 
     /// <summary>
+    /// Photon ActorNumber değerlerini maçtaki oyuncu sırasına (slot 1 / slot 2) eşler.
+    /// Photon ActorNumber'ları odaya giriş sırasına göre artarak verilir (1, 2, 3, ...); örneğin odaya
+    /// giren bir oyuncu çıkıp yerine başka biri girerse yeni oyuncu 3 numara alır. Başlangıç noktası,
+    /// takım rengi ve kazanan hesabı bu yüzden ActorNumber yerine slot üzerinden yapılır.
+    /// Eşleme odadaki oyuncuların ActorNumber'a göre sıralanmasıyla her client'ta aynı şekilde üretilir ve
+    /// maç boyunca önbellekte tutulur (bir oyuncu ayrılınca diğerinin slotu değişmez).
+    /// </summary>
+    public static class PlayerSlots
+    {
+        public const int MaxSlots = 2;
+
+        private static readonly Dictionary<int, int> actorToSlot = new Dictionary<int, int>();
+
+        private static bool IsOnlineRoom =>
+            PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && PhotonNetwork.CurrentRoom != null;
+
+        /// <summary>Yeni maç başlarken (GameBootstrap.Awake) önbelleği temizler.</summary>
+        public static void Reset()
+        {
+            actorToSlot.Clear();
+        }
+
+        /// <summary>ActorNumber için 1 veya 2 döndürür; eşlenemeyen (izleyici vb.) için 0.</summary>
+        public static int GetSlot(int actorNumber)
+        {
+            if (actorNumber <= 0) return 0;
+
+            if (!IsOnlineRoom)
+            {
+                // Çevrimdışı / test: ActorNumber doğrudan slot kabul edilir
+                return actorNumber <= MaxSlots ? actorNumber : 0;
+            }
+
+            if (actorToSlot.TryGetValue(actorNumber, out int slot)) return slot;
+
+            RefreshFromRoom();
+            return actorToSlot.TryGetValue(actorNumber, out slot) ? slot : 0;
+        }
+
+        /// <summary>Verilen oyuncunun rakibinin ActorNumber'ı (bulunamazsa -1).</summary>
+        public static int GetOpponentActor(int actorNumber)
+        {
+            if (!IsOnlineRoom)
+            {
+                return actorNumber == 1 ? 2 : 1;
+            }
+
+            RefreshFromRoom();
+            foreach (KeyValuePair<int, int> kvp in actorToSlot)
+            {
+                if (kvp.Key != actorNumber) return kvp.Key;
+            }
+
+            foreach (Player p in PhotonNetwork.PlayerList)
+            {
+                if (p != null && p.ActorNumber != actorNumber) return p.ActorNumber;
+            }
+
+            return -1;
+        }
+
+        private static void RefreshFromRoom()
+        {
+            if (!IsOnlineRoom) return;
+
+            List<int> actors = new List<int>();
+            foreach (Player p in PhotonNetwork.PlayerList)
+            {
+                if (p != null && p.ActorNumber > 0) actors.Add(p.ActorNumber);
+            }
+            actors.Sort();
+
+            for (int i = 0; i < actors.Count; i++)
+            {
+                int actor = actors[i];
+                if (actorToSlot.ContainsKey(actor)) continue;
+
+                int freeSlot = FindFreeSlot();
+                if (freeSlot == 0) break;
+                actorToSlot[actor] = freeSlot;
+            }
+        }
+
+        private static int FindFreeSlot()
+        {
+            for (int slot = 1; slot <= MaxSlots; slot++)
+            {
+                if (!actorToSlot.ContainsValue(slot)) return slot;
+            }
+            return 0;
+        }
+    }
+
+    /// <summary>
     /// Oyuncuların takım renklerini döndüren yardımcı sınıf (Kural 1: Oyuncu 1 Mavi, Oyuncu 2 Kırmızı).
+    /// Renk ActorNumber'a değil oyuncu sırasına (PlayerSlots) göre seçilir.
     /// </summary>
     public static class TeamColorHelper
     {
@@ -115,9 +225,16 @@ namespace RTS.Core
 
         public static Color GetColor(int actorNumber)
         {
-            if (actorNumber == 1) return Player1Blue;
-            if (actorNumber == 2) return Player2Red;
+            int slot = PlayerSlots.GetSlot(actorNumber);
+            if (slot == 1) return Player1Blue;
+            if (slot == 2) return Player2Red;
             return NeutralColor;
+        }
+
+        /// <summary>Kırmızı takıma özel sprite kullanılıp kullanılmayacağı (ikinci oyuncu).</summary>
+        public static bool IsSecondPlayer(int actorNumber)
+        {
+            return PlayerSlots.GetSlot(actorNumber) == 2;
         }
     }
 }

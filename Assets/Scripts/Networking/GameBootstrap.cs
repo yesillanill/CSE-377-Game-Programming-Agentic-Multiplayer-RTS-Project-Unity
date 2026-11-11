@@ -34,10 +34,28 @@ namespace RTS.Networking
 
         private bool matchInitialized = false;
 
+        /// <summary>
+        /// "Play Again" ile yeniden başlatılan maçta Master Client'ın kullanacağı yeni seed.
+        /// Online odada SetCustomProperties yerel önbelleği sunucu yanıtı gelene kadar güncellemediği için
+        /// Master yeni sahnede eski "MapSeed" değerini okuyup rakipten farklı bir harita üretebilirdi.
+        /// </summary>
+        private static int? pendingMasterSeed;
+
+        public static void SetPendingMasterSeed(int seed)
+        {
+            pendingMasterSeed = seed;
+        }
+
+        public static void ClearPendingMasterSeed()
+        {
+            pendingMasterSeed = null;
+        }
+
         private void Awake()
         {
             Instance = this;
             GameCommands.CommandsLocked = false;
+            PlayerSlots.Reset();
 
             if (modeController == null) modeController = FindAnyObjectByType<GameModeController>();
             if (modeController == null) modeController = gameObject.AddComponent<GameModeController>();
@@ -89,6 +107,15 @@ namespace RTS.Networking
         private void EnsureSeedAndInitialize()
         {
             if (matchInitialized) return;
+
+            // Play Again: Master yeni seed'i doğrudan kullanır (yerel oda önbelleği henüz eski değeri tutuyor olabilir)
+            if (pendingMasterSeed.HasValue && (PhotonNetwork.IsMasterClient || PhotonNetwork.OfflineMode))
+            {
+                int restartSeed = pendingMasterSeed.Value;
+                pendingMasterSeed = null;
+                InitializeWorld(restartSeed);
+                return;
+            }
 
             if (PhotonNetwork.CurrentRoom != null &&
                 PhotonNetwork.CurrentRoom.CustomProperties != null &&

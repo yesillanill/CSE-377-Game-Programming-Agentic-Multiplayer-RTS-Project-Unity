@@ -47,6 +47,9 @@ namespace RTS.Resources
         /// </summary>
         public event Action<int, int> OnPopulationChanged;
 
+        /// <summary>Sahne kataloğunda bulunmayan BuildingData asset'lerinin aranacağı Resources klasörü.</summary>
+        public const string ExtraBuildingDataResourcesPath = "BuildingData";
+
         private readonly Dictionary<UnitType, UnitData> unitMap = new Dictionary<UnitType, UnitData>();
         private readonly Dictionary<BuildingType, BuildingData> buildingMap = new Dictionary<BuildingType, BuildingData>();
         private readonly Dictionary<TechType, TechData> techMap = new Dictionary<TechType, TechData>();
@@ -103,6 +106,16 @@ namespace RTS.Resources
                     if (buildingCatalog[i] != null)
                         buildingMap[buildingCatalog[i].buildingType] = buildingCatalog[i];
                 }
+            }
+
+            // Sahnedeki katalogda olmayan binalar (ör. sonradan eklenen Blacksmith / Tech Lab)
+            // Resources/BuildingData klasöründen tamamlanır; böylece sahneyi yeniden kurmak gerekmez.
+            BuildingData[] extraBuildings = UnityEngine.Resources.LoadAll<BuildingData>(ExtraBuildingDataResourcesPath);
+            for (int i = 0; i < extraBuildings.Length; i++)
+            {
+                BuildingData extra = extraBuildings[i];
+                if (extra != null && !buildingMap.ContainsKey(extra.buildingType))
+                    buildingMap[extra.buildingType] = extra;
             }
 
             if (techCatalog != null)
@@ -254,6 +267,9 @@ namespace RTS.Resources
                 };
             }
 
+            // Silah / zırh yükseltmeleri koddan (UpgradeCatalog) gelir; eski asset kayıtlarının üzerine yazılır
+            UpgradeCatalog.RegisterAll(state.KnownTechs);
+
             state.Wood = wood;
             state.Food = food;
             state.Gold = gold;
@@ -269,6 +285,7 @@ namespace RTS.Resources
             if (RTS.Fog.VisibilityService.Instance != null)
             {
                 state.IsCellVisible = c => RTS.Fog.VisibilityService.Instance.IsCellVisible(c);
+                state.IsCellExplored = c => RTS.Fog.VisibilityService.Instance.GetCellFogState(c) != FogState.Hidden;
             }
 
             // Tamamlanmış oyuncu binalarını ekle

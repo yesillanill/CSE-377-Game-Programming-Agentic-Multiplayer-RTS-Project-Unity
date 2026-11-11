@@ -49,6 +49,7 @@ MonoBehaviour:
   - RPC_SyncHealth
   - RPC_SyncNodeAmount
   - RPC_SpawnSingleNode
+  - RPC_VoteRematch
   DisableAutoOpenWizard: 1
   ShowSettings: 1
   DevRegionSetOnce: 0

@@ -90,7 +90,8 @@ namespace RTS.Units
         }
 
         public int CurrentHealth => currentHealth;
-        public int MaxHealth => unitData != null ? unitData.maxHealth : 40;
+        /// <summary>Oyun moduna göre ölçeklenmiş azami can (Sci-Fi birimleri Medieval'a göre daha dayanıklı).</summary>
+        public int MaxHealth => UnitStatScaling.GetMaxHealth(unitData);
         public UnitState State => currentState;
         public bool IsAlive => currentHealth > 0;
         public bool IsVisibleInFog => isVisibleInFog;
@@ -110,7 +111,7 @@ namespace RTS.Units
             AutoBindReferences();
             if (unitData != null)
             {
-                currentHealth = unitData.maxHealth;
+                currentHealth = MaxHealth;
                 if (unitData.sprite != null && mainSpriteRenderer != null && themedSpriteOverride == null)
                 {
                     mainSpriteRenderer.sprite = unitData.sprite;
@@ -278,7 +279,7 @@ namespace RTS.Units
         {
             unitData = data;
             ownerId = ownerActorId;
-            currentHealth = data != null ? data.maxHealth : 40;
+            currentHealth = MaxHealth;
             RegisterUnit();
         }
 
@@ -415,6 +416,13 @@ namespace RTS.Units
 
             if (!IsAlive) return;
 
+            // Zırh: hasarı alan birimin sahibi (bu client) kendi zırh kademesini uygular
+            if (RTS.Combat.ResearchManager.Instance != null)
+            {
+                int armorLevel = RTS.Combat.ResearchManager.Instance.GetArmorLevelFor(ownerId, unitData);
+                damageAmount = UpgradeCatalog.ApplyArmor(damageAmount, armorLevel);
+            }
+
             int newHealth = Mathf.Max(0, currentHealth - damageAmount);
 
             if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null)
@@ -468,7 +476,7 @@ namespace RTS.Units
 
             if (mainSpriteRenderer != null)
             {
-                Sprite targetSprite = (ownerId == 2 && redSprite != null) ? redSprite : baseSprite;
+                Sprite targetSprite = (TeamColorHelper.IsSecondPlayer(ownerId) && redSprite != null) ? redSprite : baseSprite;
                 if (targetSprite != null)
                 {
                     mainSpriteRenderer.sprite = targetSprite;

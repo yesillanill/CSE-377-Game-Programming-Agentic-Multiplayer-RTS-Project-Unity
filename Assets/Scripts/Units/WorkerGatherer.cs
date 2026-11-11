@@ -13,6 +13,7 @@ namespace RTS.Units
     /// <summary>
     /// İşçi (Worker) biriminin kaynak toplama döngüsünü (Gather -> TownCenter Deposit -> Loop),
     /// kaynağa yaklaştığında otomatik toplama davranışını ve bina inşa etme (Build) görevlerini yürüten sınıf (FAZ 3 & FAZ 4).
+    /// Toplanan kaynak işçinin üzerinde taşınır ve Town Center'a bırakıldığında oyuncunun ekonomisine eklenir.
     /// </summary>
     [RequireComponent(typeof(Unit))]
     [RequireComponent(typeof(UnitMovement))]
@@ -43,11 +44,17 @@ namespace RTS.Units
 
         private Building targetBuildingToConstruct;
 
+        // Toplama "çalışma" animasyonu yalnızca görsel alt objeye uygulanır (collider / can barı / seçim halkası etkilenmez)
+        private Transform pulseTarget;
+        private Vector3 pulseBaseScale = Vector3.one;
+        private bool pulseActive = false;
+
         public event Action<WorkerGatherer> OnGatherStateChanged;
 
         private const float HarvestContactDistance = 0.35f;
         private const float HarvestReachThreshold = 0.45f;
         private const float FinalApproachDistance = 1.55f;
+        private const float DropOffExtraReach = 1.85f;
 
         public int CarriedAmount => carriedAmount;
         public int MaxCapacity => MaxCarryCapacity;
@@ -129,6 +136,11 @@ namespace RTS.Units
             }
         }
 
+        private void OnDisable()
+        {
+            ResetVisualScale();
+        }
+
         /// <summary>
         /// Oyuncu işçiye hareket komutu verdiğinde çağrılır; işçi hedefe vardığında yakınında kaynak varsa otomatik toplar.
         /// </summary>
@@ -200,7 +212,8 @@ namespace RTS.Units
                 return;
             }
 
-            if (activeResourceType != node.ResourceType)
+            // Farklı türde kaynak toplanmaya başlanırsa taşınan (henüz bırakılmamış) yük bırakılır
+            if (activeResourceType != node.ResourceType && carriedAmount > 0)
             {
                 carriedAmount = 0;
             }
@@ -210,6 +223,13 @@ namespace RTS.Units
             activeResourceType = node.ResourceType;
             lastNodePosition = node.transform.position;
             unit.SetState(UnitState.Gathering);
+
+            // Taşıma kapasitesi doluysa önce Town Center'a bırak
+            if (carriedAmount >= MaxCarryCapacity && SendToNearestTownCenter())
+            {
+                OnGatherStateChanged?.Invoke(this);
+                return;
+            }
 
             float dist = Vector2.Distance(transform.position, node.transform.position);
             if (dist <= HarvestReachThreshold)
@@ -263,27 +283,40 @@ namespace RTS.Units
 
         /// <summary>
         /// ResourceSpawner.RPC_SyncNodeAmount tarafından Master Client onayı geldiğinde çağrılır.
-        /// Toplanan kaynağı anında oyuncunun ekonomisine (ResourceManager) ekler ve görsel bildirim gösterir;
-        /// kapasite dolduğunda işçiyi TownCenter'a bırakma turuna gönderir.
+        /// Toplanan miktar işçinin taşıdığı yüke eklenir; kapasite dolduğunda işçi Town Center'a bırakma turuna gider.
+        /// Kaynak, ekonomiye Town Center'a bırakıldığında eklenir (DepositCarriedResources).
         /// </summary>
         public void OnHarvestConfirmed(int harvestedAmount)
         {
             if (harvestedAmount <= 0) return;
-
-            if (ResourceManager.Instance != null)
-            {
-                ResourceManager.Instance.Add(activeResourceType, harvestedAmount);
-            }
-
-            SpawnFloatingGatherText(harvestedAmount, activeResourceType);
 
             carriedAmount = Mathf.Min(MaxCarryCapacity, carriedAmount + harvestedAmount);
             OnGatherStateChanged?.Invoke(this);
 
             if (carriedAmount >= MaxCarryCapacity)
             {
+                ResetVisualScale();
                 SendToNearestTownCenter();
             }
+        }
+
+        /// <summary>
+        /// Taşınan kaynağı oyuncunun ekonomisine ekler (Town Center'a ulaşıldığında).
+        /// </summary>
+        private void DepositCarriedResources()
+        {
+            if (carriedAmount <= 0) return;
+
+            int amount = carriedAmount;
+            carriedAmount = 0;
+
+            if (ResourceManager.Instance != null)
+            {
+                ResourceManager.Instance.Add(activeResourceType, amount);
+            }
+            RTS.Stats.PlayerStatsTracker.NotifyResourceGathered(activeResourceType, amount);
+            SpawnFloatingGatherText(amount, activeResourceType);
+            OnGatherStateChanged?.Invoke(this);
         }
 
         private void TickMovingToNode()
@@ -308,25 +341,35 @@ namespace RTS.Units
                 return;
             }
 
-            // Komşu hücreye yaklaştıysa (<= 1.55f) veya A* yolu bittiyse kaynağın tam dibine (0.35f) kadar doğrudan yürü
+            // Komşu hücreye yaklaştıysa (<= 1.55f) veya A* yolu bittiyse kaynağın tam dibine (0.35f) kadar doğrudan yürü.
+            // Doğrudan yürüme yalnızca engelsiz hücrelerden geçiyorsa yapılır (duvar / bina içinden geçilmez).
             if (dist <= FinalApproachDistance || (!movement.IsMoving && dist <= 2.6f))
             {
-                if (movement.IsMoving)
-                {
-                    movement.StopMoving(setIdleState: false);
-                }
-
                 Vector2 contactPos = GetCloseContactPosition(nodePos);
                 float speed = unit != null && unit.Data != null ? unit.Data.moveSpeed : 2.5f;
                 Vector2 nextPos = Vector2.MoveTowards(transform.position, contactPos, speed * Time.deltaTime);
 
-                if (movement != null && (nodePos - (Vector2)transform.position).sqrMagnitude > 0.0004f)
+                if (IsDirectApproachStepAllowed(nextPos))
                 {
-                    movement.FaceTowards(nodePos - (Vector2)transform.position);
+                    if (movement.IsMoving)
+                    {
+                        movement.StopMoving(setIdleState: false);
+                    }
+
+                    if (movement != null && (nodePos - (Vector2)transform.position).sqrMagnitude > 0.0004f)
+                    {
+                        movement.FaceTowards(nodePos - (Vector2)transform.position);
+                    }
+
+                    transform.position = new Vector3(nextPos.x, nextPos.y, 0f);
+                    return;
                 }
 
-                transform.position = new Vector3(nextPos.x, nextPos.y, 0f);
-                return;
+                // Doğrudan yol engelli: A* ile kaynağın komşu hücresine git
+                if (movement.IsMoving)
+                {
+                    return;
+                }
             }
 
             if (!movement.IsMoving)
@@ -338,6 +381,21 @@ namespace RTS.Units
                     MoveAdjacentToNode(targetNode);
                 }
             }
+        }
+
+        /// <summary>
+        /// Doğrudan yaklaşma adımı engelli bir hücreye (kaynak düğümünün kendi hücresi hariç) girmiyor mu?
+        /// </summary>
+        private bool IsDirectApproachStepAllowed(Vector2 nextPos)
+        {
+            if (GridManager.Instance == null || targetNode == null)
+                return true;
+
+            Vector2Int nextCell = GridManager.Instance.WorldToCell(nextPos);
+            if (nextCell == targetNode.GridCell || nextCell == unit.GridCell)
+                return true;
+
+            return GridManager.Instance.IsWalkable(nextCell);
         }
 
         private Vector2 GetCloseContactPosition(Vector2 nodePos)
@@ -381,8 +439,7 @@ namespace RTS.Units
                 movement.FaceTowards((Vector2)targetNode.transform.position - (Vector2)transform.position);
             }
 
-            float pulse = 1.0f + 0.07f * Mathf.Sin(Time.time * 14f);
-            transform.localScale = new Vector3(pulse, 2.0f - pulse, 1f);
+            ApplyWorkPulse();
 
             gatherTimer -= Time.deltaTime;
             if (gatherTimer <= 0f)
@@ -409,7 +466,20 @@ namespace RTS.Units
             Building tc = Building.FindNearestTownCenter(unit.OwnerId, transform.position);
             if (tc == null)
             {
-                carriedAmount = 0;
+                // Bırakılacak Town Center kalmadı: yükü koru ve dur
+                StopAllGatheringIdle();
+                return;
+            }
+
+            float maxHalfExtent = Mathf.Max(tc.Footprint.x, tc.Footprint.y) * 0.5f + DropOffExtraReach;
+            float dist = Vector2.Distance(transform.position, tc.transform.position);
+
+            if (dist <= maxHalfExtent || HasArrivedAtAssignedCellNear(dist, maxHalfExtent))
+            {
+                movement.StopMoving(setIdleState: false);
+                DepositCarriedResources();
+
+                // Aynı düğüme geri dön, tükendiyse yakındaki aynı tür kaynağa git
                 if (targetNode != null && !targetNode.IsDepleted)
                 {
                     MoveAdjacentToNode(targetNode);
@@ -422,24 +492,14 @@ namespace RTS.Units
                 return;
             }
 
-            float maxHalfExtent = Mathf.Max(tc.Footprint.x, tc.Footprint.y) * 0.5f + 1.85f;
-            float dist = Vector2.Distance(transform.position, tc.transform.position);
-
-            if (dist <= maxHalfExtent || !movement.IsMoving)
+            // Yol bitti ama Town Center'a ulaşılamadı: uzaktan "bırakma" yapmak yerine yeniden yol bul
+            if (!movement.IsMoving)
             {
-                movement.StopMoving(setIdleState: false);
-                carriedAmount = 0;
-                OnGatherStateChanged?.Invoke(this);
-
-                // Aynı düğüme geri dön, tükendiyse yakındaki aynı tür kaynağa git
-                if (targetNode != null && !targetNode.IsDepleted)
+                repathTimer -= Time.deltaTime;
+                if (repathTimer <= 0f)
                 {
-                    MoveAdjacentToNode(targetNode);
-                    stage = GatherStage.MovingToNode;
-                }
-                else
-                {
-                    HandleDepletedNode();
+                    repathTimer = 0.45f;
+                    movement.MoveToFootprintNeighbor(tc.BottomLeftCell, tc.Footprint, changeUnitStateToMoving: false);
                 }
             }
         }
@@ -462,14 +522,48 @@ namespace RTS.Units
                 return;
             }
 
+            // İşçi binanın footprint'i içindeyse önce dışarı çıksın (aksi halde binanın içinde inşa ederdi)
+            if (targetBuildingToConstruct.ContainsCell(unit.GridCell))
+            {
+                if (!movement.IsMoving)
+                {
+                    movement.MoveToFootprintNeighbor(targetBuildingToConstruct.BottomLeftCell, targetBuildingToConstruct.Footprint, changeUnitStateToMoving: false);
+                }
+                return;
+            }
+
             float reachDist = Mathf.Max(targetBuildingToConstruct.Footprint.x, targetBuildingToConstruct.Footprint.y) * 0.5f + 1.85f;
             float dist = Vector2.Distance(transform.position, targetBuildingToConstruct.transform.position);
 
-            if (dist <= reachDist || !movement.IsMoving)
+            if (dist <= reachDist || HasArrivedAtAssignedCellNear(dist, reachDist))
             {
                 movement.StopMoving(setIdleState: false);
                 stage = GatherStage.ConstructingBuilding;
+                return;
             }
+
+            // Yol bitti ama şantiyeye ulaşılamadı: yeniden yol bul (uzaktan inşa edilmesin)
+            if (!movement.IsMoving)
+            {
+                repathTimer -= Time.deltaTime;
+                if (repathTimer <= 0f)
+                {
+                    repathTimer = 0.45f;
+                    movement.MoveToFootprintNeighbor(targetBuildingToConstruct.BottomLeftCell, targetBuildingToConstruct.Footprint, changeUnitStateToMoving: false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Kalabalıkta işçiye binanın 2. veya 3. çevre halkasındaki bir hücre atanabilir (UnitMovement.FindAndReserveAroundFootprint).
+        /// İşçi atandığı hücreye vardıysa ve binaya makul yakınlıktaysa (en fazla 3 halka ötede) ulaşmış sayılır;
+        /// aksi halde her yeniden yol aramada aynı hücre seçileceği için sonsuza dek beklerdi.
+        /// </summary>
+        private bool HasArrivedAtAssignedCellNear(float distanceToBuilding, float baseReach)
+        {
+            return !movement.IsMoving &&
+                   unit.GridCell == movement.CurrentTargetCell &&
+                   distanceToBuilding <= baseReach + 3f;
         }
 
         private void TickConstructingBuilding()
@@ -485,23 +579,44 @@ namespace RTS.Units
             targetBuildingToConstruct.AddConstructionWork(Time.deltaTime);
         }
 
-        private void SendToNearestTownCenter()
+        /// <summary>
+        /// İşçiyi en yakın Town Center'a bırakma turuna gönderir. Town Center yoksa false döner.
+        /// </summary>
+        private bool SendToNearestTownCenter()
         {
             Building tc = Building.FindNearestTownCenter(unit.OwnerId, transform.position);
             if (tc == null)
             {
-                carriedAmount = 0;
-                return;
+                StopAllGatheringIdle();
+                return false;
             }
 
+            repathTimer = 0.45f;
             movement.MoveToFootprintNeighbor(tc.BottomLeftCell, tc.Footprint, changeUnitStateToMoving: false);
             stage = GatherStage.MovingToDropOff;
             unit.SetState(UnitState.Gathering);
+            OnGatherStateChanged?.Invoke(this);
+            return true;
+        }
+
+        private void StopAllGatheringIdle()
+        {
+            ResetVisualScale();
+            stage = GatherStage.None;
+            targetNode = null;
+            unit.SetState(UnitState.Idle);
+            OnGatherStateChanged?.Invoke(this);
         }
 
         private void HandleDepletedNode()
         {
-            carriedAmount = 0;
+            // Üzerinde kaynak varsa önce Town Center'a bırak; bıraktıktan sonra buraya geri dönülür
+            if (carriedAmount > 0 && Building.FindNearestTownCenter(unit.OwnerId, transform.position) != null)
+            {
+                targetNode = null;
+                SendToNearestTownCenter();
+                return;
+            }
 
             if (ResourceSpawner.Instance != null)
             {
@@ -525,11 +640,46 @@ namespace RTS.Units
             movement.MoveToFootprintNeighbor(node.GridCell, Vector2Int.one, changeUnitStateToMoving: false);
         }
 
+        private void ApplyWorkPulse()
+        {
+            if (!pulseActive)
+            {
+                pulseTarget = ResolvePulseTarget();
+                if (pulseTarget == null) return;
+                pulseBaseScale = pulseTarget.localScale;
+                pulseActive = true;
+            }
+
+            if (pulseTarget == null)
+            {
+                pulseActive = false;
+                return;
+            }
+
+            float pulse = 1.0f + 0.07f * Mathf.Sin(Time.time * 14f);
+            pulseTarget.localScale = new Vector3(pulseBaseScale.x * pulse, pulseBaseScale.y * (2.0f - pulse), pulseBaseScale.z);
+        }
+
+        /// <summary>
+        /// Salınımın uygulanacağı görsel alt obje (kök obje değil). Görsel alt obje yoksa animasyon uygulanmaz.
+        /// </summary>
+        private Transform ResolvePulseTarget()
+        {
+            if (unit == null) return null;
+            if (unit.VisualTransform != null && unit.VisualTransform != transform) return unit.VisualTransform;
+            if (unit.MainSpriteRenderer != null && unit.MainSpriteRenderer.transform != transform) return unit.MainSpriteRenderer.transform;
+            return null;
+        }
+
         private void ResetVisualScale()
         {
-            if (transform.localScale != Vector3.one)
+            if (pulseActive)
             {
-                transform.localScale = Vector3.one;
+                if (pulseTarget != null)
+                {
+                    pulseTarget.localScale = pulseBaseScale;
+                }
+                pulseActive = false;
             }
         }
 
@@ -563,10 +713,14 @@ namespace RTS.Units
                     break;
             }
 
-            StartCoroutine(AnimateFloatingPopup(popupGo.transform, tmp));
+            // Animasyon işçi üzerinde değil kalıcı bir yöneticide çalışır; işçi ölürse yazı sahnede asılı kalmaz.
+            // Her durumda yazı en geç süre sonunda yok edilir.
+            Destroy(popupGo, 1.0f);
+            MonoBehaviour host = ResourceManager.Instance != null ? (MonoBehaviour)ResourceManager.Instance : this;
+            host.StartCoroutine(AnimateFloatingPopup(popupGo.transform, tmp));
         }
 
-        private IEnumerator AnimateFloatingPopup(Transform tr, TextMeshPro tmp)
+        private static IEnumerator AnimateFloatingPopup(Transform tr, TextMeshPro tmp)
         {
             float duration = 0.65f;
             float elapsed = 0f;
@@ -589,4 +743,3 @@ namespace RTS.Units
         }
     }
 }
-

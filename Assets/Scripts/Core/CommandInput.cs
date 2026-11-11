@@ -25,8 +25,15 @@ namespace RTS.Core
         private BuildingType placingBuildingType = BuildingType.None;
         private GameObject ghostObject;
         private SpriteRenderer ghostRenderer;
+        private static Sprite fallbackGhostSprite;
 
         public bool IsPlacingBuilding => isPlacingBuilding;
+
+        /// <summary>
+        /// Yerleştirme modunun bittiği (bina kuruldu / iptal edildi) kare.
+        /// SelectionManager aynı karedeki tıklama veya Esc girdisini ayrıca işlemesin diye kullanılır.
+        /// </summary>
+        public int LastPlacementEndFrame { get; private set; } = -1;
 
         private void Awake()
         {
@@ -76,63 +83,46 @@ namespace RTS.Core
         }
 
         /// <summary>
-        /// Verilen dünya koordinatında bağlama duyarlı komutu (Attack / AssistBuild / Gather / Move / RallyPoint) çalıştırır.
-        /// Hem sağ tık hem de (birim seçiliyken) sol tık tarafından çağrılabilir.
+        /// Düşman hedefinin yerel oyuncu tarafından görülüp görülmediği (Fog of War).
+        /// Sisin içindeki düşmanlar tıklamayla hedeflenemez (hem komutu bozuyordu hem de yerlerini ele veriyordu).
         /// </summary>
-        public void ExecuteContextualCommandAtWorldPoint(Vector2 worldPoint)
+        private static bool IsEnemyTargetVisible(ISelectable target)
         {
-            if (SelectionManager.Instance == null) return;
+            RTS.Fog.VisibilityService vs = RTS.Fog.VisibilityService.Instance;
+            if (vs == null || target == null) return true;
+            if (target is Building b) return vs.IsBuildingFootprintVisible(b);
+            return vs.IsCellVisible(target.GridCell);
+        }
 
-            Physics2D.SyncTransforms();
-
-            List<Unit> selectedUnits = SelectionManager.Instance.GetSelectedUnits();
-            List<Unit> selectedWorkers = SelectionManager.Instance.GetSelectedWorkers();
-
-            // Eğer hiçbir birim seçili değilken bir kaynak düğümüne tıklandıysa en yakın işçiyi otomatik seç ve gönder
-            if (selectedUnits.Count == 0)
-            {
-                ResourceNode directNode = FindRevealedResourceNodeAt(worldPoint, 1.1f);
-                if (directNode != null)
-                {
-                    SelectionManager.Instance.SelectNearestFriendlyWorker(worldPoint);
-                    selectedUnits = SelectionManager.Instance.GetSelectedUnits();
-                    selectedWorkers = SelectionManager.Instance.GetSelectedWorkers();
-                }
-            }
-
-            // Eğer yalnızca kendi binamız seçiliyse sağ/sol tık Rally Point belirler (FAZ 4)
-            if (selectedUnits.Count == 0 && SelectionManager.Instance.CurrentSelection.Count > 0)
-            {
-                if (SelectionManager.Instance.CurrentSelection[0] is Building selectedBuilding &&
-                    selectedBuilding.IsMine && selectedBuilding.IsConstructed)
-                {
-                    selectedBuilding.SetRallyPoint(worldPoint);
-                }
-                return;
-            }
-
-            if (selectedUnits.Count == 0)
-                return;
+        /// <summary>
+        /// Verilen dünya noktasındaki bağlamsal hedefleri bulur: görünür düşman, kendi tamamlanmamış binamız, açılmış kaynak.
+        /// </summary>
+        private static void ResolveContextTargets(
+            Vector2 worldPoint,
+            out ISelectable enemyTarget,
+            out Building ownUnfinishedBuilding,
+            out ResourceNode resourceNode)
+        {
+            enemyTarget = null;
+            ownUnfinishedBuilding = null;
+            resourceNode = null;
 
             Collider2D[] hits = Physics2D.OverlapPointAll(worldPoint);
-
-            ISelectable enemyTarget = null;
-            Building ownUnfinishedBuilding = null;
-            ResourceNode resourceNode = null;
-
             for (int i = 0; i < hits.Length; i++)
             {
                 Collider2D col = hits[i];
                 if (col == null) continue;
 
-                // 1. Düşman birim veya bina kontrolü
+                // 1. Düşman birim veya bina kontrolü (yalnızca sisin dışında görünenler)
                 ISelectable selectable = col.GetComponentInParent<ISelectable>();
                 if (selectable != null && selectable.IsAlive)
                 {
                     if (!selectable.IsMine)
                     {
-                        enemyTarget = selectable;
-                        break;
+                        if (enemyTarget == null && IsEnemyTargetVisible(selectable))
+                        {
+                            enemyTarget = selectable;
+                        }
                     }
                     else if (selectable is Building b && !b.IsConstructed)
                     {
@@ -188,6 +178,60 @@ namespace RTS.Core
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Noktada saldırılabilir görünür düşman, inşa edilebilir kendi binamız veya toplanabilir kaynak var mı?
+        /// (Sol tıkta boş zemine tıklamanın seçimi bırakması, hedefe tıklamanın ise komut vermesi için kullanılır.)
+        /// </summary>
+        public bool HasContextTargetAt(Vector2 worldPoint)
+        {
+            Physics2D.SyncTransforms();
+            ResolveContextTargets(worldPoint, out ISelectable enemy, out Building ownUnfinished, out ResourceNode node);
+            return enemy != null || ownUnfinished != null || node != null;
+        }
+
+        /// <summary>
+        /// Verilen dünya koordinatında bağlama duyarlı komutu (Attack / AssistBuild / Gather / Move / RallyPoint) çalıştırır.
+        /// Hem sağ tık hem de (birim seçiliyken) sol tık tarafından çağrılabilir.
+        /// </summary>
+        public void ExecuteContextualCommandAtWorldPoint(Vector2 worldPoint)
+        {
+            if (SelectionManager.Instance == null) return;
+
+            Physics2D.SyncTransforms();
+
+            List<Unit> selectedUnits = SelectionManager.Instance.GetSelectedUnits();
+            List<Unit> selectedWorkers = SelectionManager.Instance.GetSelectedWorkers();
+
+            // Hiçbir şey seçili değilken bir kaynak düğümüne tıklandıysa en yakın işçiyi otomatik seç ve gönder.
+            // (Bina seçiliyken bu yapılmaz; o durumda tıklama Rally Point belirler.)
+            if (selectedUnits.Count == 0 && SelectionManager.Instance.CurrentSelection.Count == 0)
+            {
+                ResourceNode directNode = FindRevealedResourceNodeAt(worldPoint, 1.1f);
+                if (directNode != null)
+                {
+                    SelectionManager.Instance.SelectNearestFriendlyWorker(worldPoint);
+                    selectedUnits = SelectionManager.Instance.GetSelectedUnits();
+                    selectedWorkers = SelectionManager.Instance.GetSelectedWorkers();
+                }
+            }
+
+            // Eğer yalnızca kendi binamız seçiliyse sağ/sol tık Rally Point belirler (FAZ 4)
+            if (selectedUnits.Count == 0 && SelectionManager.Instance.CurrentSelection.Count > 0)
+            {
+                if (SelectionManager.Instance.CurrentSelection[0] is Building selectedBuilding &&
+                    selectedBuilding.IsMine && selectedBuilding.IsConstructed)
+                {
+                    selectedBuilding.SetRallyPoint(worldPoint);
+                }
+                return;
+            }
+
+            if (selectedUnits.Count == 0)
+                return;
+
+            ResolveContextTargets(worldPoint, out ISelectable enemyTarget, out Building ownUnfinishedBuilding, out ResourceNode resourceNode);
 
             // Bağlama göre GameCommands çağrısı (Kural 3)
             if (enemyTarget != null)
@@ -260,12 +304,30 @@ namespace RTS.Core
 
         public void CancelBuildingPlacement()
         {
+            if (isPlacingBuilding)
+            {
+                LastPlacementEndFrame = Time.frameCount;
+            }
+
             isPlacingBuilding = false;
             placingBuildingType = BuildingType.None;
             if (ghostObject != null)
             {
                 ghostObject.SetActive(false);
             }
+        }
+
+        private static Sprite GetFallbackGhostSprite()
+        {
+            if (fallbackGhostSprite != null) return fallbackGhostSprite;
+
+            Texture2D tex = new Texture2D(4, 4);
+            Color[] cols = new Color[16];
+            for (int i = 0; i < 16; i++) cols[i] = Color.white;
+            tex.SetPixels(cols);
+            tex.Apply();
+            fallbackGhostSprite = Sprite.Create(tex, new Rect(0, 0, 4, 4), new Vector2(0.5f, 0.5f), 4f, 0, SpriteMeshType.FullRect);
+            return fallbackGhostSprite;
         }
 
         private void EnsureGhostCreated(BuildingType buildingType)
@@ -285,29 +347,37 @@ namespace RTS.Core
             Vector2Int footprint = bData != null ? bData.footprint : new Vector2Int(2, 2);
 
             Sprite ghostSprite = bData != null ? bData.sprite : null;
+            float spriteScale = 1f;
             ThemeData activeTheme = GameModeController.CurrentTheme;
-            if (activeTheme != null && activeTheme.TryGetBuildingVisual(buildingType, out BuildingVisual bVis) && bVis != null && bVis.sprite != null)
+            if (activeTheme != null && activeTheme.TryGetBuildingVisual(buildingType, out BuildingVisual bVis) && bVis != null)
             {
-                ghostSprite = bVis.sprite;
+                if (bVis.sprite != null) ghostSprite = bVis.sprite;
+                if (bVis.spriteScale > 0.01f) spriteScale = bVis.spriteScale;
             }
 
-            if (ghostSprite != null)
-            {
-                ghostRenderer.sprite = ghostSprite;
-                ghostObject.transform.localScale = new Vector3(footprint.x, footprint.y, 1f);
-            }
-            else
-            {
-                Texture2D tex = new Texture2D(4, 4);
-                Color[] cols = new Color[16];
-                for (int i = 0; i < 16; i++) cols[i] = Color.white;
-                tex.SetPixels(cols);
-                tex.Apply();
-                ghostRenderer.sprite = Sprite.Create(tex, new Rect(0, 0, 4, 4), new Vector2(0.5f, 0.5f), 4f);
-                ghostObject.transform.localScale = new Vector3(footprint.x, footprint.y, 1f);
-            }
+            // Önizleme, binanın kendisiyle aynı şekilde çizilir (Sliced + footprint boyutu);
+            // eskiden localScale = footprint kullanıldığı için sprite'ın piksel/birim oranına göre yanlış boyutta görünebiliyordu.
+            ghostRenderer.sprite = ghostSprite != null ? ghostSprite : GetFallbackGhostSprite();
+            ghostRenderer.drawMode = SpriteDrawMode.Sliced;
+            ghostRenderer.size = new Vector2(footprint.x * spriteScale, footprint.y * spriteScale);
+            ghostObject.transform.localScale = Vector3.one;
 
             ghostObject.SetActive(true);
+        }
+
+        private static bool IsAreaExplored(Vector2Int originCell, Vector2Int footprint)
+        {
+            RTS.Fog.VisibilityService vs = RTS.Fog.VisibilityService.Instance;
+            if (vs == null) return true;
+            for (int dx = 0; dx < footprint.x; dx++)
+            {
+                for (int dy = 0; dy < footprint.y; dy++)
+                {
+                    if (vs.GetCellFogState(new Vector2Int(originCell.x + dx, originCell.y + dy)) == FogState.Hidden)
+                        return false;
+                }
+            }
+            return true;
         }
 
         private void UpdateBuildingPlacementGhost(Mouse mouse)
@@ -353,8 +423,10 @@ namespace RTS.Core
             bool areaWalkable = GridManager.Instance == null || GridManager.Instance.IsAreaWalkable(originCell, footprint);
             bool canAfford = bData == null || ResourceManager.Instance == null ||
                              ResourceManager.Instance.CanAfford(bData.woodCost, bData.foodCost, bData.goldCost);
+            bool noEnemyInWay = !GameCommands.HasVisibleEnemyUnitInArea(originCell, footprint);
+            bool areaExplored = IsAreaExplored(originCell, footprint);
 
-            bool valid = areaWalkable && canAfford;
+            bool valid = areaWalkable && canAfford && noEnemyInWay && areaExplored;
             if (ghostRenderer != null)
             {
                 ghostRenderer.color = valid
@@ -380,4 +452,3 @@ namespace RTS.Core
         }
     }
 }
-
