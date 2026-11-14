@@ -80,7 +80,8 @@ namespace RTS.EditorTools
             "Assets/Resources/Buildings/House.prefab",
             "Assets/Resources/Buildings/Barracks.prefab",
             "Assets/Resources/Buildings/Stable.prefab",
-            "Assets/Resources/Buildings/Blacksmith.prefab"
+            "Assets/Resources/Buildings/Blacksmith.prefab",
+            "Assets/Resources/Buildings/Mine.prefab"
         };
 
         private static readonly string[] ResourceNodePrefabPaths =
@@ -385,7 +386,8 @@ namespace RTS.EditorTools
                 ("Assets/Data/Buildings/HouseData.asset", "house"),
                 ("Assets/Data/Buildings/BarracksData.asset", "barracks"),
                 ("Assets/Data/Buildings/StableData.asset", "stable"),
-                ("Assets/Resources/BuildingData/BlacksmithData.asset", "blacksmith")
+                ("Assets/Resources/BuildingData/BlacksmithData.asset", "blacksmith"),
+                ("Assets/Resources/BuildingData/MineData.asset", "mine")
             };
 
             for (int i = 0; i < buildingAssets.Length; i++)
@@ -537,6 +539,12 @@ namespace RTS.EditorTools
                 mode == GameMode.SciFi ? "Tech Lab" : "Blacksmith",
                 blacksmithSprite);
 
+            // Maden: Sci-Fi'da fabrika görünümlü yapı, Medieval'da taş + kütük çerçeve + siyah girişten oluşan ikon
+            // (dünyadaki Medieval görünüm Assets/Prefabs/Buildings/MedievalMineVisual.prefab'dır, bkz. RTSMineSetupTools)
+            EnsureBuildingVisualEntry(theme, "mine", BuildingType.Mine,
+                mode == GameMode.SciFi ? RTSMineSetupTools.SciFiDisplayName : RTSMineSetupTools.MedievalDisplayName,
+                LoadFirstSpriteAtPath(mode == GameMode.SciFi ? RTSMineSetupTools.SciFiMineSpritePath : RTSMineSetupTools.MedievalMineIconPath));
+
             EnsureResourceVisualEntry(theme, ResourceType.Wood, "Wood", woodSprite);
             EnsureResourceVisualEntry(theme, ResourceType.Food, "Food", foodSprite);
             EnsureResourceVisualEntry(theme, ResourceType.Gold, "Gold", goldSprite);
@@ -646,7 +654,7 @@ namespace RTS.EditorTools
             }
         }
 
-        private static void EnsureBuildingVisualEntry(
+        internal static void EnsureBuildingVisualEntry(
             ThemeData theme,
             string buildingId,
             BuildingType buildingType,
@@ -1256,7 +1264,7 @@ namespace RTS.EditorTools
             return ddGo;
         }
 
-        private static Sprite LoadFirstSpriteAtPath(string assetPath)
+        internal static Sprite LoadFirstSpriteAtPath(string assetPath)
         {
             UnityEngine.Object[] all = AssetDatabase.LoadAllAssetsAtPath(assetPath);
             if (all != null)

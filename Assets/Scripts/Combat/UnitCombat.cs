@@ -108,6 +108,9 @@ namespace RTS.Combat
             {
                 if (!targetUnit.IsAlive || targetUnit.OwnerId == unit.OwnerId)
                     return false;
+                // Hedef bir binanın içine girdi (madendeki işçi): saldırı bırakılır
+                if (targetUnit.IsHiddenInBuilding)
+                    return false;
                 if (VisibilityService.Instance != null && !VisibilityService.Instance.IsCellVisible(targetUnit.GridCell))
                     return false;
                 return true;

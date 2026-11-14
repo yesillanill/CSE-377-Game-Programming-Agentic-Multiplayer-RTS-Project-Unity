@@ -71,7 +71,9 @@ namespace RTS.Core
         Barracks = 3,
         Stable = 4,
         /// <summary>Silah / zırh yükseltmelerinin araştırıldığı bina (Medieval: Blacksmith, Sci-Fi: Tech Lab).</summary>
-        Blacksmith = 5
+        Blacksmith = 5,
+        /// <summary>Altınla kurulan, atanan işçi çalıştığı sürece belirli aralıklarla altın üreten maden (Medieval: Mine, Sci-Fi: Gold Refinery).</summary>
+        Mine = 6
     }
 
     /// <summary>

@@ -410,6 +410,22 @@ namespace RTS.Units
             return chosenCell;
         }
 
+        /// <summary>
+        /// Birimi yürütmeden doğrudan verilen dünya konumuna taşır (ör. işçinin madene girmesi / çıkması).
+        /// Hareket durur ve hedef hücre rezervasyonu bırakılır; diğer client'lar konumu PhotonTransformView ile alır.
+        /// </summary>
+        public void PlaceAt(Vector2 worldPos)
+        {
+            if (unit == null || !unit.IsMine) return;
+
+            StopMoving(setIdleState: false);
+            ReleaseReservation();
+            transform.position = new Vector3(worldPos.x, worldPos.y, 0f);
+            currentTargetCell = GridManager.Instance != null
+                ? GridManager.Instance.WorldToCell(worldPos)
+                : new Vector2Int(Mathf.FloorToInt(worldPos.x), Mathf.FloorToInt(worldPos.y));
+        }
+
         public void StopMoving(bool setIdleState = true)
         {
             isMoving = false;

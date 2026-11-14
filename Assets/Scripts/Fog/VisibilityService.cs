@@ -328,7 +328,8 @@ namespace RTS.Fog
             for (int i = 0; i < trackedUnits.Count; i++)
             {
                 Unit u = trackedUnits[i];
-                if (u != null && u.IsAlive && u.OwnerId != playerId && IsCellVisible(u.GridCell))
+                // Binanın içindeki birimler (madendeki işçi) görülemez ve hedeflenemez
+                if (u != null && u.IsAlive && !u.IsHiddenInBuilding && u.OwnerId != playerId && IsCellVisible(u.GridCell))
                 {
                     visibleEnemies.Add(u);
                 }

@@ -82,6 +82,12 @@ MonoBehaviour:
     sprite: {fileID: -3816659231837063499, guid: 948d9329f67469443843574461f55ed0, type: 3}
     hudIcon: {fileID: -3816659231837063499, guid: 948d9329f67469443843574461f55ed0, type: 3}
     spriteScale: 1
+  - buildingId: mine
+    buildingType: 6
+    displayName: Mine
+    sprite: {fileID: 21300000, guid: 50cdb20b46ed59348a3d544ff5741d95, type: 3}
+    hudIcon: {fileID: 21300000, guid: 50cdb20b46ed59348a3d544ff5741d95, type: 3}
+    spriteScale: 1
   resourceNodeVisuals:
   - resourceType: 0
     displayName: Wood

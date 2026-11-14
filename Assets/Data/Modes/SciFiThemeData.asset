@@ -82,6 +82,12 @@ MonoBehaviour:
     sprite: {fileID: -8611991873134483157, guid: cb1526da3558eb043b8cfcb8322bd886, type: 3}
     hudIcon: {fileID: -8611991873134483157, guid: cb1526da3558eb043b8cfcb8322bd886, type: 3}
     spriteScale: 1
+  - buildingId: mine
+    buildingType: 6
+    displayName: Gold Refinery
+    sprite: {fileID: -8761774760344448574, guid: 45c5f442f203d9848a4ee3dcc7211699, type: 3}
+    hudIcon: {fileID: -8761774760344448574, guid: 45c5f442f203d9848a4ee3dcc7211699, type: 3}
+    spriteScale: 1
   resourceNodeVisuals:
   - resourceType: 0
     displayName: Wood

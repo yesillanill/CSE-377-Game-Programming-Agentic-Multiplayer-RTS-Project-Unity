@@ -29,6 +29,15 @@ namespace RTS.Buildings
         [SerializeField] private Transform spawnPoint;
         [SerializeField] private GameObject constructionVisual;
 
+        [Header("Moda Özel Bileşik Görsel (Opsiyonel)")]
+        [Tooltip("Belirtilen modda tek sprite yerine gösterilen çok parçalı görsel (ör. Medieval maden: taş + kütük çerçeve + siyah giriş). " +
+                 "Bu modda ana SpriteRenderer gizlenir; diğer modlarda bu obje kapalı kalır ve temanın sprite'ı kullanılır.")]
+        [SerializeField] private GameObject modeCompositeVisual;
+        [SerializeField] private GameMode modeCompositeVisualMode = GameMode.Medieval;
+
+        private SpriteRenderer[] compositeRenderers;
+        private Color[] compositeBaseColors;
+
         private int ownerId = 1;
         private int currentHealth = 400;
         private bool isConstructed = true;
@@ -166,7 +175,15 @@ namespace RTS.Buildings
             }
             if (selectionRing != null)
                 selectionRing.SetActive(false);
+
+            // Bileşik görsel yalnızca kendi modunda açılır (diğer modda ilk karede bile görünmesin)
+            if (modeCompositeVisual != null && !UsesCompositeVisual)
+                modeCompositeVisual.SetActive(false);
         }
+
+        /// <summary>Aktif modda ana sprite yerine bileşik görsel mi kullanılıyor?</summary>
+        public bool UsesCompositeVisual =>
+            modeCompositeVisual != null && GameModeController.CurrentModeType == modeCompositeVisualMode;
 
         private void Start()
         {
@@ -250,6 +267,15 @@ namespace RTS.Buildings
             healthBar = hb;
             spawnPoint = spawnTr;
             constructionVisual = constrVis;
+        }
+
+        /// <summary>Editör kurulum aracı için: verilen modda ana sprite yerine kullanılacak bileşik görseli atar.</summary>
+        public void SetupModeCompositeVisual(GameObject compositeRoot, GameMode mode)
+        {
+            modeCompositeVisual = compositeRoot;
+            modeCompositeVisualMode = mode;
+            compositeRenderers = null;
+            compositeBaseColors = null;
         }
 
         public void SetThemeOverrides(string displayName, Sprite spriteOverride, Sprite iconOverride, float spriteScale = 1f)
@@ -733,7 +759,9 @@ namespace RTS.Buildings
             }
 
             isVisibleInFog = visible;
-            if (mainSpriteRenderer != null) mainSpriteRenderer.enabled = visible;
+            bool composite = UsesCompositeVisual;
+            if (mainSpriteRenderer != null) mainSpriteRenderer.enabled = visible && !composite;
+            if (modeCompositeVisual != null) modeCompositeVisual.SetActive(visible && composite);
             if (constructionVisual != null) constructionVisual.SetActive(visible && !isConstructed);
             if (healthBar != null) healthBar.SetFogVisibility(visible);
             if (!visible && selectionRing != null) selectionRing.SetActive(false);
@@ -821,7 +849,10 @@ namespace RTS.Buildings
                     baseCol.a = Mathf.Lerp(0.45f, 0.9f, constructionProgress);
                 }
                 mainSpriteRenderer.color = baseCol;
+                mainSpriteRenderer.enabled = isVisibleInFog && !UsesCompositeVisual;
             }
+
+            ApplyCompositeVisualState();
 
             if (selectionRing != null)
             {
@@ -837,6 +868,39 @@ namespace RTS.Buildings
             if (constructionVisual != null)
             {
                 constructionVisual.SetActive(isVisibleInFog && !isConstructed);
+            }
+        }
+
+        /// <summary>
+        /// Bileşik görseli moda ve sise göre açar / kapatır; inşa sırasında ana sprite ile aynı saydamlığı uygular
+        /// (parçaların kendi renkleri korunur, ör. siyah maden girişi siyah kalır).
+        /// </summary>
+        private void ApplyCompositeVisualState()
+        {
+            if (modeCompositeVisual == null) return;
+
+            bool composite = UsesCompositeVisual;
+            modeCompositeVisual.SetActive(composite && isVisibleInFog);
+            if (!composite) return;
+
+            if (compositeRenderers == null)
+            {
+                compositeRenderers = modeCompositeVisual.GetComponentsInChildren<SpriteRenderer>(true);
+                compositeBaseColors = new Color[compositeRenderers.Length];
+                for (int i = 0; i < compositeRenderers.Length; i++)
+                {
+                    compositeBaseColors[i] = compositeRenderers[i] != null ? compositeRenderers[i].color : Color.white;
+                }
+            }
+
+            float alphaFactor = isConstructed ? 1f : Mathf.Lerp(0.45f, 0.9f, constructionProgress);
+            for (int i = 0; i < compositeRenderers.Length; i++)
+            {
+                SpriteRenderer sr = compositeRenderers[i];
+                if (sr == null) continue;
+                Color c = compositeBaseColors[i];
+                c.a *= alphaFactor;
+                sr.color = c;
             }
         }
 

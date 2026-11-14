@@ -825,7 +825,7 @@ namespace RTS.EditorTools
             }
         }
 
-        private static HealthBarView CreateWorldHealthBarChild(Transform parent, Sprite squareSprite, Vector3 localPos, Vector2 barSize)
+        internal static HealthBarView CreateWorldHealthBarChild(Transform parent, Sprite squareSprite, Vector3 localPos, Vector2 barSize)
         {
             GameObject hbRoot = new GameObject("HealthBar");
             hbRoot.transform.SetParent(parent, false);

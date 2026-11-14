@@ -252,7 +252,7 @@ namespace RTS.Core
             for (int i = 0; i < myUnits.Count; i++)
             {
                 Unit u = myUnits[i];
-                if (u == null || !u.IsAlive || !u.IsMine) continue;
+                if (u == null || !u.IsAlive || !u.IsMine || u.IsHiddenInBuilding) continue;
                 float dSq = ((Vector2)u.transform.position - worldPoint).sqrMagnitude;
                 if (dSq <= bestDistSq)
                 {
@@ -425,7 +425,7 @@ namespace RTS.Core
             for (int i = 0; i < myUnits.Count; i++)
             {
                 Unit u = myUnits[i];
-                if (u == null || !u.IsAlive || !u.IsMine) continue;
+                if (u == null || !u.IsAlive || !u.IsMine || u.IsHiddenInBuilding) continue;
                 bool isWorker = (u.Data != null && (u.Data.canGatherAndBuild || u.Data.unitType == UnitType.Worker)) ||
                                 u.GetComponent<WorkerGatherer>() != null;
                 if (!isWorker) continue;
@@ -529,6 +529,8 @@ namespace RTS.Core
         private void AddToSelectionSilent(ISelectable sel)
         {
             if (sel == null || !sel.IsAlive || !sel.IsMine) return;
+            // Binanın içindeki birimler (madendeki işçi) seçilemez; maden seçilip "Remove Worker" ile çıkarılır
+            if (sel is Unit hiddenCheck && hiddenCheck.IsHiddenInBuilding) return;
             if (!currentSelection.Contains(sel))
             {
                 currentSelection.Add(sel);

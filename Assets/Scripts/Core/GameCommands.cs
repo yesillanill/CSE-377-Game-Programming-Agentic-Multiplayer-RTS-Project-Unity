@@ -416,6 +416,133 @@ namespace RTS.Core
         }
 
         /// <summary>
+        /// 4d. MADEN İŞÇİSİ KOMUTU (RequestMineWork):
+        /// Seçili işçilerden birini (sağ tıklanan) kendi madenine atar. Madende en fazla bir işçi çalışabilir;
+        /// atanamayan diğer seçili birimler madenin yanına yürür.
+        /// </summary>
+        public static ValidationResult RequestMineWork(List<Unit> workers, Mine mine)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (workers == null || workers.Count == 0)
+                return Reject("No Worker selected to work in the mine.");
+            ValidationResult mineCheck = ValidateOwnOperationalMine(mine);
+            if (!mineCheck.Ok) return mineCheck;
+            if (FilterOutFirefighters(ref workers)) return ValidationResult.Fail(FirefightingBusyMessage);
+
+            // Seçimde bu madende zaten çalışan işçi varsa başka işçi atanmaz
+            WorkerGatherer chosen = null;
+            for (int i = 0; i < workers.Count && chosen == null; i++)
+            {
+                WorkerGatherer wg = GetOwnWorkerGatherer(workers[i]);
+                if (wg != null && wg.IsTargetingMine(mine)) chosen = wg;
+            }
+
+            if (chosen == null)
+            {
+                if (mine.HasWorker && mine.AssignedWorker != null)
+                    return Reject($"This {MineRules.DisplayName} already has a worker ({MineRules.MaxWorkers}/{MineRules.MaxWorkers}).");
+
+                // Madene en yakın seçili işçi atanır
+                float bestDistSq = float.MaxValue;
+                Vector2 minePos = mine.transform.position;
+                for (int i = 0; i < workers.Count; i++)
+                {
+                    WorkerGatherer wg = GetOwnWorkerGatherer(workers[i]);
+                    if (wg == null) continue;
+                    float dSq = ((Vector2)wg.transform.position - minePos).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        chosen = wg;
+                    }
+                }
+
+                if (chosen == null)
+                    return Reject("No selected Worker can work in the mine.");
+
+                chosen.NotifyPlayerMoveCommand();
+                if (!chosen.StartMineWork(mine))
+                    return Reject($"The worker could not be assigned to the {MineRules.DisplayName}.");
+            }
+
+            // Diğer seçili birimler madenin yanına yürür (iş bırakılır)
+            List<Unit> others = new List<Unit>();
+            for (int i = 0; i < workers.Count; i++)
+            {
+                Unit u = workers[i];
+                if (u != null && u.IsAlive && u.IsMine && u.GetComponent<WorkerGatherer>() != chosen) others.Add(u);
+            }
+            if (others.Count > 0)
+            {
+                RequestMove(others, mine.transform.position);
+            }
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 4e. MADENE İŞÇİ ATA (RequestAssignWorkerToMine):
+        /// Maden seçiliyken "Assign Worker" butonu: en yakın boştaki (yoksa en yakın) işçiyi madene gönderir.
+        /// </summary>
+        public static ValidationResult RequestAssignWorkerToMine(Mine mine)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            ValidationResult mineCheck = ValidateOwnOperationalMine(mine);
+            if (!mineCheck.Ok) return mineCheck;
+
+            if (mine.HasWorker && mine.AssignedWorker != null)
+                return Reject($"This {MineRules.DisplayName} already has a worker ({MineRules.MaxWorkers}/{MineRules.MaxWorkers}).");
+
+            WorkerGatherer worker = mine.FindBestWorkerToAssign();
+            if (worker == null)
+                return Reject("No available Worker to assign.");
+
+            worker.NotifyPlayerMoveCommand();
+            if (!worker.StartMineWork(mine))
+                return Reject($"The worker could not be assigned to the {MineRules.DisplayName}.");
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 4f. MADENDEN İŞÇİ ÇIKAR (RequestRemoveMineWorker):
+        /// Atanan işçi madenden çıkarılır (üretim durur), işçi girişin önünde boşta bekler.
+        /// </summary>
+        public static ValidationResult RequestRemoveMineWorker(Mine mine)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (mine == null || mine.Building == null)
+                return Reject("Invalid mine.");
+            if (!mine.IsMine)
+                return Reject("You can only manage your own mines.");
+            if (!mine.HasWorker || mine.AssignedWorker == null)
+                return Reject($"There is no worker in this {MineRules.DisplayName}.");
+
+            if (!mine.RemoveWorker())
+                return Reject("The worker could not be removed.");
+
+            return ValidationResult.Success();
+        }
+
+        private static ValidationResult ValidateOwnOperationalMine(Mine mine)
+        {
+            if (mine == null || mine.Building == null || !mine.Building.IsAlive)
+                return Reject("Invalid mine.");
+            if (!mine.IsMine)
+                return Reject("You can only work in your own mines.");
+            if (!mine.Building.IsConstructed)
+                return Reject($"The {MineRules.DisplayName} is not finished yet.");
+            return ValidationResult.Success();
+        }
+
+        private static WorkerGatherer GetOwnWorkerGatherer(Unit u)
+        {
+            if (u == null || !u.IsAlive || !u.IsMine) return null;
+            WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+            return wg != null && !wg.IsFirefighting ? wg : null;
+        }
+
+        /// <summary>
         /// Saldırı doğrulamasında sis kontrolü için kullanılacak hücre.
         /// Binalarda yalnızca sol-alt hücreye bakmak, kısmen görünen binalara saldırıyı reddediyordu;
         /// footprint'in görünen herhangi bir hücresi kullanılır (UnitCombat ile aynı kural).

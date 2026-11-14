@@ -55,6 +55,15 @@ namespace RTS.Core
         [Tooltip("Seconds wheat needs to grow from seed to harvestable.")]
         public float wheatGrowSeconds = 45f;
 
+        [Header("Mining")]
+        [Min(1)]
+        [Tooltip("Gold produced by a mine each production cycle while its assigned worker is working there.")]
+        public int mineGoldPerCycle = 10;
+
+        [Min(1f)]
+        [Tooltip("Seconds between two gold payouts of a working mine.")]
+        public float mineCycleSeconds = 10f;
+
         [Header("Visual Theme")]
         public ThemeData theme;
 
@@ -78,6 +87,8 @@ namespace RTS.Core
                 farmPlotWoodCost = 10;
                 farmFoodUnit = 0;
                 wheatGrowSeconds = 45f;
+                mineGoldPerCycle = 10;
+                mineCycleSeconds = 10f;
             }
             else
             {
@@ -96,6 +107,8 @@ namespace RTS.Core
                 farmPlotWoodCost = 10;
                 farmFoodUnit = 0;
                 wheatGrowSeconds = 45f;
+                mineGoldPerCycle = 10;
+                mineCycleSeconds = 10f;
             }
         }
 
@@ -179,6 +192,13 @@ namespace RTS.Core
                     displayName = "Tech Lab",
                     spriteScale = 1f
                 });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "mine",
+                    buildingType = BuildingType.Mine,
+                    displayName = "Gold Refinery",
+                    spriteScale = 1f
+                });
             }
             else
             {
@@ -252,6 +272,13 @@ namespace RTS.Core
                     buildingId = "blacksmith",
                     buildingType = BuildingType.Blacksmith,
                     displayName = "Blacksmith",
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = "mine",
+                    buildingType = BuildingType.Mine,
+                    displayName = "Mine",
                     spriteScale = 1f
                 });
             }

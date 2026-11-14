@@ -146,6 +146,7 @@ namespace RTS.UI
             }
 
             GameCommands.OnActionRejected += ShowWarningToast;
+            Mine.OnMineStateChanged += HandleMineStateChanged;
         }
 
         private void UnsubscribeEvents()
@@ -180,6 +181,7 @@ namespace RTS.UI
             }
 
             GameCommands.OnActionRejected -= ShowWarningToast;
+            Mine.OnMineStateChanged -= HandleMineStateChanged;
             UnbindPrimarySelectedEvents();
         }
 
@@ -450,6 +452,25 @@ namespace RTS.UI
             UpdatePrimarySelectionPanel(primarySelected);
         }
 
+        /// <summary>
+        /// Seçili madenin işçi durumu değişti (veya seçili işçi bir madende çalışıyor):
+        /// "Assign / Remove Worker" butonları ve durum satırı yenilensin.
+        /// </summary>
+        private void HandleMineStateChanged(Mine mine)
+        {
+            if (mine == null || primarySelected == null || SelectionManager.Instance == null) return;
+
+            bool selectedIsThisMine = primarySelected is Building b && b == mine.Building;
+            if (selectedIsThisMine)
+            {
+                RefreshSelectionUI(new List<ISelectable>(SelectionManager.Instance.CurrentSelection));
+            }
+            else if (primarySelected is Unit)
+            {
+                UpdatePrimarySelectionPanel(primarySelected);
+            }
+        }
+
         private void OnPrimaryUnitDamaged(Unit u)
         {
             if (primarySelected == (ISelectable)u)
@@ -559,6 +580,13 @@ namespace RTS.UI
                     details += $" | {fireState}";
                     lines.Add($"<color=#{fireHex}>{fireState}</color>");
                 }
+                else if (wg != null && wg.IsMining)
+                {
+                    string goldHex = ColorUtility.ToHtmlStringRGB(UITheme.Gold);
+                    string mineState = wg.MiningStatusText;
+                    details += $" | {mineState}";
+                    lines.Add($"<color=#{goldHex}>{mineState}</color>");
+                }
                 else if (wg != null && wg.IsFarming)
                 {
                     string farmState = wg.FarmingStatusText;
@@ -590,6 +618,28 @@ namespace RTS.UI
                 {
                     details += $" | Queue: {b.TrainingQueue.Count}/{Building.MaxTrainingQueueSize}";
                     lines.Add($"<color=#{muted}>Training queue</color>  {b.TrainingQueue.Count} / {Building.MaxTrainingQueueSize}");
+                }
+
+                Mine mine = b.IsConstructed ? Mine.FromBuilding(b) : null;
+                if (mine != null)
+                {
+                    string goldHex = ColorUtility.ToHtmlStringRGB(UITheme.Gold);
+                    string workerLine = $"<color=#{muted}>WORKER</color>  {mine.WorkerCount} / {MineRules.MaxWorkers}";
+                    string rateText = $"+{MineRules.GoldPerCycle} gold / {MineRules.CycleSeconds:0.#}s";
+                    details += $" | Worker: {mine.WorkerCount}/{MineRules.MaxWorkers}";
+
+                    switch (mine.WorkerState)
+                    {
+                        case MineWorkerState.Working:
+                            lines.Add($"{workerLine}     <color=#{goldHex}>Producing {rateText}</color>");
+                            break;
+                        case MineWorkerState.Assigned:
+                            lines.Add($"{workerLine}     <color=#{accent}>Worker on the way</color>");
+                            break;
+                        default:
+                            lines.Add($"{workerLine}     <color=#{muted}>Idle - assign a worker ({rateText})</color>");
+                            break;
+                    }
                 }
             }
 
@@ -656,6 +706,8 @@ namespace RTS.UI
                 CreateBuildButton(BuildingType.Barracks, "Barracks", "100W");
                 CreateBuildButton(BuildingType.Stable, "Stable", "120W 20G");
                 CreateBuildButton(BuildingType.Blacksmith, "Blacksmith", "120W 40G");
+                // Maden yalnızca altınla kurulur (Medieval: Mine, Sci-Fi: Gold Refinery)
+                CreateBuildButton(BuildingType.Mine, "Mine", $"{MineRules.DefaultGoldCost}G");
                 CreateFarmButton();
                 return;
             }
@@ -684,6 +736,13 @@ namespace RTS.UI
                             UpdatePrimarySelectionPanel(capturedBuilding);
                         });
                     }
+                }
+
+                // Maden: tek işçi atanabilir veya atanan işçi çıkarılabilir
+                Mine mine = Mine.FromBuilding(b);
+                if (mine != null)
+                {
+                    CreateMineWorkerButtons(mine);
                 }
 
                 // Silah ve zırh yükseltmeleri: her hat için sıradaki kademe tek bir butonla gösterilir
@@ -784,6 +843,30 @@ namespace RTS.UI
             if (btn != null && busy)
             {
                 btn.interactable = false;
+            }
+        }
+
+        /// <summary>
+        /// Seçili madenin işçi butonları: işçi yoksa "Assign Worker" (en yakın boştaki işçiyi gönderir),
+        /// varsa "Remove Worker" (işçiyi madenden çıkarır, üretim durur).
+        /// </summary>
+        private void CreateMineWorkerButtons(Mine mine)
+        {
+            Mine capturedMine = mine;
+            if (mine.HasWorker)
+            {
+                string state = mine.WorkerState == MineWorkerState.Working ? "Mining" : "On the way";
+                CreateCommandButton($"Remove Worker\n({state})", () =>
+                {
+                    GameCommands.RequestRemoveMineWorker(capturedMine);
+                });
+            }
+            else
+            {
+                CreateCommandButton($"Assign Worker\n({MineRules.MaxWorkers} slot)", () =>
+                {
+                    GameCommands.RequestAssignWorkerToMine(capturedMine);
+                });
             }
         }
 
@@ -1000,7 +1083,7 @@ namespace RTS.UI
             IReadOnlyList<Unit> myUnits = Unit.GetUnitsByOwner(localId);
             for (int i = 0; i < myUnits.Count; i++)
             {
-                if (myUnits[i] != null && myUnits[i].IsAlive)
+                if (myUnits[i] != null && myUnits[i].IsAlive && !myUnits[i].IsHiddenInBuilding)
                     SpawnDot(myUnits[i].GridCell, myCol, 5f);
             }
 

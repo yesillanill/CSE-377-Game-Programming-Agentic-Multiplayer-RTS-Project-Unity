@@ -31,6 +31,8 @@ namespace RTS.Units
         private UnitState currentState = UnitState.Idle;
         private bool isSelected = false;
         private bool isVisibleInFog = true;
+        private bool fogVisibleRaw = true;
+        private bool isHiddenInBuilding = false;
         private bool populationRegistered = false;
         private Collider2D unitCollider;
 
@@ -95,6 +97,12 @@ namespace RTS.Units
         public UnitState State => currentState;
         public bool IsAlive => currentHealth > 0;
         public bool IsVisibleInFog => isVisibleInFog;
+
+        /// <summary>
+        /// Birim bir binanın içinde mi (ör. madende çalışan işçi)? İçerideyken hiçbir client'ta görünmez,
+        /// seçilemez, tıklanamaz ve düşmanlar tarafından hedeflenemez.
+        /// </summary>
+        public bool IsHiddenInBuilding => isHiddenInBuilding;
         public GameObject GameObject => gameObject;
 
         public Vector2 WorldPosition => transform.position;
@@ -379,12 +387,57 @@ namespace RTS.Units
                 visible = true;
             }
 
-            isVisibleInFog = visible;
+            fogVisibleRaw = visible;
 
-            if (mainSpriteRenderer != null) mainSpriteRenderer.enabled = visible;
-            if (teamColorMarker != null) teamColorMarker.enabled = visible;
-            if (healthBar != null) healthBar.SetFogVisibility(visible);
-            if (!visible && selectionRing != null) selectionRing.SetActive(false);
+            // Binanın içindeki birim (madendeki işçi) kimseye görünmez
+            bool show = visible && !isHiddenInBuilding;
+            isVisibleInFog = show;
+
+            if (mainSpriteRenderer != null) mainSpriteRenderer.enabled = show;
+            if (teamColorMarker != null) teamColorMarker.enabled = show;
+            if (healthBar != null) healthBar.SetFogVisibility(show);
+            if (!show && selectionRing != null) selectionRing.SetActive(false);
+        }
+
+        /// <summary>
+        /// Birimi bir binanın içine sokar / çıkarır (yalnızca sahibin client'ı çağırır, diğerlerine RPC ile yayılır).
+        /// İçerideyken görsel, can barı ve collider kapanır; birim seçimden düşer.
+        /// </summary>
+        public void SetHiddenInBuilding(bool hidden)
+        {
+            if (!IsMine || isHiddenInBuilding == hidden) return;
+
+            ApplyHiddenInBuilding(hidden);
+
+            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null && photonView.ViewID != 0)
+            {
+                photonView.RPC(nameof(RPC_SetHiddenInBuilding), RpcTarget.Others, hidden);
+            }
+        }
+
+        /// <summary>
+        /// [PunRPC] Birimin sahibi tarafından tetiklenir ve diğer client'larda (RpcTarget.Others) çalışır.
+        /// </summary>
+        [PunRPC]
+        private void RPC_SetHiddenInBuilding(bool hidden)
+        {
+            ApplyHiddenInBuilding(hidden);
+        }
+
+        private void ApplyHiddenInBuilding(bool hidden)
+        {
+            isHiddenInBuilding = hidden;
+
+            if (unitCollider == null) unitCollider = GetComponent<Collider2D>();
+            if (unitCollider != null) unitCollider.enabled = !hidden;
+
+            if (hidden && isSelected && SelectionManager.Instance != null)
+            {
+                SelectionManager.Instance.DeselectObject(this);
+            }
+            if (hidden) SetSelected(false);
+
+            SetFogVisibility(fogVisibleRaw);
         }
 
         /// <summary>

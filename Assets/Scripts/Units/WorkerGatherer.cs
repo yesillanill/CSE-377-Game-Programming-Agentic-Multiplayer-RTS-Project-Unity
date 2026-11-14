@@ -31,7 +31,9 @@ namespace RTS.Units
             MovingToFire,
             ExtinguishingFire,
             MovingToFarm,
-            WorkingFarm
+            WorkingFarm,
+            MovingToMine,
+            WorkingMine
         }
 
         private Unit unit;
@@ -58,10 +60,17 @@ namespace RTS.Units
         /// <summary>Boşta kalan işçinin kendiliğinden tarlaya gitmeden önce beklediği süre (oyuncunun komutlarıyla çakışmasın).</summary>
         private const float AutoFarmIdleDelay = 1.0f;
 
+        // Maden: işçinin atandığı (ve içinde çalıştığı) maden
+        private Mine targetMine;
+        private bool isInsideMine;
+        private Vector2Int insideMineBottomLeft;
+        private Vector2Int insideMineFootprint;
+
         // Yangın söndürme: işçi o anki işini bırakır, yangın bitince bu işe geri döner
         private Building targetBurningBuilding;
         private ResourceNode resumeNodeAfterFire;
         private Building resumeConstructionAfterFire;
+        private Mine resumeMineAfterFire;
 
         // Toplama "çalışma" animasyonu yalnızca görsel alt objeye uygulanır (collider / can barı / seçim halkası etkilenmez)
         private Transform pulseTarget;
@@ -101,6 +110,32 @@ namespace RTS.Units
         public bool IsTargetingFarm(FarmPlot plot)
         {
             return plot != null && targetFarm == plot && IsFarming && unit != null && unit.IsAlive;
+        }
+
+        /// <summary>İşçi bir madene atanmış mı (yolda veya girişte çalışıyor)?</summary>
+        public bool IsMining => stage == GatherStage.MovingToMine || stage == GatherStage.WorkingMine;
+
+        /// <summary>İşçi maden girişine ulaşmış ve çalışıyor mu?</summary>
+        public bool IsWorkingInMine => stage == GatherStage.WorkingMine;
+
+        /// <summary>İşçinin atandığı maden (yoksa null).</summary>
+        public Mine AssignedMine => IsMining ? targetMine : null;
+
+        /// <summary>İşçi şu anda verilen maden için mi çalışıyor? (Mine atama geçerliliği için.)</summary>
+        public bool IsTargetingMine(Mine mine)
+        {
+            return mine != null && targetMine == mine && IsMining && unit != null && unit.IsAlive;
+        }
+
+        /// <summary>HUD için maden işinin kısa açıklaması.</summary>
+        public string MiningStatusText
+        {
+            get
+            {
+                if (!IsMining || targetMine == null) return string.Empty;
+                string mineName = MineRules.DisplayName;
+                return stage == GatherStage.MovingToMine ? $"Going to the {mineName}" : $"Mining gold at the {mineName}";
+            }
         }
         public bool IsExtinguishing => stage == GatherStage.ExtinguishingFire;
 
@@ -147,7 +182,9 @@ namespace RTS.Units
                 targetNode = null;
                 targetBuildingToConstruct = null;
                 ClearFarmTarget();
+                ClearMineTarget();
                 ClearFirefightingState();
+                OnGatherStateChanged?.Invoke(this);
             }
 
             if (stage == GatherStage.None)
@@ -180,7 +217,8 @@ namespace RTS.Units
 
             idleTimeForAutoFarm = 0f;
 
-            if (stage != GatherStage.HarvestingAtNode && stage != GatherStage.ExtinguishingFire && stage != GatherStage.WorkingFarm)
+            if (stage != GatherStage.HarvestingAtNode && stage != GatherStage.ExtinguishingFire &&
+                stage != GatherStage.WorkingFarm && stage != GatherStage.WorkingMine)
             {
                 ResetVisualScale();
             }
@@ -214,6 +252,12 @@ namespace RTS.Units
                 case GatherStage.WorkingFarm:
                     TickWorkingFarm();
                     break;
+                case GatherStage.MovingToMine:
+                    TickMovingToMine();
+                    break;
+                case GatherStage.WorkingMine:
+                    TickWorkingMine();
+                    break;
             }
         }
 
@@ -221,6 +265,7 @@ namespace RTS.Units
         {
             ResetVisualScale();
             ClearFarmTarget();
+            ClearMineTarget(exitBuilding: false);
         }
 
         /// <summary>
@@ -276,6 +321,7 @@ namespace RTS.Units
             hasReceivedMoveOrGatherCommand = true;
             ClearFirefightingState();
             ClearFarmTarget();
+            ClearMineTarget();
 
             // Zaten aynı düğümü topluyorsak zamanlayıcıyı sıfırlama
             if (targetNode == node && (stage == GatherStage.HarvestingAtNode || stage == GatherStage.MovingToNode))
@@ -350,6 +396,7 @@ namespace RTS.Units
             ResetVisualScale();
             ClearFirefightingState();
             ClearFarmTarget();
+            ClearMineTarget();
             targetNode = null;
             targetBuildingToConstruct = building;
 
@@ -368,9 +415,239 @@ namespace RTS.Units
             targetNode = null;
             targetBuildingToConstruct = null;
             ClearFarmTarget();
+            ClearMineTarget();
             ClearFirefightingState();
             idleTimeForAutoFarm = 0f;
             OnGatherStateChanged?.Invoke(this);
+        }
+
+        // =====================================================================
+        // Maden (Mine): işçi madenin girişinde çalışır, çalıştığı sürece maden altın üretir
+        // =====================================================================
+
+        /// <summary>
+        /// İşçiyi verilen madene atar ve girişine yürütür (GameCommands.RequestMineWork / RequestAssignWorkerToMine).
+        /// Madende başka işçi varsa veya maden henüz kurulmadıysa false döner.
+        /// </summary>
+        public bool StartMineWork(Mine mine)
+        {
+            if (unit == null || !unit.IsMine || !unit.IsAlive || mine == null || IsFirefighting)
+                return false;
+            if (mine.OwnerId != unit.OwnerId || !mine.CanAcceptWorker(this))
+                return false;
+
+            // Zaten bu madende çalışıyorsa bir şey yapma
+            if (IsTargetingMine(mine))
+                return true;
+
+            hasReceivedMoveOrGatherCommand = true;
+            ResetVisualScale();
+            ClearFirefightingState();
+            ClearFarmTarget();
+            ClearMineTarget();
+            targetNode = null;
+            targetBuildingToConstruct = null;
+
+            if (!mine.TryReserve(this))
+                return false;
+
+            targetMine = mine;
+            repathTimer = 0.45f;
+            MoveToMineEntrance(mine);
+            stage = GatherStage.MovingToMine;
+            unit.SetState(UnitState.Gathering);
+            OnGatherStateChanged?.Invoke(this);
+            return true;
+        }
+
+        /// <summary>İşçiyi madenden çıkarır (madenin "Remove Worker" butonu): işçi girişin önünde boşta kalır.</summary>
+        public void StopMineWork()
+        {
+            if (!IsMining && targetMine == null) return;
+
+            ResetVisualScale();
+            ClearMineTarget();
+            stage = GatherStage.None;
+            if (movement != null) movement.StopMoving(setIdleState: false);
+            if (unit != null) unit.SetState(UnitState.Idle);
+            idleTimeForAutoFarm = 0f;
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        /// <summary>Maden yıkıldığında Mine tarafından çağrılır.</summary>
+        public void NotifyMineLost(Mine mine)
+        {
+            if (mine == null) return;
+            if (resumeMineAfterFire == mine) resumeMineAfterFire = null;
+            if (targetMine != mine) return;
+
+            targetMine = null;
+            ExitMine(); // Maden yıkıldı: içerideki işçi girişin önüne çıkar
+            if (IsMining)
+            {
+                ResetVisualScale();
+                stage = GatherStage.None;
+                if (unit != null && unit.IsAlive) unit.SetState(UnitState.Idle);
+                OnGatherStateChanged?.Invoke(this);
+            }
+        }
+
+        /// <summary>
+        /// Maden atamasını bırakır. exitBuilding = true iken işçi madenin içindeyse girişin önüne çıkar
+        /// (birim yok edilirken false: ağ mesajı / taşıma yapılmaz).
+        /// </summary>
+        private void ClearMineTarget(bool exitBuilding = true)
+        {
+            if (exitBuilding) ExitMine();
+            else isInsideMine = false;
+
+            if (targetMine == null) return;
+            Mine mine = targetMine;
+            targetMine = null;
+            mine.Release(this);
+        }
+
+        private bool IsMineTargetValid()
+        {
+            return targetMine != null && targetMine.IsOperational && targetMine.AssignedWorker == this;
+        }
+
+        /// <summary>İşçiyi madenin girişinin (alt kenarın ortası) önündeki hücreye, doluysa en yakın komşu hücreye yürütür.</summary>
+        private void MoveToMineEntrance(Mine mine)
+        {
+            Building b = mine != null ? mine.Building : null;
+            if (b == null || movement == null) return;
+
+            Vector2Int bl = b.BottomLeftCell;
+            Vector2Int fp = b.Footprint;
+            Vector2Int entrance = new Vector2Int(bl.x + fp.x / 2, bl.y - 1);
+
+            GridManager grid = GridManager.Instance;
+            if (grid != null && grid.IsInBounds(entrance) && grid.IsWalkable(entrance))
+            {
+                movement.MoveToCell(entrance, changeUnitStateToMoving: false, reserveCell: true);
+            }
+            else
+            {
+                movement.MoveToFootprintNeighbor(bl, fp, changeUnitStateToMoving: false);
+            }
+        }
+
+        /// <summary>Maden geçersizleşti (yıkıldı, işçi çıkarıldı): işçi boşta kalır, üzerinde yük varsa bırakmaya gider.</summary>
+        private void AbandonMine()
+        {
+            ResetVisualScale();
+            ClearMineTarget();
+            stage = GatherStage.None;
+
+            if (carriedAmount > 0 && SendToNearestTownCenter())
+                return;
+
+            unit.SetState(UnitState.Idle);
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        private void TickMovingToMine()
+        {
+            if (!IsMineTargetValid())
+            {
+                AbandonMine();
+                return;
+            }
+
+            Building b = targetMine.Building;
+
+            // İşçi madenin footprint'i içindeyse önce dışarı çıksın
+            if (b.ContainsCell(unit.GridCell))
+            {
+                if (!movement.IsMoving)
+                {
+                    movement.MoveToFootprintNeighbor(b.BottomLeftCell, b.Footprint, changeUnitStateToMoving: false);
+                }
+                return;
+            }
+
+            float reachDist = Mathf.Max(b.Footprint.x, b.Footprint.y) * 0.5f + 1.25f;
+            float dist = Vector2.Distance(transform.position, b.transform.position);
+
+            if (dist <= reachDist || HasArrivedAtAssignedCellNear(dist, reachDist))
+            {
+                movement.StopMoving(setIdleState: false);
+                stage = GatherStage.WorkingMine;
+                EnterMine(targetMine);
+                targetMine.NotifyWorkerArrived(this);
+                OnGatherStateChanged?.Invoke(this);
+                return;
+            }
+
+            if (!movement.IsMoving)
+            {
+                repathTimer -= Time.deltaTime;
+                if (repathTimer <= 0f)
+                {
+                    repathTimer = 0.45f;
+                    MoveToMineEntrance(targetMine);
+                }
+            }
+        }
+
+        private void TickWorkingMine()
+        {
+            if (!IsMineTargetValid())
+            {
+                AbandonMine();
+                return;
+            }
+
+            // İşçi madenin içinde (görünmez) çalışır; altın üretimini Mine bileşeni yapar.
+            // Güvenlik: bir sebeple içeride değilse tekrar içeri gir.
+            if (!isInsideMine)
+            {
+                EnterMine(targetMine);
+            }
+        }
+
+        /// <summary>
+        /// İşçi madenin girişine ulaştı: madenin içine girer (tüm client'larda gizlenir, seçilemez / hedeflenemez).
+        /// Hücre rezervasyonu bırakılır, böylece giriş önü başka birimlere açık kalır.
+        /// </summary>
+        private void EnterMine(Mine mine)
+        {
+            Building b = mine != null ? mine.Building : null;
+            if (b == null || unit == null || movement == null) return;
+
+            ResetVisualScale();
+            insideMineBottomLeft = b.BottomLeftCell;
+            insideMineFootprint = b.Footprint;
+            isInsideMine = true;
+
+            movement.PlaceAt(b.transform.position);
+            unit.SetHiddenInBuilding(true);
+        }
+
+        /// <summary>
+        /// İşçi madenden çıkar: girişin önündeki (doluysa en yakın boş) hücrede tekrar görünür olur.
+        /// Maden yıkılmış olsa bile kayıtlı footprint kullanılır.
+        /// </summary>
+        private void ExitMine()
+        {
+            if (!isInsideMine) return;
+            isInsideMine = false;
+            if (unit == null || movement == null) return;
+
+            Vector2Int bl = insideMineBottomLeft;
+            Vector2Int fp = insideMineFootprint;
+            Vector2Int entrance = new Vector2Int(bl.x + fp.x / 2, bl.y - 1);
+
+            GridManager grid = GridManager.Instance;
+            Vector2Int exitCell = grid != null ? grid.GetNearestWalkableAroundFootprint(bl, fp, entrance) : entrance;
+            Vector2 exitWorld = grid != null ? grid.CellToWorld(exitCell) : new Vector2(exitCell.x + 0.5f, exitCell.y + 0.5f);
+
+            movement.PlaceAt(exitWorld);
+            if (unit.IsAlive)
+            {
+                unit.SetHiddenInBuilding(false);
+            }
         }
 
         // =====================================================================
@@ -402,6 +679,7 @@ namespace RTS.Units
             ResetVisualScale();
             ClearFirefightingState();
             ClearFarmTarget();
+            ClearMineTarget();
             targetNode = null;
             targetBuildingToConstruct = null;
             returnToFarmingAfterDropOff = false;
@@ -565,10 +843,13 @@ namespace RTS.Units
             {
                 resumeNodeAfterFire = targetNode;
                 resumeConstructionAfterFire = targetBuildingToConstruct;
+                resumeMineAfterFire = IsMining ? targetMine : null;
             }
 
             ResetVisualScale();
             ClearFarmTarget();
+            // Yangın sırasında maden boşalır (üretim durur); yangın bitince işçi madene geri döner
+            ClearMineTarget();
             targetNode = null;
             targetBuildingToConstruct = null;
             targetBurningBuilding = burningBuilding;
@@ -585,6 +866,7 @@ namespace RTS.Units
             targetBurningBuilding = null;
             resumeNodeAfterFire = null;
             resumeConstructionAfterFire = null;
+            resumeMineAfterFire = null;
         }
 
         private void TickMovingToFire()
@@ -653,8 +935,15 @@ namespace RTS.Units
         {
             ResourceNode node = resumeNodeAfterFire;
             Building construction = resumeConstructionAfterFire;
+            Mine mine = resumeMineAfterFire;
             ClearFirefightingState();
             stage = GatherStage.None;
+
+            // Madene dönüş: maden hâlâ ayaktaysa ve bu arada başka işçi atanmadıysa
+            if (mine != null && StartMineWork(mine))
+            {
+                return;
+            }
 
             if (node != null && !node.IsDepleted)
             {

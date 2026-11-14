@@ -146,6 +146,12 @@ namespace RTS.Core
                 BuildingType = BuildingType.Blacksmith, WoodCost = 120, FoodCost = 0, GoldCost = 40,
                 Footprint = new Vector2Int(3, 3)
             };
+            // Maden yalnızca altınla kurulur (bkz. MineData.asset)
+            state.KnownBuildings[BuildingType.Mine] = new BuildingSpec
+            {
+                BuildingType = BuildingType.Mine, WoodCost = 0, FoodCost = 0, GoldCost = MineRules.DefaultGoldCost,
+                Footprint = new Vector2Int(2, 2)
+            };
 
             // Silah (3 kademe) ve zırh (4 kademe) yükseltmeleri
             UpgradeCatalog.RegisterAll(state.KnownTechs);

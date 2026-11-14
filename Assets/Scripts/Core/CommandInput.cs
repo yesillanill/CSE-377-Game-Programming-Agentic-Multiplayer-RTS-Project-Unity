@@ -108,16 +108,19 @@ namespace RTS.Core
         }
 
         /// <summary>
-        /// Verilen dünya noktasındaki bağlamsal hedefleri bulur: görünür düşman, kendi tamamlanmamış binamız, açılmış kaynak.
+        /// Verilen dünya noktasındaki bağlamsal hedefleri bulur: görünür düşman, kendi tamamlanmamış binamız,
+        /// kendi kurulmuş madenimiz (işçi ataması için) ve açılmış kaynak.
         /// </summary>
         private static void ResolveContextTargets(
             Vector2 worldPoint,
             out ISelectable enemyTarget,
             out Building ownUnfinishedBuilding,
+            out Mine ownMine,
             out ResourceNode resourceNode)
         {
             enemyTarget = null;
             ownUnfinishedBuilding = null;
+            ownMine = null;
             resourceNode = null;
 
             Collider2D[] hits = Physics2D.OverlapPointAll(worldPoint);
@@ -140,6 +143,10 @@ namespace RTS.Core
                     else if (selectable is Building b && !b.IsConstructed)
                     {
                         ownUnfinishedBuilding = b;
+                    }
+                    else if (selectable is Building ownBuilding && ownMine == null)
+                    {
+                        ownMine = Mine.FromBuilding(ownBuilding);
                     }
                 }
 
@@ -200,13 +207,12 @@ namespace RTS.Core
         public bool HasContextTargetAt(Vector2 worldPoint)
         {
             Physics2D.SyncTransforms();
-            ResolveContextTargets(worldPoint, out ISelectable enemy, out Building ownUnfinished, out ResourceNode node);
+            ResolveContextTargets(worldPoint, out ISelectable enemy, out Building ownUnfinished, out Mine ownMine, out ResourceNode node);
             if (enemy != null || ownUnfinished != null || node != null) return true;
 
-            // Seçimde işçi varsa kendi tarlamız da bağlamsal hedeftir (ekim / hasat komutu)
-            return SelectionManager.Instance != null &&
-                   SelectionManager.Instance.GetSelectedWorkers().Count > 0 &&
-                   TryGetOwnFarmAt(worldPoint, out _);
+            // Seçimde işçi varsa kendi madenimiz (işçi ataması) ve tarlamız (ekim / hasat) da bağlamsal hedeftir
+            bool hasWorkers = SelectionManager.Instance != null && SelectionManager.Instance.GetSelectedWorkers().Count > 0;
+            return hasWorkers && (ownMine != null || TryGetOwnFarmAt(worldPoint, out _));
         }
 
         /// <summary>
@@ -249,7 +255,7 @@ namespace RTS.Core
             if (selectedUnits.Count == 0)
                 return;
 
-            ResolveContextTargets(worldPoint, out ISelectable enemyTarget, out Building ownUnfinishedBuilding, out ResourceNode resourceNode);
+            ResolveContextTargets(worldPoint, out ISelectable enemyTarget, out Building ownUnfinishedBuilding, out Mine ownMine, out ResourceNode resourceNode);
 
             // Bağlama göre GameCommands çağrısı (Kural 3)
             if (enemyTarget != null)
@@ -259,6 +265,21 @@ namespace RTS.Core
             else if (ownUnfinishedBuilding != null && selectedWorkers.Count > 0)
             {
                 GameCommands.RequestAssistBuild(selectedWorkers, ownUnfinishedBuilding);
+            }
+            else if (ownMine != null && selectedWorkers.Count > 0)
+            {
+                // Kendi madenimize tıklandı: en yakın seçili işçi madene atanır, diğerleri yanına yürür
+                GameCommands.RequestMineWork(selectedWorkers, ownMine);
+
+                if (selectedUnits.Count > selectedWorkers.Count)
+                {
+                    List<Unit> nonWorkers = new List<Unit>();
+                    for (int i = 0; i < selectedUnits.Count; i++)
+                    {
+                        if (!selectedWorkers.Contains(selectedUnits[i])) nonWorkers.Add(selectedUnits[i]);
+                    }
+                    if (nonWorkers.Count > 0) GameCommands.RequestMove(nonWorkers, ownMine.transform.position);
+                }
             }
             else if (resourceNode == null && selectedWorkers.Count > 0 && TryGetOwnFarmAt(worldPoint, out RTS.Farming.FarmPlot farmPlot))
             {
