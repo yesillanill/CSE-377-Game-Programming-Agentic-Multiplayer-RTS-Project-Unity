@@ -199,6 +199,41 @@ namespace RTS.Resources
             OnResourcesChanged?.Invoke(wood, food, gold);
         }
 
+        public int GetAmount(ResourceType type)
+        {
+            switch (type)
+            {
+                case ResourceType.Wood: return wood;
+                case ResourceType.Food: return food;
+                case ResourceType.Gold: return gold;
+                default: return 0;
+            }
+        }
+
+        /// <summary>
+        /// Kaynaktan en fazla 'amount' kadar siler (eldekinden fazlası silinmez) ve gerçekten silinen miktarı döndürür.
+        /// Felaketlerde (yangın) kaynak kaybı için kullanılır.
+        /// </summary>
+        public int RemoveUpTo(ResourceType type, int amount)
+        {
+            if (amount <= 0) return 0;
+
+            int removed;
+            switch (type)
+            {
+                case ResourceType.Wood: removed = Mathf.Min(amount, wood); wood -= removed; break;
+                case ResourceType.Food: removed = Mathf.Min(amount, food); food -= removed; break;
+                case ResourceType.Gold: removed = Mathf.Min(amount, gold); gold -= removed; break;
+                default: return 0;
+            }
+
+            if (removed > 0)
+            {
+                OnResourcesChanged?.Invoke(wood, food, gold);
+            }
+            return removed;
+        }
+
         public void AddPopulation(int delta)
         {
             currentPopulation = Mathf.Max(0, currentPopulation + delta);

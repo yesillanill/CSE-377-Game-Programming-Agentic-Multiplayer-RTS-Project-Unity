@@ -85,6 +85,8 @@ namespace RTS.Combat
             WorkerGatherer gatherer = GetComponent<WorkerGatherer>();
             if (gatherer != null)
             {
+                // Yangın söndüren işçi yangın bitene kadar saldırıya geçmez
+                if (gatherer.IsFirefighting) return;
                 gatherer.CancelJobs();
             }
 

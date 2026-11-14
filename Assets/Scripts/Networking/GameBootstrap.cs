@@ -182,7 +182,20 @@ namespace RTS.Networking
                 playerSpawner.SpawnLocalPlayerInitialEntities();
             }
 
-            // 3. Görünürlük servisini hemen bir kez çalıştır
+            // 3. Rastgele felaket (yangın / salgın) zamanlayıcısını başlat (DisasterManager sahnede hazır bulunur)
+            RTS.Disasters.DisasterManager disasterManager = RTS.Disasters.DisasterManager.Instance != null
+                ? RTS.Disasters.DisasterManager.Instance
+                : FindAnyObjectByType<RTS.Disasters.DisasterManager>();
+            if (disasterManager != null)
+            {
+                disasterManager.BeginMatch();
+            }
+            else
+            {
+                Debug.LogWarning("[GameBootstrap] Sahnede DisasterManager bulunamadı; yangın / salgın felaketleri devre dışı.");
+            }
+
+            // 4. Görünürlük servisini hemen bir kez çalıştır
             if (VisibilityService.Instance != null)
             {
                 VisibilityService.Instance.RecalculateVisibility(ResourceManager.LocalPlayerActorNumber);

@@ -26,7 +26,9 @@ namespace RTS.Units
             HarvestingAtNode,
             MovingToDropOff,
             MovingToBuildSite,
-            ConstructingBuilding
+            ConstructingBuilding,
+            MovingToFire,
+            ExtinguishingFire
         }
 
         private Unit unit;
@@ -43,6 +45,11 @@ namespace RTS.Units
         private Vector2 lastNodePosition;
 
         private Building targetBuildingToConstruct;
+
+        // Yangın söndürme: işçi o anki işini bırakır, yangın bitince bu işe geri döner
+        private Building targetBurningBuilding;
+        private ResourceNode resumeNodeAfterFire;
+        private Building resumeConstructionAfterFire;
 
         // Toplama "çalışma" animasyonu yalnızca görsel alt objeye uygulanır (collider / can barı / seçim halkası etkilenmez)
         private Transform pulseTarget;
@@ -62,6 +69,16 @@ namespace RTS.Units
         public bool IsActivelyGathering => stage == GatherStage.MovingToNode ||
                                            stage == GatherStage.HarvestingAtNode ||
                                            stage == GatherStage.MovingToDropOff;
+        public bool IsFirefighting => stage == GatherStage.MovingToFire || stage == GatherStage.ExtinguishingFire;
+        public bool IsExtinguishing => stage == GatherStage.ExtinguishingFire;
+
+        /// <summary>Birim yangın söndürmekle meşgul bir işçi mi? (Bu sırada oyuncu komutu alamaz.)</summary>
+        public static bool IsUnitFirefighting(Unit u)
+        {
+            if (u == null) return false;
+            WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+            return wg != null && wg.IsFirefighting;
+        }
 
         private int MaxCarryCapacity => 30;
 
@@ -82,6 +99,12 @@ namespace RTS.Units
             if (unit == null || !unit.IsAlive || !unit.IsMine)
                 return;
 
+            // Yangın söndüren işçi yangın bitene kadar başka işe geçemez: durum dışarıdan değiştirildiyse geri al
+            if (IsFirefighting && unit.State != UnitState.Building)
+            {
+                unit.SetState(UnitState.Building);
+            }
+
             // Eğer birim dışarıdan başka bir duruma (Moving/Idle/Attacking) geçirildiyse aktif toplama/inşayı iptal et
             if (stage != GatherStage.None &&
                 unit.State != UnitState.Gathering &&
@@ -91,6 +114,7 @@ namespace RTS.Units
                 stage = GatherStage.None;
                 targetNode = null;
                 targetBuildingToConstruct = null;
+                ClearFirefightingState();
             }
 
             if (stage == GatherStage.None)
@@ -111,7 +135,7 @@ namespace RTS.Units
                 return;
             }
 
-            if (stage != GatherStage.HarvestingAtNode)
+            if (stage != GatherStage.HarvestingAtNode && stage != GatherStage.ExtinguishingFire)
             {
                 ResetVisualScale();
             }
@@ -132,6 +156,12 @@ namespace RTS.Units
                     break;
                 case GatherStage.ConstructingBuilding:
                     TickConstructingBuilding();
+                    break;
+                case GatherStage.MovingToFire:
+                    TickMovingToFire();
+                    break;
+                case GatherStage.ExtinguishingFire:
+                    TickExtinguishingFire();
                     break;
             }
         }
@@ -188,10 +218,11 @@ namespace RTS.Units
         /// </summary>
         public void StartGathering(ResourceNode node)
         {
-            if (unit == null || !unit.IsMine || node == null || node.IsDepleted)
+            if (unit == null || !unit.IsMine || node == null || node.IsDepleted || IsFirefighting)
                 return;
 
             hasReceivedMoveOrGatherCommand = true;
+            ClearFirefightingState();
 
             // Zaten aynı düğümü topluyorsak zamanlayıcıyı sıfırlama
             if (targetNode == node && (stage == GatherStage.HarvestingAtNode || stage == GatherStage.MovingToNode))
@@ -259,11 +290,12 @@ namespace RTS.Units
         /// </summary>
         public void StartBuilding(Building building)
         {
-            if (unit == null || !unit.IsMine || building == null || !building.IsAlive || building.IsConstructed)
+            if (unit == null || !unit.IsMine || building == null || !building.IsAlive || building.IsConstructed || IsFirefighting)
                 return;
 
             hasReceivedMoveOrGatherCommand = true;
             ResetVisualScale();
+            ClearFirefightingState();
             targetNode = null;
             targetBuildingToConstruct = building;
 
@@ -274,10 +306,147 @@ namespace RTS.Units
 
         public void CancelJobs()
         {
+            // Yangın söndürme oyuncu / otomatik saldırı tarafından iptal edilemez; yangın bitince kendiliğinden biter
+            if (IsFirefighting) return;
+
             ResetVisualScale();
             stage = GatherStage.None;
             targetNode = null;
             targetBuildingToConstruct = null;
+            ClearFirefightingState();
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        // =====================================================================
+        // Yangın söndürme (DisasterManager)
+        // =====================================================================
+
+        /// <summary>
+        /// DisasterManager tarafından çağrılır: işçi o anki işini (toplama / inşa) bırakır, yanan binaya koşar
+        /// ve yangın sönene kadar söndürür. Yangın bitince önceki işine geri döner.
+        /// </summary>
+        public void StartFirefighting(Building burningBuilding)
+        {
+            if (unit == null || !unit.IsMine || !unit.IsAlive || burningBuilding == null ||
+                !burningBuilding.IsAlive || !burningBuilding.IsOnFire)
+                return;
+
+            if (IsFirefighting && targetBurningBuilding == burningBuilding)
+                return;
+
+            // Yangın bitince dönülecek işi hatırla (taşınan yük korunur)
+            if (!IsFirefighting)
+            {
+                resumeNodeAfterFire = targetNode;
+                resumeConstructionAfterFire = targetBuildingToConstruct;
+            }
+
+            ResetVisualScale();
+            targetNode = null;
+            targetBuildingToConstruct = null;
+            targetBurningBuilding = burningBuilding;
+
+            repathTimer = 0.45f;
+            movement.MoveToFootprintNeighbor(burningBuilding.BottomLeftCell, burningBuilding.Footprint, changeUnitStateToMoving: false);
+            stage = GatherStage.MovingToFire;
+            unit.SetState(UnitState.Building);
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        private void ClearFirefightingState()
+        {
+            targetBurningBuilding = null;
+            resumeNodeAfterFire = null;
+            resumeConstructionAfterFire = null;
+        }
+
+        private void TickMovingToFire()
+        {
+            Building b = targetBurningBuilding;
+            if (b == null || !b.IsAlive || !b.IsOnFire)
+            {
+                FinishFirefighting();
+                return;
+            }
+
+            // İşçi binanın footprint'i içindeyse önce dışarı çıksın
+            if (b.ContainsCell(unit.GridCell))
+            {
+                if (!movement.IsMoving)
+                {
+                    movement.MoveToFootprintNeighbor(b.BottomLeftCell, b.Footprint, changeUnitStateToMoving: false);
+                }
+                return;
+            }
+
+            float reachDist = Mathf.Max(b.Footprint.x, b.Footprint.y) * 0.5f + 1.85f;
+            float dist = Vector2.Distance(transform.position, b.transform.position);
+
+            if (dist <= reachDist || HasArrivedAtAssignedCellNear(dist, reachDist))
+            {
+                movement.StopMoving(setIdleState: false);
+                stage = GatherStage.ExtinguishingFire;
+                OnGatherStateChanged?.Invoke(this);
+                return;
+            }
+
+            if (!movement.IsMoving)
+            {
+                repathTimer -= Time.deltaTime;
+                if (repathTimer <= 0f)
+                {
+                    repathTimer = 0.45f;
+                    movement.MoveToFootprintNeighbor(b.BottomLeftCell, b.Footprint, changeUnitStateToMoving: false);
+                }
+            }
+        }
+
+        private void TickExtinguishingFire()
+        {
+            Building b = targetBurningBuilding;
+            if (b == null || !b.IsAlive || !b.IsOnFire)
+            {
+                ResetVisualScale();
+                FinishFirefighting();
+                return;
+            }
+
+            Vector2 toBuilding = (Vector2)b.transform.position - (Vector2)transform.position;
+            if (movement != null && toBuilding.sqrMagnitude > 0.0025f)
+            {
+                movement.FaceTowards(toBuilding);
+            }
+
+            ApplyWorkPulse();
+            b.ReportExtinguishWork();
+        }
+
+        /// <summary>Yangın söndü (veya bina yıkıldı): işçi yangından önceki işine geri döner.</summary>
+        private void FinishFirefighting()
+        {
+            ResourceNode node = resumeNodeAfterFire;
+            Building construction = resumeConstructionAfterFire;
+            ClearFirefightingState();
+            stage = GatherStage.None;
+
+            if (node != null && !node.IsDepleted)
+            {
+                StartGathering(node);
+                return;
+            }
+
+            if (construction != null && construction.IsAlive && !construction.IsConstructed)
+            {
+                StartBuilding(construction);
+                return;
+            }
+
+            if (carriedAmount > 0 && SendToNearestTownCenter())
+            {
+                return;
+            }
+
+            unit.SetState(UnitState.Idle);
             OnGatherStateChanged?.Invoke(this);
         }
 
@@ -293,7 +462,8 @@ namespace RTS.Units
             carriedAmount = Mathf.Min(MaxCarryCapacity, carriedAmount + harvestedAmount);
             OnGatherStateChanged?.Invoke(this);
 
-            if (carriedAmount >= MaxCarryCapacity)
+            // Yangın söndürürken gecikmeli gelen toplama onayı işçiyi yangından koparmasın
+            if (carriedAmount >= MaxCarryCapacity && !IsFirefighting)
             {
                 ResetVisualScale();
                 SendToNearestTownCenter();

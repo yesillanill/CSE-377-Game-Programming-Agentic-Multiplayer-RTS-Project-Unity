@@ -41,6 +41,45 @@ namespace RTS.Core
             return ValidationResult.Fail(reason);
         }
 
+        public const string FirefightingBusyMessage = "Workers are busy fighting the fire!";
+
+        /// <summary>
+        /// Yangın söndüren işçileri komut listesinden çıkarır (yangın bitene kadar başka iş alamazlar).
+        /// Liste tamamen yangıncılardan oluşuyorsa true döner ve uyarı gösterilir.
+        /// </summary>
+        private static bool FilterOutFirefighters(ref List<Unit> units)
+        {
+            if (units == null || units.Count == 0) return false;
+
+            List<Unit> available = null;
+            for (int i = 0; i < units.Count; i++)
+            {
+                if (WorkerGatherer.IsUnitFirefighting(units[i]))
+                {
+                    if (available == null)
+                    {
+                        available = new List<Unit>(units.Count);
+                        for (int k = 0; k < i; k++) available.Add(units[k]);
+                    }
+                }
+                else if (available != null)
+                {
+                    available.Add(units[i]);
+                }
+            }
+
+            if (available == null) return false; // Yangın söndüren yok
+
+            if (available.Count == 0)
+            {
+                Reject(FirefightingBusyMessage);
+                return true;
+            }
+
+            units = available;
+            return false;
+        }
+
         private static PlayerState GetCurrentPlayerState(int extraQueuedPop = 0)
         {
             if (ResourceManager.Instance != null)
@@ -59,6 +98,7 @@ namespace RTS.Core
             if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
             if (units == null || units.Count == 0)
                 return Reject("No units selected to move.");
+            if (FilterOutFirefighters(ref units)) return ValidationResult.Fail(FirefightingBusyMessage);
 
             PlayerState state = GetCurrentPlayerState();
             bool allOwned = true;
@@ -118,6 +158,7 @@ namespace RTS.Core
                 return Reject("No units selected to attack.");
             if (target == null)
                 return Reject("Invalid attack target.");
+            if (FilterOutFirefighters(ref attackers)) return ValidationResult.Fail(FirefightingBusyMessage);
 
             PlayerState state = GetCurrentPlayerState();
             bool allOwned = true;
@@ -167,6 +208,7 @@ namespace RTS.Core
                 return Reject("No Worker selected to gather resources.");
             if (node == null)
                 return Reject("Invalid resource node.");
+            if (FilterOutFirefighters(ref workers)) return ValidationResult.Fail(FirefightingBusyMessage);
 
             List<WorkerGatherer> gatherers = new List<WorkerGatherer>();
             bool allOwned = true;
@@ -211,6 +253,8 @@ namespace RTS.Core
             if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
             if (workers == null || workers.Count == 0)
                 return Reject("At least one Worker must be selected to build.");
+            // Kaynak harcanmadan önce: yalnızca yangın söndüren işçiler seçiliyse bina kurulmaz
+            if (FilterOutFirefighters(ref workers)) return ValidationResult.Fail(FirefightingBusyMessage);
 
             int workerOwner = workers[0] != null ? workers[0].OwnerId : -1;
             PlayerState state = GetCurrentPlayerState();
@@ -340,6 +384,7 @@ namespace RTS.Core
                 return Reject("You can only construct your own buildings.");
             if (unfinishedBuilding.IsConstructed)
                 return Reject("This building is already constructed.");
+            if (FilterOutFirefighters(ref workers)) return ValidationResult.Fail(FirefightingBusyMessage);
 
             int sentCount = 0;
             for (int i = 0; i < workers.Count; i++)

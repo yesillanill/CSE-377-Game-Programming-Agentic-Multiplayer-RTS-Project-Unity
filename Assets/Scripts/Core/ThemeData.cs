@@ -120,6 +120,13 @@ namespace RTS.Core
         public Sprite goldHudIcon;
         public Sprite populationHudIcon;
 
+        [Header("Disaster Visuals (Fire / Plague)")]
+        [Tooltip("Fire tile from the mode palette, drawn on top of burning buildings (Medieval: medievalEnvironment_21_0, Sci-Fi: scifiEnvironment_21_0).")]
+        public TileBase fireTile;
+
+        /// <summary>Yangın tile'ının sprite'ı (Tile değilse veya atanmamışsa null).</summary>
+        public Sprite FireSprite => fireTile is Tile t ? t.sprite : null;
+
         public bool TryGetUnitVisual(UnitData unitData, out UnitVisual visual)
         {
             if (unitData != null)

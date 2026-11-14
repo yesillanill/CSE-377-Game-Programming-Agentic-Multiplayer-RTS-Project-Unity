@@ -990,6 +990,11 @@ namespace RTS.EditorTools
             MatchManager matchManager = GetOrAddComponent<MatchManager>(matchGo);
             EditorUtility.SetDirty(matchManager);
 
+            // Rastgele yangın / salgın felaketleri (her iki oyun modu); sahnede hazır durur, çalışma anında eklenmez
+            RTS.Disasters.DisasterManager disasterManager =
+                GetOrAddComponent<RTS.Disasters.DisasterManager>(GetOrCreateSceneObject("DisasterManager"));
+            EditorUtility.SetDirty(disasterManager);
+
             GameBootstrap bootstrap = GetOrAddComponent<GameBootstrap>(GetOrCreateSceneObject("GameBootstrap"));
             EditorUtility.SetDirty(bootstrap);
 

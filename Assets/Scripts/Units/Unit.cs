@@ -452,6 +452,35 @@ namespace RTS.Units
             OnDamaged?.Invoke(this);
         }
 
+        /// <summary>
+        /// Salgın felaketi (DisasterManager): birimin SAHİBİ tarafından çağrılır.
+        /// Zırh uygulanmadan can 0'a çekilir, tüm client'lara yayılır ve birim ağdan yok edilir.
+        /// </summary>
+        public void KillByDisaster()
+        {
+            if (!IsMine || !IsAlive) return;
+
+            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null)
+            {
+                photonView.RPC(nameof(RPC_SyncHealth), RpcTarget.All, 0);
+            }
+            else
+            {
+                RPC_SyncHealth(0);
+            }
+
+            DestroySelfAuthorized();
+        }
+
+        /// <summary>Salgına yakalanan birimi yeşile boyar (yalnızca yerel görsel).</summary>
+        public void SetPlagueTint(bool infected)
+        {
+            if (mainSpriteRenderer != null)
+            {
+                mainSpriteRenderer.color = infected ? new Color(0.55f, 0.95f, 0.45f, 1f) : Color.white;
+            }
+        }
+
         private void DestroySelfAuthorized()
         {
             if (PhotonNetwork.InRoom && photonView != null && photonView.IsMine)

@@ -461,7 +461,7 @@ GameObject:
   - component: {fileID: 6961266706604673188}
   - component: {fileID: 2464509411684622615}
   - component: {fileID: 2785524203411373592}
-  - component: {fileID: 8070783246154077069}
+  - component: {fileID: 5234564062927394943}
   m_Layer: 7
   m_Name: Stable
   m_TagString: Untagged
@@ -634,7 +634,7 @@ MonoBehaviour:
   healthBar: {fileID: 6785708960573819911}
   spawnPoint: {fileID: 5106674582855362990}
   constructionVisual: {fileID: 4082840995376745530}
---- !u!114 &8070783246154077069
+--- !u!114 &5234564062927394943
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

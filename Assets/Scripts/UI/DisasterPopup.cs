@@ -1,0 +1,449 @@
+using System.Collections.Generic;
+using RTS.Core;
+using RTS.Disasters;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+namespace RTS.UI
+{
+    /// <summary>
+    /// Yangın / salgın felaketinin süresini top-bar'ın hemen altında, ortalı gösteren popup.
+    /// Her felaket türünün kendi popup'ı vardır; iki felaket aynı anda sürerse popup'lar alt alta dizilir
+    /// ve biri kapanınca diğeri yukarı kayar.
+    /// - Felaket sürdüğü sürece kapatılamaz (kapatma butonu gizlidir).
+    /// - Felaket bittikten sonra belirtilen süre (3 sn) içinde kendiliğinden kapanır.
+    /// - Çerçeve rengi: yangında kırmızı, salgında koyu yeşil.
+    /// Çalışma zamanında HUD_Canvas altında oluşturulur; sahneye kayıt gerektirmez.
+    /// </summary>
+    public class DisasterPopup : MonoBehaviour
+    {
+        // Tür başına bir popup ve görünür popup'ların gösterilme sırası (yığın)
+        private static readonly Dictionary<DisasterType, DisasterPopup> instances = new Dictionary<DisasterType, DisasterPopup>();
+        private static readonly List<DisasterPopup> visibleStack = new List<DisasterPopup>();
+
+        public static readonly Color FireBorderColor = UITheme.Hex("E0352B");
+        public static readonly Color PlagueBorderColor = UITheme.Hex("1E6B2E");
+
+        private const float PopupWidth = 620f;
+        private const float PopupHeight = 96f;
+        private const float GapBelowTopBar = 10f;
+        private const float StackGap = 10f;
+        private const float FadeSpeed = 6f;
+        private const float SlideSpeed = 12f;
+
+        private RectTransform rootRect;
+        private CanvasGroup canvasGroup;
+        private Image borderImage;
+        private Image glowImage;
+        private Image iconImage;
+        private TextMeshProUGUI titleText;
+        private TextMeshProUGUI statusText;
+        private RectTransform progressTrack;
+        private Image progressFill;
+        private Button closeButton;
+
+        private static float topOffset = 68f;
+        private bool isShowing;
+        private bool eventRunning;
+        private float closeTimer;
+        private DisasterType currentType;
+        private Color currentColor = FireBorderColor;
+
+        // Uyarı bildirimi (WarningToastText) popup'lar açıkken en alttakinin altına kaydırılır
+        private static RectTransform toastRect;
+        private static Vector2 toastOriginalPos;
+        private static bool toastShifted;
+
+        public bool IsShowing => isShowing;
+        public bool IsEventRunning => eventRunning;
+        public DisasterType Type => currentType;
+
+        /// <summary>Bu türün popup'ı (henüz oluşturulmadıysa null).</summary>
+        public static DisasterPopup Get(DisasterType type)
+        {
+            return instances.TryGetValue(type, out DisasterPopup popup) && popup != null ? popup : null;
+        }
+
+        public static DisasterPopup GetOrCreate(DisasterType type)
+        {
+            DisasterPopup existing = Get(type);
+            if (existing != null) return existing;
+
+            GameObject canvasGo = GameObject.Find("HUD_Canvas");
+            if (canvasGo == null)
+            {
+                Canvas anyCanvas = FindAnyObjectByType<Canvas>();
+                if (anyCanvas != null) canvasGo = anyCanvas.rootCanvas.gameObject;
+            }
+            if (canvasGo == null)
+            {
+                Debug.LogWarning("[DisasterPopup] HUD_Canvas bulunamadı; felaket popup'ı gösterilemiyor.");
+                return null;
+            }
+
+            GameObject go = new GameObject($"DisasterPopup_{type}", typeof(RectTransform), typeof(CanvasGroup));
+            go.layer = canvasGo.layer;
+            go.transform.SetParent(canvasGo.transform, false);
+            DisasterPopup popup = go.AddComponent<DisasterPopup>();
+            popup.currentType = type;
+            popup.currentColor = type == DisasterType.Fire ? FireBorderColor : PlagueBorderColor;
+            popup.Build(canvasGo.transform);
+            instances[type] = popup;
+            return popup;
+        }
+
+        /// <summary>Maç bittiğinde tüm popup'ları (felaket sürse bile) anında kapatır.</summary>
+        public static void ForceHideAll()
+        {
+            foreach (DisasterPopup popup in new List<DisasterPopup>(instances.Values))
+            {
+                if (popup != null) popup.HideInternal();
+            }
+        }
+
+        private void OnDestroy()
+        {
+            visibleStack.Remove(this);
+            if (instances.TryGetValue(currentType, out DisasterPopup registered) && (registered == this || registered == null))
+                instances.Remove(currentType);
+            if (visibleStack.Count == 0) RestoreToast();
+            if (instances.Count == 0) toastRect = null;
+        }
+
+        // =====================================================================
+        // Oluşturma
+        // =====================================================================
+        private void Build(Transform canvasRoot)
+        {
+            rootRect = (RectTransform)transform;
+            canvasGroup = GetComponent<CanvasGroup>();
+
+            // Top-bar'ın yüksekliğine göre hemen altına, ortalı yerleştir
+            Transform topBar = UIStyler.FindDeep(canvasRoot, "TopBar");
+            if (topBar is RectTransform topRt)
+            {
+                float h = topRt.rect.height > 1f ? topRt.rect.height : topRt.sizeDelta.y;
+                if (h > 1f) topOffset = h + GapBelowTopBar;
+
+                // Pause / ayarlar / maç sonucu panelleri popup'ın üzerinde kalsın: top-bar'ın hemen arkasına yerleş
+                Transform topLevel = topBar;
+                while (topLevel.parent != null && topLevel.parent != canvasRoot) topLevel = topLevel.parent;
+                if (topLevel.parent == canvasRoot)
+                {
+                    transform.SetSiblingIndex(topLevel.GetSiblingIndex() + 1);
+                }
+            }
+
+            UIStyler.Place(rootRect, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -topOffset),
+                new Vector2(PopupWidth, PopupHeight));
+
+            if (toastRect == null)
+            {
+                toastRect = UIStyler.FindDeep(canvasRoot, "WarningToastText") as RectTransform;
+                toastShifted = false;
+            }
+
+            TMP_FontAsset font = null;
+            TMP_Text anyText = canvasRoot.GetComponentInChildren<TMP_Text>(true);
+            if (anyText != null) font = anyText.font;
+
+            // Dış parıltı (çerçeve renginde, yumuşak)
+            glowImage = UIStyler.EnsureImage(rootRect, "Glow", UITheme.SoftShadow(UIStyler.RadiusLarge, 14), Color.white);
+            UIStyler.Stretch(glowImage.rectTransform, -16f, -16f, -16f, -16f);
+
+            // Zemin (tıklamaların oyun dünyasına geçmesini engeller)
+            Image bg = UIStyler.EnsureImage(rootRect, "Background", UITheme.Rounded(UIStyler.RadiusMedium),
+                UITheme.WithAlpha(UITheme.Surface, 0.97f), raycast: true);
+            UIStyler.Stretch(bg.rectTransform);
+
+            // Renkli çerçeve
+            borderImage = UIStyler.EnsureImage(rootRect, "Border", UITheme.RoundedOutline(UIStyler.RadiusMedium, 3f), FireBorderColor);
+            UIStyler.Stretch(borderImage.rectTransform);
+
+            // İkon
+            iconImage = UIStyler.EnsureImage(rootRect, "Icon", null, Color.white);
+            iconImage.preserveAspect = true;
+            UIStyler.Place(iconImage.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(18f, 2f), new Vector2(56f, 56f));
+
+            const float textLeft = 88f;
+            const float textRight = 44f;
+
+            titleText = UIStyler.EnsureText(rootRect, "Title", string.Empty, 20f, UITheme.TextPrimary,
+                FontStyles.Bold, TextAlignmentOptions.MidlineLeft, font);
+            RectTransform trt = titleText.rectTransform;
+            trt.anchorMin = new Vector2(0f, 1f);
+            trt.anchorMax = new Vector2(1f, 1f);
+            trt.pivot = new Vector2(0.5f, 1f);
+            trt.offsetMin = new Vector2(textLeft, -42f);
+            trt.offsetMax = new Vector2(-textRight, -12f);
+            titleText.enableAutoSizing = true;
+            titleText.fontSizeMin = 13f;
+            titleText.fontSizeMax = 20f;
+            titleText.richText = true;
+
+            statusText = UIStyler.EnsureText(rootRect, "Status", string.Empty, 15f, UITheme.TextSecondary,
+                FontStyles.Normal, TextAlignmentOptions.MidlineLeft, font);
+            RectTransform srt = statusText.rectTransform;
+            srt.anchorMin = new Vector2(0f, 1f);
+            srt.anchorMax = new Vector2(1f, 1f);
+            srt.pivot = new Vector2(0.5f, 1f);
+            srt.offsetMin = new Vector2(textLeft, -68f);
+            srt.offsetMax = new Vector2(-textRight, -44f);
+            statusText.enableAutoSizing = true;
+            statusText.fontSizeMin = 11f;
+            statusText.fontSizeMax = 15f;
+
+            // İlerleme çubuğu
+            Image track = UIStyler.EnsureImage(rootRect, "ProgressTrack", UITheme.Rounded(3), UITheme.SurfaceSunken);
+            progressTrack = track.rectTransform;
+            progressTrack.anchorMin = new Vector2(0f, 0f);
+            progressTrack.anchorMax = new Vector2(1f, 0f);
+            progressTrack.pivot = new Vector2(0f, 0f);
+            progressTrack.offsetMin = new Vector2(textLeft, 14f);
+            progressTrack.offsetMax = new Vector2(-textRight, 20f);
+
+            progressFill = UIStyler.EnsureImage(progressTrack, "Fill", UITheme.Rounded(3), FireBorderColor);
+            RectTransform frt = progressFill.rectTransform;
+            frt.anchorMin = new Vector2(0f, 0f);
+            frt.anchorMax = new Vector2(0f, 1f);
+            frt.pivot = new Vector2(0f, 0.5f);
+            frt.offsetMin = Vector2.zero;
+            frt.offsetMax = Vector2.zero;
+
+            // Kapatma butonu: yalnızca felaket bittikten sonra görünür
+            Image closeImg = UIStyler.EnsureImage(rootRect, "CloseButton", UITheme.Rounded(UIStyler.RadiusSmall),
+                UITheme.WithAlpha(UITheme.SurfaceRaised, 0.95f), raycast: true);
+            UIStyler.Place(closeImg.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-10f, -10f), new Vector2(26f, 26f));
+            closeButton = UIStyler.GetOrAdd<Button>(closeImg.gameObject);
+            closeButton.targetGraphic = closeImg;
+            closeButton.onClick.AddListener(HideImmediate);
+            TextMeshProUGUI closeLabel = UIStyler.EnsureText(closeImg.rectTransform, "Label", "X", 14f, UITheme.TextSecondary,
+                FontStyles.Bold, TextAlignmentOptions.Center, font);
+            UIStyler.Stretch(closeLabel.rectTransform);
+            closeButton.gameObject.SetActive(false);
+
+            canvasGroup.alpha = 0f;
+            canvasGroup.interactable = false;
+            canvasGroup.blocksRaycasts = false;
+            gameObject.SetActive(false);
+        }
+
+        // =====================================================================
+        // Genel API (DisasterManager)
+        // =====================================================================
+
+        public void ShowEvent(string title, string status, float progress01)
+        {
+            eventRunning = true;
+            closeTimer = 0f;
+
+            borderImage.color = currentColor;
+            glowImage.color = UITheme.WithAlpha(currentColor, 0.55f);
+            progressFill.color = currentColor;
+            ApplyIcon(currentType);
+
+            closeButton.gameObject.SetActive(false);
+
+            // Yığına ekle: yeni popup mevcutların altına, kendi yerinde belirir
+            if (!visibleStack.Contains(this))
+            {
+                visibleStack.Add(this);
+                canvasGroup.alpha = 0f;
+                rootRect.anchoredPosition = new Vector2(0f, GetTargetY());
+            }
+
+            isShowing = true;
+            gameObject.SetActive(true);
+            canvasGroup.interactable = true;
+            canvasGroup.blocksRaycasts = true;
+            UpdateToastPosition();
+
+            UpdateEvent(title, status, progress01);
+        }
+
+        public void UpdateEvent(string title, string status, float progress01)
+        {
+            if (titleText != null) titleText.text = ColorizeTitle(title);
+            if (statusText != null) statusText.text = status;
+            SetProgress(progress01);
+        }
+
+        /// <summary>Felaket bitti: son durumu gösterir ve closeDelay saniye sonra popup'ı kendiliğinden kapatır.</summary>
+        public void EndEvent(string title, string status, float closeDelay)
+        {
+            eventRunning = false;
+            UpdateEvent(title, status, 1f);
+            closeTimer = Mathf.Max(0f, closeDelay);
+            closeButton.gameObject.SetActive(true);
+        }
+
+        /// <summary>Kapatma butonu: yalnızca felaket bittikten sonra çalışır (felaket sürerken popup kapatılamaz).</summary>
+        public void HideImmediate()
+        {
+            if (eventRunning)
+                return;
+
+            HideInternal();
+        }
+
+        private void HideInternal()
+        {
+            eventRunning = false;
+            isShowing = false;
+            canvasGroup.alpha = 0f;
+            canvasGroup.interactable = false;
+            canvasGroup.blocksRaycasts = false;
+            visibleStack.Remove(this);
+            UpdateToastPosition();
+            gameObject.SetActive(false);
+        }
+
+        // =====================================================================
+        // Çalışma zamanı
+        // =====================================================================
+
+        private void Update()
+        {
+            float dt = Time.unscaledDeltaTime;
+
+            // Yığındaki yerine doğru kay (üstteki popup kapanınca bu yukarı çıkar)
+            Vector2 pos = rootRect.anchoredPosition;
+            float targetY = GetTargetY();
+            if (Mathf.Abs(pos.y - targetY) > 0.5f)
+            {
+                pos.y = Mathf.Lerp(pos.y, targetY, 1f - Mathf.Exp(-SlideSpeed * dt));
+                rootRect.anchoredPosition = pos;
+            }
+            else if (pos.y != targetY)
+            {
+                rootRect.anchoredPosition = new Vector2(pos.x, targetY);
+            }
+
+            if (isShowing)
+            {
+                canvasGroup.alpha = Mathf.MoveTowards(canvasGroup.alpha, 1f, dt * FadeSpeed);
+
+                if (eventRunning)
+                {
+                    // Çerçeve felaket sürerken hafifçe nabız gibi atar
+                    float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 4f);
+                    glowImage.color = UITheme.WithAlpha(currentColor, 0.35f + 0.35f * pulse);
+                }
+                else
+                {
+                    glowImage.color = UITheme.WithAlpha(currentColor, 0.3f);
+                    closeTimer -= dt;
+                    if (closeTimer <= 0f)
+                    {
+                        isShowing = false;
+                    }
+                }
+            }
+            else
+            {
+                canvasGroup.alpha = Mathf.MoveTowards(canvasGroup.alpha, 0f, dt * FadeSpeed);
+                if (canvasGroup.alpha <= 0.001f)
+                {
+                    HideInternal();
+                }
+            }
+        }
+
+        private void SetProgress(float progress01)
+        {
+            if (progressFill == null || progressTrack == null) return;
+            float p = Mathf.Clamp01(progress01);
+            RectTransform frt = progressFill.rectTransform;
+            frt.anchorMax = new Vector2(p, 1f);
+            progressFill.enabled = p > 0.001f;
+        }
+
+        private string ColorizeTitle(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return string.Empty;
+
+            // "There is a fire! Loss: ..." -> başlığın ilk cümlesi çerçeve renginde
+            int split = title.IndexOf("Loss:", System.StringComparison.Ordinal);
+            string accentHex = ColorUtility.ToHtmlStringRGB(UITheme.Lighten(currentColor, 0.25f));
+            if (split <= 0)
+            {
+                return $"<color=#{accentHex}>{title}</color>";
+            }
+
+            string head = title.Substring(0, split).TrimEnd();
+            string tail = title.Substring(split);
+            return $"<color=#{accentHex}>{head}</color> {tail}";
+        }
+
+        private void ApplyIcon(DisasterType type)
+        {
+            if (iconImage == null) return;
+
+            Sprite sprite = null;
+            Color color = Color.white;
+
+            if (type == DisasterType.Fire)
+            {
+                ThemeData theme = GameModeController.CurrentTheme;
+                sprite = theme != null ? theme.FireSprite : null;
+                if (sprite == null)
+                {
+                    sprite = UITheme.RadialGlow();
+                    color = UITheme.Lighten(FireBorderColor, 0.2f);
+                }
+            }
+            else
+            {
+                sprite = UITheme.Diamond();
+                color = UITheme.Lighten(PlagueBorderColor, 0.35f);
+            }
+
+            UIStyler.SetSprite(iconImage, sprite);
+            iconImage.preserveAspect = true;
+            iconImage.color = color;
+        }
+
+        /// <summary>Popup'ın yığındaki sırasına göre hedef dikey konumu.</summary>
+        private float GetTargetY()
+        {
+            int index = visibleStack.IndexOf(this);
+            if (index < 0) index = 0;
+            return -(topOffset + index * (PopupHeight + StackGap));
+        }
+
+        /// <summary>Uyarı bildirimini görünür popup'ların en altının altına kaydırır; popup kalmadıysa eski yerine döndürür.</summary>
+        private static void UpdateToastPosition()
+        {
+            int count = visibleStack.Count;
+            if (count == 0)
+            {
+                RestoreToast();
+                return;
+            }
+
+            if (toastRect == null || toastRect.anchorMin.y < 0.99f) return;
+
+            if (!toastShifted)
+            {
+                toastOriginalPos = toastRect.anchoredPosition;
+            }
+
+            float stackBottom = topOffset + count * PopupHeight + (count - 1) * StackGap;
+            float toastHalfHeight = toastRect.rect.height * (1f - toastRect.pivot.y);
+            float y = -(stackBottom + 14f + toastHalfHeight);
+            if (y < toastOriginalPos.y)
+            {
+                toastRect.anchoredPosition = new Vector2(toastOriginalPos.x, y);
+                toastShifted = true;
+            }
+        }
+
+        private static void RestoreToast()
+        {
+            if (!toastShifted || toastRect == null) return;
+            toastRect.anchoredPosition = toastOriginalPos;
+            toastShifted = false;
+        }
+    }
+}

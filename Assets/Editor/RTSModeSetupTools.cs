@@ -548,6 +548,14 @@ namespace RTS.EditorTools
             if (theme.foodHudIcon == null && foodSprite != null) theme.foodHudIcon = foodSprite;
             if (theme.goldHudIcon == null && goldSprite != null) theme.goldHudIcon = goldSprite;
 
+            // Yangın felaketi görseli: her iki paletteki yangın tile'ı
+            if (theme.fireTile == null)
+            {
+                theme.fireTile = AssetDatabase.LoadAssetAtPath<TileBase>(mode == GameMode.SciFi
+                    ? "Assets/Art/Scifi/Environment/scifiEnvironment_21_0.asset"
+                    : "Assets/Art/Medieval/Environment/medievalEnvironment_21_0.asset");
+            }
+
             TileBase medGrass = AssetDatabase.LoadAssetAtPath<TileBase>("Assets/Art/Medieval/Tile/medievalTile_57_0.asset");
             TileBase sciFiFloor = AssetDatabase.LoadAssetAtPath<TileBase>("Assets/Art/Scifi/Tile/scifiTile_42_0.asset");
             TileBase medRock = AssetDatabase.LoadAssetAtPath<TileBase>("Assets/Art/Medieval/Environment/medievalEnvironment_07_0.asset");

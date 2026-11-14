@@ -552,7 +552,14 @@ namespace RTS.UI
                 }
 
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
-                if (wg != null && wg.IsActivelyGathering)
+                if (wg != null && wg.IsFirefighting)
+                {
+                    string fireHex = ColorUtility.ToHtmlStringRGB(DisasterPopup.FireBorderColor);
+                    string fireState = wg.IsExtinguishing ? "Extinguishing fire" : "Running to the fire";
+                    details += $" | {fireState}";
+                    lines.Add($"<color=#{fireHex}>{fireState}</color>");
+                }
+                else if (wg != null && wg.IsActivelyGathering)
                 {
                     details += $" | Gathering {wg.ActiveResourceType} ({wg.CarriedAmount}/{wg.MaxCapacity})";
                     lines.Add($"Gathering {wg.ActiveResourceType}  <color=#{muted}>({wg.CarriedAmount}/{wg.MaxCapacity})</color>");
@@ -560,6 +567,13 @@ namespace RTS.UI
             }
             else if (sel is Building b)
             {
+                if (b.IsOnFire)
+                {
+                    string fireHex = ColorUtility.ToHtmlStringRGB(DisasterPopup.FireBorderColor);
+                    details += " | ON FIRE";
+                    lines.Add($"<color=#{fireHex}>On fire!</color>");
+                }
+
                 if (!b.IsConstructed)
                 {
                     int pct = Mathf.RoundToInt(b.ConstructionProgress * 100f);

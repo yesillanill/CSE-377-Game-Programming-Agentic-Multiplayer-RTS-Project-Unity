@@ -60,6 +60,11 @@ namespace RTS.Buildings
         private float nextConstructionSyncTime = 0f;
         private int lastNotifiedConstructionPct = -1;
 
+        // Yangın felaketi (DisasterManager): durum tüm client'lara RPC ile yayılır, söndürme işi yerel sahipte sayılır
+        private bool isOnFire = false;
+        private float lastExtinguishWorkTime = -100f;
+        private BuildingFireVisual fireVisual;
+
         // Oyuncuya göre bina kayıtları (Kural 9: düşman binaları dışarıya sadece VisibilityService üzerinden açılır)
         private static readonly Dictionary<int, List<Building>> buildingsByOwner = new Dictionary<int, List<Building>>();
 
@@ -70,6 +75,9 @@ namespace RTS.Buildings
 
         /// <summary>Can, inşa yüzdesi veya tamamlanma durumu değiştiğinde tetiklenir (HUD seçim paneli için).</summary>
         public event Action<Building> OnStateChanged;
+
+        /// <summary>Bina tutuştuğunda veya yangın söndüğünde (tüm client'larda) tetiklenir.</summary>
+        public static event Action<Building> OnFireStateChanged;
 
         public BuildingData Data => buildingData;
         public int OwnerId => ownerId;
@@ -120,6 +128,11 @@ namespace RTS.Buildings
         public bool IsAlive => currentHealth > 0;
         public bool IsVisibleInFog => isVisibleInFog;
         public GameObject GameObject => gameObject;
+
+        public bool IsOnFire => isOnFire;
+
+        /// <summary>Son kısa süre içinde en az bir işçi bu binadaki yangını söndürmeye çalıştı mı?</summary>
+        public bool IsBeingExtinguished => isOnFire && Time.time - lastExtinguishWorkTime <= 0.25f;
 
         public Vector2 WorldPosition => transform.position;
         public Vector2Int Footprint => buildingData != null ? buildingData.footprint : new Vector2Int(2, 2);
@@ -724,6 +737,66 @@ namespace RTS.Buildings
             if (constructionVisual != null) constructionVisual.SetActive(visible && !isConstructed);
             if (healthBar != null) healthBar.SetFogVisibility(visible);
             if (!visible && selectionRing != null) selectionRing.SetActive(false);
+            if (fireVisual != null) fireVisual.SetVisible(visible);
+        }
+
+        // =====================================================================
+        // Yangın felaketi
+        // =====================================================================
+
+        /// <summary>
+        /// Binanın sahibi (DisasterManager) tarafından çağrılır; yangın durumu odadaki tüm client'lara yayılır
+        /// ki rakip de (sis izin verdiği sürece) yanan binayı görebilsin.
+        /// </summary>
+        public void SetOnFire(bool onFire)
+        {
+            if (!IsMine || isOnFire == onFire) return;
+
+            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null)
+            {
+                photonView.RPC(nameof(RPC_SetFireState), RpcTarget.All, onFire);
+            }
+            else
+            {
+                RPC_SetFireState(onFire);
+            }
+        }
+
+        /// <summary>
+        /// [PunRPC] Binanın sahibi tarafından tetiklenir ve TÜM client'larda (RpcTarget.All) çalışır.
+        /// Alev görselini açar / kapatır.
+        /// </summary>
+        [PunRPC]
+        private void RPC_SetFireState(bool onFire)
+        {
+            if (isOnFire == onFire) return;
+            isOnFire = onFire;
+
+            if (onFire)
+            {
+                if (fireVisual == null)
+                {
+                    fireVisual = BuildingFireVisual.Create(this);
+                }
+                if (fireVisual != null) fireVisual.SetVisible(isVisibleInFog);
+            }
+            else if (fireVisual != null)
+            {
+                Destroy(fireVisual.gameObject);
+                fireVisual = null;
+            }
+
+            OnFireStateChanged?.Invoke(this);
+            OnStateChanged?.Invoke(this);
+        }
+
+        /// <summary>Söndürme yapan işçi (WorkerGatherer) her karede çağırır.</summary>
+        public void ReportExtinguishWork()
+        {
+            if (isOnFire)
+            {
+                lastExtinguishWorkTime = Time.time;
+            }
         }
 
         private void ApplyTeamColorAndConstructionVisual()

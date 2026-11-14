@@ -154,7 +154,7 @@ GameObject:
   - component: {fileID: 6384544092569986535}
   - component: {fileID: 819093054211751844}
   - component: {fileID: 972364305276012730}
-  - component: {fileID: 6640694043239542465}
+  - component: {fileID: 7623454824830174865}
   m_Layer: 7
   m_Name: Blacksmith
   m_TagString: Untagged
@@ -327,7 +327,7 @@ MonoBehaviour:
   healthBar: {fileID: 5415220582405902111}
   spawnPoint: {fileID: 5477555812801336476}
   constructionVisual: {fileID: 9062026735382218988}
---- !u!114 &6640694043239542465
+--- !u!114 &7623454824830174865
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

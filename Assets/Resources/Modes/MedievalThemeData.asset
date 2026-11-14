@@ -115,3 +115,4 @@ MonoBehaviour:
   foodHudIcon: {fileID: -2928214122294662133, guid: 04cdf4f9d2c62954b802adf6b8b6ff23, type: 3}
   goldHudIcon: {fileID: 7251503683803258828, guid: 6adbd9c034884484fb0205bc1fa9ba1a, type: 3}
   populationHudIcon: {fileID: 0}
+  fireTile: {fileID: 11400000, guid: faffc4367592fb74eb9361371d561fe1, type: 2}
