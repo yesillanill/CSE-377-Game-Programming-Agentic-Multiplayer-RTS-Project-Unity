@@ -527,7 +527,9 @@ namespace RTS.Core
                 ghostRenderer.sortingOrder = 50;
             }
 
-            EnvironmentVisualConfig visuals = EnvironmentVisualConfig.Load();
+            EnvironmentVisualConfig visuals = RTS.Farming.FarmManager.Instance != null && RTS.Farming.FarmManager.Instance.Visuals != null
+                ? RTS.Farming.FarmManager.Instance.Visuals
+                : EnvironmentVisualConfig.Load();
             Sprite sprite = visuals != null && visuals.soilSingle != null ? visuals.soilSingle : GetFallbackGhostSprite();
 
             ghostRenderer.sprite = sprite;

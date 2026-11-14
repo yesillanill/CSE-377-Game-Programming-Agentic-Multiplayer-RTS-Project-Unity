@@ -28,6 +28,7 @@ namespace RTS.Networking
         [SerializeField] private GameModeController modeController;
         [SerializeField] private PlayerSpawner playerSpawner;
         [SerializeField] private ResourceSpawner resourceSpawner;
+        [SerializeField] private RTS.Weather.RainManager rainManager;
 
         [Header("Test Ayarları")]
         [SerializeField] private int fallbackDeterministicSeed = 20260377;
@@ -195,11 +196,16 @@ namespace RTS.Networking
                 Debug.LogWarning("[GameBootstrap] Sahnede DisasterManager bulunamadı; yangın / salgın felaketleri devre dışı.");
             }
 
-            // 4. Görsel yağmur döngüsünü başlat (oynanışa etkisi yok; takvim ortak seed'den üretilir, iki oyuncu aynı anda görür)
-            RTS.Weather.RainManager rain = RTS.Weather.RainManager.Instance != null
-                ? RTS.Weather.RainManager.Instance
-                : gameObject.AddComponent<RTS.Weather.RainManager>();
-            rain.BeginMatch(seed);
+            // 4. Görsel yağmur döngüsünü başlat (oynanışa etkisi yok; takvim ortak seed'den üretilir, iki oyuncu aynı anda görür).
+            //    RainManager Game sahnesinde (WeatherSystem) hazır bulunur; yoksa yedek olarak eklenir.
+            if (rainManager == null) rainManager = RTS.Weather.RainManager.Instance;
+            if (rainManager == null) rainManager = FindAnyObjectByType<RTS.Weather.RainManager>();
+            if (rainManager == null)
+            {
+                Debug.LogWarning("[GameBootstrap] Sahnede RainManager bulunamadı; çalışma zamanında ekleniyor.");
+                rainManager = gameObject.AddComponent<RTS.Weather.RainManager>();
+            }
+            rainManager.BeginMatch(seed);
 
             // 5. Görünürlük servisini hemen bir kez çalıştır
             if (VisibilityService.Instance != null)

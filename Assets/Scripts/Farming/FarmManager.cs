@@ -45,9 +45,14 @@ namespace RTS.Farming
         private static readonly Color FallbackSoilColor = new Color(0.62f, 0.38f, 0.22f, 1f);
         private static Sprite fallbackSquareSprite;
 
+        [Header("Sahne Referansları")]
+        [Tooltip("Tarla ve buğday sprite'larını tutan konfigürasyon (Resources/Environment/EnvironmentVisualConfig).")]
+        [SerializeField] private EnvironmentVisualConfig visuals;
+        [Tooltip("Oyun sırasında konan tarla hücrelerinin altına ekleneceği sahne objesi (FarmPlots).")]
+        [SerializeField] private Transform plotRoot;
+
         private readonly Dictionary<Vector2Int, FarmPlot> plots = new Dictionary<Vector2Int, FarmPlot>();
-        private Transform plotRoot;
-        private EnvironmentVisualConfig visuals;
+        private bool plotRootCreatedAtRuntime;
 
         /// <summary>Tarla eklendiğinde / durumu değiştiğinde tetiklenir (HUD vb. için).</summary>
         public static event Action OnFarmsChanged;
@@ -110,17 +115,28 @@ namespace RTS.Farming
                 return;
             }
             Instance = this;
-            visuals = EnvironmentVisualConfig.Load();
 
-            GameObject root = new GameObject("FarmPlots");
-            plotRoot = root.transform;
+            // Referanslar Game sahnesinde hazırdır; yalnızca sahnede atanmamışsa (otomatik kurulum) yedek olarak tamamlanır
+            if (visuals == null)
+            {
+                visuals = EnvironmentVisualConfig.Load();
+            }
+
+            if (plotRoot == null)
+            {
+                plotRoot = new GameObject("FarmPlots").transform;
+                plotRootCreatedAtRuntime = true;
+            }
         }
 
         private void OnDestroy()
         {
             if (Instance == this) Instance = null;
-            if (plotRoot != null) Destroy(plotRoot.gameObject);
+            if (plotRootCreatedAtRuntime && plotRoot != null) Destroy(plotRoot.gameObject);
         }
+
+        /// <summary>Tarla / buğday görsel konfigürasyonu (yerleştirme önizlemesi de kullanır).</summary>
+        public EnvironmentVisualConfig Visuals => visuals;
 
         // =====================================================================
         // Sorgular

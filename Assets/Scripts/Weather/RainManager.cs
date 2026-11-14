@@ -54,14 +54,22 @@ namespace RTS.Weather
             public float BaseAlpha;
         }
 
-        private EnvironmentVisualConfig visuals;
-        private Camera cam;
+        [Header("Sahne Referansları (Game sahnesinde WeatherSystem altında hazır)")]
+        [Tooltip("Yağmur ve sıçrama prefab'larını tutan konfigürasyon (Resources/Environment/EnvironmentVisualConfig).")]
+        [SerializeField] private EnvironmentVisualConfig visuals;
+        [Tooltip("Kamerayı takip eden yağmur kökü (RainWeather). Sahnede kapalı durur, yağmur başlayınca açılır.")]
+        [SerializeField] private Transform rainRoot;
+        [Tooltip("RainWeather altındaki RainLayers prefab örneği.")]
+        [SerializeField] private GameObject rainLayersInstance;
+        [Tooltip("Yağmur sırasında ekranı hafifçe karartan sprite (RainDim).")]
+        [SerializeField] private SpriteRenderer dimRenderer;
+        [Tooltip("Su sıçramalarının ekleneceği, dünyaya bağlı kök (RainSplashes).")]
+        [SerializeField] private Transform splashRoot;
 
-        private Transform rainRoot;
-        private Transform splashRoot;
-        private GameObject rainLayersInstance;
+        private Camera cam;
+        private bool visualsPrepared;
+        private bool rootsCreatedAtRuntime;
         private readonly List<RendererBase> rainRenderers = new List<RendererBase>();
-        private SpriteRenderer dimRenderer;
         private readonly List<GameObject> activeSplashes = new List<GameObject>();
 
         private System.Random rng;
@@ -83,11 +91,23 @@ namespace RTS.Weather
                 return;
             }
             Instance = this;
+
+            if (visuals == null)
+            {
+                visuals = EnvironmentVisualConfig.Load();
+            }
+
+            // Sahnedeki hazır objeler varsa sıralama / saydamlık ayarlarını şimdiden uygula ve yağmuru kapalı başlat
+            if (rainRoot != null)
+            {
+                PrepareVisuals();
+            }
         }
 
         private void OnDestroy()
         {
             if (Instance == this) Instance = null;
+            if (!rootsCreatedAtRuntime) return; // Sahnedeki objeler sahneyle birlikte yok olur
             if (rainRoot != null) Destroy(rainRoot.gameObject);
             if (splashRoot != null) Destroy(splashRoot.gameObject);
         }
@@ -102,7 +122,7 @@ namespace RTS.Weather
             isRaining = false;
             intensity = 0f;
             nextToggleTime = Time.time + RandomRange(firstRainDelayRange);
-            visuals = EnvironmentVisualConfig.Load();
+            if (visuals == null) visuals = EnvironmentVisualConfig.Load();
         }
 
         /// <summary>Test / hata ayıklama için yağmuru hemen başlatır veya durdurur (takvim buradan devam eder).</summary>
@@ -166,35 +186,76 @@ namespace RTS.Weather
         // Görseller
         // =====================================================================
 
+        /// <summary>
+        /// Görseller Game sahnesinde (WeatherSystem altında) hazırdır. Sahnede atanmamış parça varsa
+        /// (ör. çalışma zamanı otomatik kurulumu) yalnızca o eksik parça yedek olarak oluşturulur.
+        /// </summary>
         private void EnsureVisuals()
         {
-            if (rainRoot != null) return;
+            if (visualsPrepared) return;
 
-            GameObject root = new GameObject("RainWeather");
-            rainRoot = root.transform;
+            if (rainRoot == null)
+            {
+                rainRoot = new GameObject("RainWeather").transform;
+                rainRoot.SetParent(transform, false);
+                rootsCreatedAtRuntime = true;
+            }
 
-            // Sıçramalar dünyaya bağlı ayrı bir köke eklenir (kamerayı takip eden yağmur katmanlarıyla birlikte kaymasınlar)
             if (splashRoot == null)
             {
                 splashRoot = new GameObject("RainSplashes").transform;
+                splashRoot.SetParent(transform, false);
+                rootsCreatedAtRuntime = true;
             }
 
-            // Hafif kararma: kamerayı kaplayan yarı saydam kare
-            GameObject dimGo = new GameObject("RainDim");
-            dimGo.transform.SetParent(rainRoot, false);
-            dimRenderer = dimGo.AddComponent<SpriteRenderer>();
-            dimRenderer.sprite = RTS.Farming.FarmManager.GetFallbackSquareSprite();
-            dimRenderer.sortingLayerName = RainSortingLayer;
-            dimRenderer.sortingOrder = DimSortingOrder;
-            dimRenderer.color = new Color(dimColor.r, dimColor.g, dimColor.b, 0f);
-
-            GameObject prefab = visuals != null ? visuals.rainLayersPrefab : null;
-            if (prefab != null)
+            if (dimRenderer == null)
             {
-                rainLayersInstance = Instantiate(prefab, rainRoot);
-                rainLayersInstance.name = "RainLayers";
-                rainLayersInstance.transform.localPosition = Vector3.zero;
+                GameObject dimGo = new GameObject("RainDim");
+                dimGo.transform.SetParent(rainRoot, false);
+                dimRenderer = dimGo.AddComponent<SpriteRenderer>();
+            }
 
+            if (rainLayersInstance == null)
+            {
+                GameObject prefab = visuals != null ? visuals.rainLayersPrefab : null;
+                if (prefab != null)
+                {
+                    rainLayersInstance = Instantiate(prefab, rainRoot);
+                    rainLayersInstance.name = "RainLayers";
+                }
+                else
+                {
+                    Debug.LogWarning("[RainManager] RainLayers prefab'ı bulunamadı; yalnızca hafif kararma gösterilecek.");
+                }
+            }
+
+            PrepareVisuals();
+        }
+
+        /// <summary>Yağmur katmanlarını sis katmanının üstüne taşır, temel saydamlıklarını kaydeder ve kökü kapatır.</summary>
+        private void PrepareVisuals()
+        {
+            if (visualsPrepared) return;
+            visualsPrepared = true;
+
+            if (splashRoot == null)
+            {
+                splashRoot = new GameObject("RainSplashes").transform;
+                splashRoot.SetParent(transform, false);
+                rootsCreatedAtRuntime = true;
+            }
+
+            if (dimRenderer != null)
+            {
+                if (dimRenderer.sprite == null) dimRenderer.sprite = RTS.Farming.FarmManager.GetFallbackSquareSprite();
+                dimRenderer.sortingLayerName = RainSortingLayer;
+                dimRenderer.sortingOrder = DimSortingOrder;
+                dimRenderer.color = new Color(dimColor.r, dimColor.g, dimColor.b, 0f);
+            }
+
+            rainRenderers.Clear();
+            if (rainLayersInstance != null)
+            {
                 SpriteRenderer[] srs = rainLayersInstance.GetComponentsInChildren<SpriteRenderer>(true);
                 // Prefab'daki sıralama korunur (arka -> orta -> ön), hepsi sis katmanının üstüne taşınır
                 for (int i = 0; i < srs.Length; i++)
@@ -206,12 +267,8 @@ namespace RTS.Weather
                     rainRenderers.Add(new RendererBase { Renderer = sr, BaseAlpha = sr.color.a });
                 }
             }
-            else
-            {
-                Debug.LogWarning("[RainManager] RainLayers prefab'ı bulunamadı; yalnızca hafif kararma gösterilecek.");
-            }
 
-            root.SetActive(false);
+            if (rainRoot != null) rainRoot.gameObject.SetActive(false);
         }
 
         private void FollowCamera()

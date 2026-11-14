@@ -77,7 +77,8 @@ namespace RTS.Resources
             Instance = this;
             periodicSpawnTimer = spawnIntervalSeconds;
 
-            // Tarım sistemi bu objenin PhotonView'ını kullanarak RPC gönderir; her client'ta aynı şekilde eklenir
+            // Tarım sistemi (FarmManager) bu objenin PhotonView'ını kullanarak RPC gönderir ve Game sahnesinde
+            // bu objenin üzerinde hazır bulunur. Sahnede yoksa (çalışma zamanı otomatik kurulumu) yedek olarak eklenir.
             if (GetComponent<RTS.Farming.FarmManager>() == null)
             {
                 gameObject.AddComponent<RTS.Farming.FarmManager>();
