@@ -383,7 +383,7 @@ namespace RTS.EditorTools
                 data.constructionTime = 15f;
                 data.footprint = new Vector2Int(3, 3);
                 data.maxHealth = 800;
-                data.populationBonus = 20;
+                data.populationBonus = PlayerState.TownCenterPopulationCap;
                 data.visionRadius = 8;
                 data.isResourceDropOff = true;
                 data.trainableUnits = new UnitType[] { UnitType.Worker };

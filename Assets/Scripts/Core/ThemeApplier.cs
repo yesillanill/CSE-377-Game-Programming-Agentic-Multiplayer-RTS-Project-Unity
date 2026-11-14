@@ -139,6 +139,12 @@ namespace RTS.Core
                     visual.sprite, // null keeps default sprite in Unit.ApplyTeamColor
                     visual.redTeamSprite,
                     visual.hudPortrait);
+
+                // Birim tema uygulanmadan önce seçildiyse HUD eski (varsayılan) ikonu gösterirdi
+                if (SelectionManager.Instance != null)
+                {
+                    SelectionManager.Instance.NotifySelectedVisualChanged(cachedUnit);
+                }
             }
 
             if (cachedMovement != null)
@@ -188,6 +194,11 @@ namespace RTS.Core
             if (cachedBuilding != null)
             {
                 cachedBuilding.SetThemeOverrides(appliedDisplayName, visual.sprite, visual.hudIcon, scale);
+
+                if (SelectionManager.Instance != null)
+                {
+                    SelectionManager.Instance.NotifySelectedVisualChanged(cachedBuilding);
+                }
             }
 
             ApplyScaleToVisualAndCollider(scale, applyTransformScaleOnRootIfNoChild: cachedBuilding == null);

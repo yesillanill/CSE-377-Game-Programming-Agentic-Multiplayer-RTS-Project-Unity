@@ -11,13 +11,20 @@ namespace RTS.Combat
 {
     /// <summary>
     /// Birimlerin saldırı, menzil takibi, 2x Counter çarpanı, silah kademesi bonusu,
-    /// otomatik hedef bulma (auto-acquire - yalnızca görünür düşmanlar) ve okçu mermi çizgisi
-    /// görselini yöneten sınıf (FAZ 5, Kural 4 & Kural 9).
+    /// otomatik hedef bulma (auto-acquire - yalnızca görünür düşmanlar) ve mermi görsellerini yöneten sınıf
+    /// (FAZ 5, Kural 4 & Kural 9).
+    ///  - Okçular ok atar, Sci-Fi Sniper'ları enerji mermisi (ProjectilePool'daki hazır prefab'lar; hasar mermi hedefe ulaşınca uygulanır).
+    ///  - Sci-Fi tankları önce namluyu hedefe çevirir, sonra ince roket ateşler; roketler arasında bekleme süresi vardır
+    ///    (DefenseTowerRules.TankRocketCooldown). Roket rakip client'ta da görünür (RPC ile yalnızca görsel).
+    ///  - Savunma kulesine yalnızca izin verilen birim saldırabilir (Medieval: Archer, Sci-Fi: Tank).
     /// </summary>
     [RequireComponent(typeof(Unit))]
     [RequireComponent(typeof(UnitMovement))]
     public class UnitCombat : MonoBehaviourPun
     {
+        /// <summary>Tank namlusu hedefe bu açı içinde dönmüşse roket ateşleyebilir.</summary>
+        private const float RocketAimToleranceDegrees = 12f;
+
         private Unit unit;
         private UnitMovement movement;
 
@@ -82,6 +89,10 @@ namespace RTS.Combat
             if (unit == null || !unit.IsMine || target == null || !target.IsAlive)
                 return;
 
+            // Savunma kulesine yalnızca izin verilen birim saldırabilir (Medieval: Archer, Sci-Fi: Tank)
+            if (target is Building targetAsBuilding && !CanAttackBuilding(targetAsBuilding))
+                return;
+
             WorkerGatherer gatherer = GetComponent<WorkerGatherer>();
             if (gatherer != null)
             {
@@ -102,6 +113,34 @@ namespace RTS.Combat
             targetBuilding = null;
         }
 
+        /// <summary>Bu birim verilen binaya saldırabilir mi? (Savunma kulesi kısıtı; diğer binalar serbest.)</summary>
+        public bool CanAttackBuilding(Building b)
+        {
+            return CanUnitAttackBuilding(unit, b);
+        }
+
+        public static bool CanUnitAttackBuilding(Unit attacker, Building b)
+        {
+            if (b == null || b.Data == null) return true;
+            UnitType attackerType = attacker != null && attacker.Data != null ? attacker.Data.unitType : UnitType.None;
+            return DefenseTowerRules.CanUnitAttackBuilding(attackerType, b.Data.buildingType);
+        }
+
+        /// <summary>Sci-Fi tankı mı? (Saldırısı bekleme süreli roket atışıdır.)</summary>
+        private bool IsRocketTank => unit != null && DefenseTowerRules.IsRocketTank(unit.Data);
+
+        private float GetAttackRange()
+        {
+            if (IsRocketTank) return DefenseTowerRules.TankRocketRange;
+            return unit.Data != null ? Mathf.Max(1.0f, unit.Data.attackRange) : 1.2f;
+        }
+
+        private float GetAttackCooldown()
+        {
+            if (IsRocketTank) return DefenseTowerRules.TankRocketCooldown;
+            return unit.Data != null ? Mathf.Max(0.25f, unit.Data.attackCooldown) : 1.0f;
+        }
+
         private bool HasValidVisibleTarget()
         {
             if (targetUnit != null)
@@ -120,6 +159,8 @@ namespace RTS.Combat
             {
                 if (!targetBuilding.IsAlive || targetBuilding.OwnerId == unit.OwnerId)
                     return false;
+                if (!CanAttackBuilding(targetBuilding))
+                    return false;
                 if (VisibilityService.Instance != null && !VisibilityService.Instance.IsBuildingFootprintVisible(targetBuilding))
                     return false;
                 return true;
@@ -132,7 +173,7 @@ namespace RTS.Combat
         {
             Vector2 targetPos = GetTargetClosestWorldPosition();
             float dist = Vector2.Distance(transform.position, targetPos);
-            float range = unit.Data != null ? Mathf.Max(1.0f, unit.Data.attackRange) : 1.2f;
+            float range = GetAttackRange();
 
             // Yakın dövüş birimleri için collider yarıçap payı ekle
             float effectiveRange = range + 0.35f;
@@ -151,10 +192,12 @@ namespace RTS.Combat
                     movement.FaceTowards(dirToTarget);
                 }
 
-                if (attackCooldownTimer <= 0f)
+                // Tank namlusu hedefe dönmeden roket ateşlemez (bekleme süresi de dolmuş olmalı)
+                bool aimed = !IsRocketTank || movement == null || movement.IsFacingWithin(dirToTarget, RocketAimToleranceDegrees);
+
+                if (attackCooldownTimer <= 0f && aimed)
                 {
-                    float cooldown = unit.Data != null ? Mathf.Max(0.25f, unit.Data.attackCooldown) : 1.0f;
-                    attackCooldownTimer = cooldown;
+                    attackCooldownTimer = GetAttackCooldown();
                     PerformAttack(targetPos);
                 }
             }
@@ -191,21 +234,93 @@ namespace RTS.Combat
 
             int finalDamage = CalculateFinalDamage(unit.Data, defenderType, weaponMultiplier);
 
-            // Okçu ise yerel mermi/çizgi görsel efekti oluştur (senkron gerekmez - FAZ 5)
-            if (unit.Data != null && unit.Data.unitType == UnitType.Archer)
+            Unit hitUnit = targetUnit;
+            Building hitBuilding = targetBuilding;
+
+            // Sci-Fi tankı: ince roket (hasar roket hedefe ulaşınca, rakip client roketi RPC ile görür)
+            if (IsRocketTank)
             {
-                SpawnProjectileLineEffect(transform.position, targetWorldPos);
+                int rocketDamage = Mathf.Max(1, Mathf.RoundToInt(finalDamage * DefenseTowerRules.TankRocketDamageMultiplier));
+                Vector2 muzzle = GetRocketMuzzlePosition(targetWorldPos);
+                ProjectilePool.Launch(ProjectileKind.TankRocket, muzzle, targetWorldPos,
+                    hitUnit != null ? hitUnit.transform : null,
+                    () => ApplyDamage(hitUnit, hitBuilding, rocketDamage));
+
+                if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null && photonView.ViewID != 0)
+                {
+                    int targetViewId = hitUnit != null && hitUnit.photonView != null ? hitUnit.photonView.ViewID : 0;
+                    photonView.RPC(nameof(RPC_PlayTankRocket), RpcTarget.Others, targetViewId, targetWorldPos);
+                }
+                return;
             }
 
-            // Kural 4: Hasar isteğini hedefin sahibine RPC ile yolla
-            if (targetUnit != null && targetUnit.IsAlive)
+            // Okçu: hazır ok (Sci-Fi Sniper'da enerji mermisi) prefab'ı havuzdan fırlatılır
+            // (yerel görsel; hasar mermi hedefe ulaşınca - Kural 4)
+            if (unit.Data != null && unit.Data.unitType == UnitType.Archer)
             {
-                targetUnit.RequestDamageFromAttacker(finalDamage);
+                Vector2 from = (Vector2)transform.position + new Vector2(0f, 0.3f);
+                ProjectileKind kind = GameModeController.CurrentModeType == GameMode.SciFi ? ProjectileKind.Bolt : ProjectileKind.Arrow;
+                ProjectilePool.Launch(kind, from, targetWorldPos,
+                    hitUnit != null ? hitUnit.transform : null,
+                    () => ApplyDamage(hitUnit, hitBuilding, finalDamage));
+                return;
             }
-            else if (targetBuilding != null && targetBuilding.IsAlive)
+
+            // Yakın dövüş: hasar anında uygulanır
+            ApplyDamage(hitUnit, hitBuilding, finalDamage);
+        }
+
+        /// <summary>Kural 4: Hasar isteğini hedefin sahibine RPC ile yollar (hedef bu arada öldüyse / gizlendiyse yollanmaz).</summary>
+        private static void ApplyDamage(Unit hitUnit, Building hitBuilding, int damage)
+        {
+            if (hitUnit != null)
             {
-                targetBuilding.RequestDamageFromAttacker(finalDamage);
+                if (hitUnit.IsAlive && !hitUnit.IsHiddenInBuilding)
+                {
+                    hitUnit.RequestDamageFromAttacker(damage);
+                }
             }
+            else if (hitBuilding != null && hitBuilding.IsAlive)
+            {
+                hitBuilding.RequestDamageFromAttacker(damage);
+            }
+        }
+
+        /// <summary>Roketin çıktığı nokta: tankın baktığı yönde, gövdenin önü.</summary>
+        private Vector2 GetRocketMuzzlePosition(Vector2 targetWorldPos)
+        {
+            Vector2 pos = transform.position;
+            Vector2 dir = targetWorldPos - pos;
+            if (dir.sqrMagnitude < 0.0001f && movement != null) dir = movement.GetFacingDirection();
+            return pos + (dir.sqrMagnitude > 0.0001f ? dir.normalized : Vector2.right) * 0.45f;
+        }
+
+        /// <summary>
+        /// [PunRPC] Tankın sahibi roket ateşlediğinde diğer client'larda (RpcTarget.Others) çalışır:
+        /// tank hedefe döner ve yalnızca görsel roket uçar (hasar sahibin client'ında uygulanır).
+        /// </summary>
+        [PunRPC]
+        private void RPC_PlayTankRocket(int targetViewId, Vector2 targetWorldPos)
+        {
+            if (unit == null || !unit.IsAlive) return;
+
+            Vector2 dir = targetWorldPos - (Vector2)transform.position;
+            if (movement != null && dir.sqrMagnitude > 0.0025f)
+            {
+                movement.FaceTowards(dir);
+            }
+
+            // Sisin içindeki tankın roketi gösterilmez (yerini ele vermesin)
+            if (!unit.IsVisibleInFog) return;
+
+            Transform homing = null;
+            if (targetViewId != 0)
+            {
+                PhotonView pv = PhotonView.Find(targetViewId);
+                if (pv != null) homing = pv.transform;
+            }
+
+            ProjectilePool.Launch(ProjectileKind.TankRocket, GetRocketMuzzlePosition(targetWorldPos), targetWorldPos, homing, null);
         }
 
         /// <summary>
@@ -308,6 +423,8 @@ namespace RTS.Combat
             {
                 Building b = visibleBuildings[i];
                 if (b == null || !b.IsAlive) continue;
+                // Saldıramayacağı savunma kulesini hedef almaz (Medieval: yalnızca Archer, Sci-Fi: yalnızca Tank)
+                if (!CanAttackBuilding(b)) continue;
 
                 float dSq = ((Vector2)b.transform.position - (Vector2)transform.position).sqrMagnitude;
                 if (dSq < bestDistSq)
@@ -339,45 +456,6 @@ namespace RTS.Combat
             }
 
             return transform.position;
-        }
-
-        private static Material sharedArrowMaterial;
-
-        private static Material GetSharedArrowMaterial()
-        {
-            if (sharedArrowMaterial == null)
-            {
-                Shader spriteShader = Shader.Find("Sprites/Default");
-                if (spriteShader != null)
-                {
-                    sharedArrowMaterial = new Material(spriteShader) { name = "ArcherArrowEffect (Shared)" };
-                }
-            }
-            return sharedArrowMaterial;
-        }
-
-        private void SpawnProjectileLineEffect(Vector2 from, Vector2 to)
-        {
-            GameObject lineGo = new GameObject("ArcherArrowEffect");
-            LineRenderer lr = lineGo.AddComponent<LineRenderer>();
-            lr.positionCount = 2;
-            lr.SetPosition(0, new Vector3(from.x, from.y + 0.3f, 0f));
-            lr.SetPosition(1, new Vector3(to.x, to.y + 0.2f, 0f));
-            lr.startWidth = 0.08f;
-            lr.endWidth = 0.03f;
-            lr.sortingLayerName = "UI-World";
-            lr.sortingOrder = 25;
-
-            // Her atışta yeni Material oluşturmak (ve hiç yok etmemek) bellek sızıntısıydı; tek paylaşılan materyal kullanılır
-            Material arrowMaterial = GetSharedArrowMaterial();
-            if (arrowMaterial != null)
-            {
-                lr.sharedMaterial = arrowMaterial;
-            }
-            lr.startColor = new Color(1f, 0.92f, 0.45f, 1f);
-            lr.endColor = new Color(1f, 0.65f, 0.2f, 0.9f);
-
-            Destroy(lineGo, 0.15f);
         }
     }
 }

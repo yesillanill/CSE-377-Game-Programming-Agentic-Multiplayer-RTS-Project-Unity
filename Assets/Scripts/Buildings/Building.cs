@@ -10,7 +10,7 @@ using UnityEngine;
 namespace RTS.Buildings
 {
     /// <summary>
-    /// Tüm binaların (TownCenter, House, Barracks, Stable) çalışma zamanı davranışlarını yönetir (FAZ 4, FAZ 5, FAZ 6).
+    /// Tüm binaların (TownCenter, House, Barracks, Stable, Blacksmith, Mine, DefenseTower) çalışma zamanı davranışlarını yönetir (FAZ 4, FAZ 5, FAZ 6).
     /// İnşa ilerlemesi, footprint engellemesi, nüfus bonusu, birim üretim kuyruğu (max 5),
     /// rally point ve hasar RPC (Kural 4) sistemlerini içerir.
     /// </summary>
@@ -35,11 +35,25 @@ namespace RTS.Buildings
         [SerializeField] private GameObject modeCompositeVisual;
         [SerializeField] private GameMode modeCompositeVisualMode = GameMode.Medieval;
 
+        [Tooltip("Diğer modlar için ek bileşik görseller (ör. savunma kulesi: Medieval taş kule + okçu, Sci-Fi platform + dönen silah). " +
+                 "Aktif modla eşleşen görsel açılır, diğerleri kapalı kalır.")]
+        [SerializeField] private ModeCompositeVisual[] extraModeCompositeVisuals = new ModeCompositeVisual[0];
+
+        /// <summary>Belirli bir modda ana sprite yerine gösterilen çok parçalı görsel.</summary>
+        [Serializable]
+        public struct ModeCompositeVisual
+        {
+            public GameObject root;
+            public GameMode mode;
+        }
+
         private SpriteRenderer[] compositeRenderers;
         private Color[] compositeBaseColors;
+        private GameObject compositeRenderersOwner;
 
         private int ownerId = 1;
         private int currentHealth = 400;
+        private int maxHealthOverride = 0; // > 0 ise BuildingData.maxHealth yerine kullanılır (ör. duvar malzeme kademesi)
         private bool isConstructed = true;
         private float constructionProgress = 1f;
         private bool isSelected = false;
@@ -131,11 +145,12 @@ namespace RTS.Buildings
 
         public SpriteRenderer MainSpriteRenderer => mainSpriteRenderer;
         public int CurrentHealth => currentHealth;
-        public int MaxHealth => buildingData != null ? buildingData.maxHealth : 400;
+        public int MaxHealth => maxHealthOverride > 0 ? maxHealthOverride : (buildingData != null ? buildingData.maxHealth : 400);
         public bool IsConstructed => isConstructed;
         public float ConstructionProgress => constructionProgress;
         public bool IsAlive => currentHealth > 0;
         public bool IsVisibleInFog => isVisibleInFog;
+        public bool IsSelected => isSelected;
         public GameObject GameObject => gameObject;
 
         public bool IsOnFire => isOnFire;
@@ -177,13 +192,52 @@ namespace RTS.Buildings
                 selectionRing.SetActive(false);
 
             // Bileşik görsel yalnızca kendi modunda açılır (diğer modda ilk karede bile görünmesin)
-            if (modeCompositeVisual != null && !UsesCompositeVisual)
-                modeCompositeVisual.SetActive(false);
+            SetCompositeVisualsActive(true);
         }
 
         /// <summary>Aktif modda ana sprite yerine bileşik görsel mi kullanılıyor?</summary>
-        public bool UsesCompositeVisual =>
-            modeCompositeVisual != null && GameModeController.CurrentModeType == modeCompositeVisualMode;
+        public bool UsesCompositeVisual => ActiveCompositeVisual != null;
+
+        /// <summary>Aktif modla eşleşen bileşik görselin kökü (yoksa null; ana sprite kullanılır).</summary>
+        public GameObject ActiveCompositeVisual
+        {
+            get
+            {
+                GameMode mode = GameModeController.CurrentModeType;
+                if (modeCompositeVisual != null && modeCompositeVisualMode == mode)
+                    return modeCompositeVisual;
+
+                if (extraModeCompositeVisuals != null)
+                {
+                    for (int i = 0; i < extraModeCompositeVisuals.Length; i++)
+                    {
+                        if (extraModeCompositeVisuals[i].root != null && extraModeCompositeVisuals[i].mode == mode)
+                            return extraModeCompositeVisuals[i].root;
+                    }
+                }
+                return null;
+            }
+        }
+
+        /// <summary>Aktif moddaki bileşik görseli (visible ise) açar, diğer modların bileşik görsellerini kapatır.</summary>
+        private void SetCompositeVisualsActive(bool visible)
+        {
+            GameObject active = ActiveCompositeVisual;
+            if (modeCompositeVisual != null)
+            {
+                bool show = visible && modeCompositeVisual == active;
+                if (modeCompositeVisual.activeSelf != show) modeCompositeVisual.SetActive(show);
+            }
+
+            if (extraModeCompositeVisuals == null) return;
+            for (int i = 0; i < extraModeCompositeVisuals.Length; i++)
+            {
+                GameObject root = extraModeCompositeVisuals[i].root;
+                if (root == null || root == modeCompositeVisual) continue;
+                bool show = visible && root == active;
+                if (root.activeSelf != show) root.SetActive(show);
+            }
+        }
 
         private void Start()
         {
@@ -276,6 +330,56 @@ namespace RTS.Buildings
             modeCompositeVisualMode = mode;
             compositeRenderers = null;
             compositeBaseColors = null;
+            compositeRenderersOwner = null;
+        }
+
+        /// <summary>
+        /// Azami canı (ve güncel canı) değiştirir. Sahibin gönderdiği senkron değerlerle TÜM client'larda çağrılır
+        /// (ör. Wall.RPC_SetWallTier); kendi başına ağ mesajı göndermez.
+        /// </summary>
+        public void ApplyMaxHealthOverride(int newMaxHealth, int newCurrentHealth)
+        {
+            maxHealthOverride = Mathf.Max(1, newMaxHealth);
+            if (IsAlive)
+            {
+                currentHealth = Mathf.Clamp(newCurrentHealth, 1, maxHealthOverride);
+            }
+            UpdateHealthBar();
+            OnStateChanged?.Invoke(this);
+        }
+
+        /// <summary>
+        /// Bileşik görselin parçalarının rengi / sprite'ı dışarıdan değiştiğinde (ör. duvar malzemesi yükseldi) çağrılır:
+        /// temel renkler yeniden okunur ve inşa saydamlığı tekrar uygulanır.
+        /// </summary>
+        public void RefreshCompositeVisual()
+        {
+            compositeRenderers = null;
+            compositeBaseColors = null;
+            compositeRenderersOwner = null;
+            ApplyCompositeVisualState();
+        }
+
+        /// <summary>Editör kurulum aracı için: başka bir mod için ek bileşik görsel ekler (aynı moddaki eski kayıt değiştirilir).</summary>
+        public void SetupExtraModeCompositeVisual(GameObject compositeRoot, GameMode mode)
+        {
+            List<ModeCompositeVisual> list = new List<ModeCompositeVisual>();
+            if (extraModeCompositeVisuals != null)
+            {
+                for (int i = 0; i < extraModeCompositeVisuals.Length; i++)
+                {
+                    if (extraModeCompositeVisuals[i].root != null && extraModeCompositeVisuals[i].mode != mode)
+                        list.Add(extraModeCompositeVisuals[i]);
+                }
+            }
+            if (compositeRoot != null)
+            {
+                list.Add(new ModeCompositeVisual { root = compositeRoot, mode = mode });
+            }
+            extraModeCompositeVisuals = list.ToArray();
+            compositeRenderers = null;
+            compositeBaseColors = null;
+            compositeRenderersOwner = null;
         }
 
         public void SetThemeOverrides(string displayName, Sprite spriteOverride, Sprite iconOverride, float spriteScale = 1f)
@@ -658,12 +762,21 @@ namespace RTS.Buildings
                 RTS.Stats.PlayerStatsTracker.NotifyUnitTrained(ownerId);
             }
 
-            if (spawnedGo != null && hasRallyPoint)
+            if (spawnedGo != null)
             {
                 UnitMovement mv = spawnedGo.GetComponent<UnitMovement>();
                 if (mv != null)
                 {
-                    mv.MoveToWorldPosition(rallyPointWorld);
+                    if (hasRallyPoint)
+                    {
+                        mv.MoveToWorldPosition(rallyPointWorld);
+                    }
+                    else
+                    {
+                        // Rally noktası yoksa doğum hücresini (doluysa en yakın boş hücreyi) rezerve et;
+                        // aksi halde arka arkaya eğitilen birimler aynı hücrede üst üste kalırdı.
+                        mv.MoveToCell(spawnCell, changeUnitStateToMoving: false, reserveCell: true);
+                    }
                 }
             }
         }
@@ -761,7 +874,7 @@ namespace RTS.Buildings
             isVisibleInFog = visible;
             bool composite = UsesCompositeVisual;
             if (mainSpriteRenderer != null) mainSpriteRenderer.enabled = visible && !composite;
-            if (modeCompositeVisual != null) modeCompositeVisual.SetActive(visible && composite);
+            SetCompositeVisualsActive(visible);
             if (constructionVisual != null) constructionVisual.SetActive(visible && !isConstructed);
             if (healthBar != null) healthBar.SetFogVisibility(visible);
             if (!visible && selectionRing != null) selectionRing.SetActive(false);
@@ -877,15 +990,15 @@ namespace RTS.Buildings
         /// </summary>
         private void ApplyCompositeVisualState()
         {
-            if (modeCompositeVisual == null) return;
+            SetCompositeVisualsActive(isVisibleInFog);
 
-            bool composite = UsesCompositeVisual;
-            modeCompositeVisual.SetActive(composite && isVisibleInFog);
-            if (!composite) return;
+            GameObject active = ActiveCompositeVisual;
+            if (active == null) return;
 
-            if (compositeRenderers == null)
+            if (compositeRenderers == null || compositeRenderersOwner != active)
             {
-                compositeRenderers = modeCompositeVisual.GetComponentsInChildren<SpriteRenderer>(true);
+                compositeRenderersOwner = active;
+                compositeRenderers = active.GetComponentsInChildren<SpriteRenderer>(true);
                 compositeBaseColors = new Color[compositeRenderers.Length];
                 for (int i = 0; i < compositeRenderers.Length; i++)
                 {

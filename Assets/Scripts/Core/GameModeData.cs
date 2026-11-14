@@ -64,6 +64,32 @@ namespace RTS.Core
         [Tooltip("Seconds between two gold payouts of a working mine.")]
         public float mineCycleSeconds = 10f;
 
+        [Header("Defense Tower (0 = mode default, see DefenseTowerRules)")]
+        [Min(0)]
+        [Tooltip("Damage of one tower shot (Medieval arrow / Sci-Fi rocket). 0 = mode default.")]
+        public int towerAttackDamage = 0;
+
+        [Min(0f)]
+        [Tooltip("Tower attack range in world units. 0 = mode default.")]
+        public float towerAttackRange = 0f;
+
+        [Min(0f)]
+        [Tooltip("Seconds between two tower shots (rocket reload time in Sci-Fi). 0 = mode default.")]
+        public float towerAttackCooldown = 0f;
+
+        [Header("Sci-Fi Tank Rockets (0 = mode default, see DefenseTowerRules)")]
+        [Min(0f)]
+        [Tooltip("Attack range of tanks firing rockets (Sci-Fi only). 0 = mode default.")]
+        public float tankRocketRange = 0f;
+
+        [Min(0f)]
+        [Tooltip("Seconds between two tank rockets so tanks cannot fire back to back (Sci-Fi only). 0 = mode default.")]
+        public float tankRocketCooldown = 0f;
+
+        [Min(0f)]
+        [Tooltip("Damage multiplier of a tank rocket compared to the tank's base attack (Sci-Fi only). 0 = mode default.")]
+        public float tankRocketDamageMultiplier = 0f;
+
         [Header("Visual Theme")]
         public ThemeData theme;
 
@@ -199,6 +225,20 @@ namespace RTS.Core
                     displayName = "Gold Refinery",
                     spriteScale = 1f
                 });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = DefenseTowerRules.BuildingId,
+                    buildingType = BuildingType.DefenseTower,
+                    displayName = DefenseTowerRules.SciFiDisplayName,
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = WallRules.BuildingId,
+                    buildingType = BuildingType.Wall,
+                    displayName = WallRules.DisplayNameDefault,
+                    spriteScale = 1f
+                });
             }
             else
             {
@@ -279,6 +319,20 @@ namespace RTS.Core
                     buildingId = "mine",
                     buildingType = BuildingType.Mine,
                     displayName = "Mine",
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = DefenseTowerRules.BuildingId,
+                    buildingType = BuildingType.DefenseTower,
+                    displayName = DefenseTowerRules.MedievalDisplayName,
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = WallRules.BuildingId,
+                    buildingType = BuildingType.Wall,
+                    displayName = WallRules.DisplayNameDefault,
                     spriteScale = 1f
                 });
             }

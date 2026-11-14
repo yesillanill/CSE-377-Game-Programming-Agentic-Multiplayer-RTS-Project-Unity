@@ -556,7 +556,7 @@ namespace RTS.Tests
             PlayerState state = PlayerState.CreateWithDefaultCatalog(1);
             var cavCost = state.KnownUnits[UnitType.Cavalry];
             Assert.AreEqual(80, cavCost.FoodCost);
-            Assert.AreEqual(80, cavCost.GoldCost);
+            Assert.AreEqual(40, cavCost.GoldCost);
             Assert.AreEqual(BuildingType.Stable, cavCost.RequiredBuilding);
 
             int spearmanVsTankDmg = UnitCombat.CalculateFinalDamagePure(

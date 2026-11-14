@@ -34,7 +34,7 @@ namespace RTS.Core
 
         [Header("İstatistikler ve Kapasite")]
         public int maxHealth = 800;
-        public int populationBonus = 20;
+        public int populationBonus = PlayerState.TownCenterPopulationCap;
         public int visionRadius = 8;
         public bool isResourceDropOff = true;
 

@@ -57,7 +57,9 @@ namespace RTS.Core
         Moving = 1,
         Gathering = 2,
         Building = 3,
-        Attacking = 4
+        Attacking = 4,
+        /// <summary>Birim bir savunma kulesinde görevli (kulenin içinde / üstünde); kendi başına hareket etmez ve saldırmaz.</summary>
+        Garrisoned = 5
     }
 
     /// <summary>
@@ -73,7 +75,17 @@ namespace RTS.Core
         /// <summary>Silah / zırh yükseltmelerinin araştırıldığı bina (Medieval: Blacksmith, Sci-Fi: Tech Lab).</summary>
         Blacksmith = 5,
         /// <summary>Altınla kurulan, atanan işçi çalıştığı sürece belirli aralıklarla altın üreten maden (Medieval: Mine, Sci-Fi: Gold Refinery).</summary>
-        Mine = 6
+        Mine = 6,
+        /// <summary>
+        /// Altınla kurulan savunma yapısı (Medieval: okçu kulesi, Sci-Fi: roket taretli silah). Görevlendirilen asker
+        /// varken menzildeki düşmanlara ateş eder. Medieval'da yalnızca okçular, Sci-Fi'da yalnızca tanklar saldırabilir.
+        /// </summary>
+        DefenseTower = 7,
+        /// <summary>
+        /// 1x1 duvar (Medieval: Wood → Stone → Brick, Sci-Fi: Cement → Iron → Obsidian). Malzeme yükseltmeleri Blacksmith /
+        /// Tech Lab'da araştırılır; araştırma bitince var olan tüm duvarlar can ve görünüş olarak yükseltilir.
+        /// </summary>
+        Wall = 8
     }
 
     /// <summary>
@@ -92,7 +104,11 @@ namespace RTS.Core
         ArmorUpgrade1 = 11,
         ArmorUpgrade2 = 12,
         ArmorUpgrade3 = 13,
-        ArmorUpgrade4 = 14
+        ArmorUpgrade4 = 14,
+        /// <summary>Duvar malzemesi 2. kademe (Medieval: Stone, Sci-Fi: Iron).</summary>
+        WallUpgrade1 = 21,
+        /// <summary>Duvar malzemesi 3. kademe (Medieval: Brick, Sci-Fi: Obsidian).</summary>
+        WallUpgrade2 = 22
     }
 
     /// <summary>

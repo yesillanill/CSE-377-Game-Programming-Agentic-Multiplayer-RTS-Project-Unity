@@ -63,6 +63,28 @@ namespace RTS.Core
             }
         }
 
+        private bool selectionVisualsDirty;
+
+        /// <summary>
+        /// Seçili bir nesnenin görünümü (tema ikonu / adı) seçildikten sonra değiştiğinde çağrılır
+        /// (ör. birim doğar doğmaz seçilir, ThemeApplier temayı bir sonraki adımda uygular).
+        /// HUD karenin sonunda bir kez yenilenir.
+        /// </summary>
+        public void NotifySelectedVisualChanged(ISelectable obj)
+        {
+            if (obj != null && currentSelection.Contains(obj))
+            {
+                selectionVisualsDirty = true;
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (!selectionVisualsDirty) return;
+            selectionVisualsDirty = false;
+            NotifySelectionChanged();
+        }
+
         private void Update()
         {
             if (mainCam == null) mainCam = Camera.main;
@@ -189,10 +211,10 @@ namespace RTS.Core
 
             if (hitSelectable == null)
             {
-                // Seçili birimler varken görünür düşmana / kaynağa / kendi yarım binamıza sol tıklamak bağlamsal komut verir.
-                // Boş zemine sol tıklamak ise seçimi bırakır (hareket emri sağ tıkla verilir).
-                if (!shiftHeld && GetSelectedUnits().Count > 0 && CommandInput.Instance != null &&
-                    CommandInput.Instance.HasContextTargetAt(worldPoint))
+                // Seçili birimler varken sol tıklamak bağlamsal komut verir: görünür düşmana saldırı, kaynağa toplama,
+                // kendi yarım binamıza inşa yardımı; boş zemine tıklamak ise birimleri o noktaya yürütür.
+                // (Seçimi bırakmak için Esc kullanılır.)
+                if (!shiftHeld && GetSelectedUnits().Count > 0 && CommandInput.Instance != null)
                 {
                     CommandInput.Instance.ExecuteContextualCommandAtWorldPoint(worldPoint);
                     lastClickedSelectable = null;

@@ -1,0 +1,30 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 852679fcc642fb64c969eece63383b74, type: 3}
+  m_Name: WallData
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.BuildingData
+  id: wall
+  buildingType: 8
+  buildingName: Wall
+  sprite: {fileID: 21300000, guid: 57511fe500680fa4ba0d6803e4325add, type: 3}
+  resourcePrefabPath: Buildings/Wall
+  woodCost: 10
+  foodCost: 0
+  goldCost: 0
+  constructionTime: 5
+  footprint: {x: 1, y: 1}
+  maxHealth: 300
+  populationBonus: 0
+  visionRadius: 2
+  isResourceDropOff: 0
+  trainableUnits: 
+  researchableTechs: 

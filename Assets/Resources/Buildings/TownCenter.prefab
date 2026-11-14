@@ -461,7 +461,7 @@ GameObject:
   - component: {fileID: 9113931589328221955}
   - component: {fileID: 95339722666425078}
   - component: {fileID: 6474801430189383439}
-  - component: {fileID: 8332563899489339150}
+  - component: {fileID: 7926979627725558167}
   m_Layer: 7
   m_Name: TownCenter
   m_TagString: Untagged
@@ -634,7 +634,10 @@ MonoBehaviour:
   healthBar: {fileID: 8538312821980771432}
   spawnPoint: {fileID: 1751738833085654991}
   constructionVisual: {fileID: 6638973948744572538}
---- !u!114 &8332563899489339150
+  modeCompositeVisual: {fileID: 0}
+  modeCompositeVisualMode: 0
+  extraModeCompositeVisuals: []
+--- !u!114 &7926979627725558167
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

@@ -234,6 +234,39 @@ namespace RTS.Units
         }
 
         /// <summary>
+        /// Görsel verilen dünya yönüne (tolerans dahilinde) dönmüş mü? FlipX modunda her zaman true.
+        /// Sci-Fi tankı namlusu hedefe dönmeden roket ateşlemesin diye kullanılır.
+        /// </summary>
+        public bool IsFacingWithin(Vector2 worldDirection, float toleranceDegrees)
+        {
+            if (facingMode != FacingMode.RotateToMovement || worldDirection.sqrMagnitude < 0.000001f)
+            {
+                return true;
+            }
+
+            if (!hasFacingAngle)
+            {
+                return false;
+            }
+
+            float desired = CalculateTargetFacingAngle(worldDirection, spriteForwardAngleOffset);
+            return Mathf.Abs(Mathf.DeltaAngle(currentFacingAngle, desired)) <= toleranceDegrees;
+        }
+
+        /// <summary>Görselin şu an baktığı dünya yönü (RotateToMovement'ta Visual açısı, FlipX'te sağ/sol).</summary>
+        public Vector2 GetFacingDirection()
+        {
+            if (facingMode == FacingMode.RotateToMovement && hasFacingAngle)
+            {
+                float rad = (currentFacingAngle - spriteForwardAngleOffset) * Mathf.Deg2Rad;
+                return new Vector2(Mathf.Cos(rad), Mathf.Sin(rad));
+            }
+
+            SpriteRenderer sr = GetVisualSpriteRenderer();
+            return sr != null && sr.flipX ? Vector2.left : Vector2.right;
+        }
+
+        /// <summary>
         /// RotateToMovement modunda Visual alt objesini hedef açıya doğru yumuşakça döndürür.
         /// Birim durduğunda son baktığı açıyı korur; kök obje (transform) asla döndürülmez.
         /// </summary>

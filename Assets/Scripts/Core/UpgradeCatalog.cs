@@ -6,7 +6,9 @@ namespace RTS.Core
     public enum UpgradeLine
     {
         Weapon = 0,
-        Armor = 1
+        Armor = 1,
+        /// <summary>Duvar malzemesi (Medieval: Wood → Stone → Brick, Sci-Fi: Cement → Iron → Obsidian), bkz. WallRules.</summary>
+        Wall = 2
     }
 
     /// <summary>
@@ -19,7 +21,11 @@ namespace RTS.Core
     ///   Medieval: Wood → Copper → Iron → Gold
     ///   Sci-Fi  : Platinum → Meteorite → Obsidian → Titanium
     ///
-    /// Her kademe bir öncekini gerektirir. Yükseltmeler askeri birimlere (Worker hariç) uygulanır.
+    /// Duvar: başlangıç malzemesi kademe 0'dır, 2 yükseltme vardır (WallRules); her kademe duvar canını artırır.
+    ///   Medieval: Wood → Stone → Brick
+    ///   Sci-Fi  : Cement → Iron → Obsidian
+    ///
+    /// Her kademe bir öncekini gerektirir. Silah / zırh yükseltmeleri askeri birimlere (Worker hariç) uygulanır.
     /// Araştırmalar yalnızca Blacksmith (Sci-Fi: Tech Lab) binasında yapılır.
     /// </summary>
     public static class UpgradeCatalog
@@ -38,6 +44,11 @@ namespace RTS.Core
         private static readonly TechType[] ArmorTechs =
         {
             TechType.ArmorUpgrade1, TechType.ArmorUpgrade2, TechType.ArmorUpgrade3, TechType.ArmorUpgrade4
+        };
+
+        private static readonly TechType[] WallTechs =
+        {
+            TechType.WallUpgrade1, TechType.WallUpgrade2
         };
 
         /// <summary>Silah kademesine göre hasar çarpanı (indeks = kademe 0..3).</summary>
@@ -64,6 +75,13 @@ namespace RTS.Core
         };
         private static readonly float[] ArmorResearchTimes = { 15f, 25f, 35f, 45f };
 
+        private static readonly int[,] WallCosts =
+        {
+            { 100, 0, 50 },
+            { 150, 0, 120 }
+        };
+        private static readonly float[] WallResearchTimes = { 25f, 35f };
+
         /// <summary>
         /// Yükseltmelerin araştırıldığı tek bina: Medieval'da Blacksmith, Sci-Fi'da Tech Lab.
         /// Diğer binalarda (Town Center, Barracks, Stable...) araştırma yapılamaz.
@@ -75,7 +93,22 @@ namespace RTS.Core
         // =====================================================================
         public static int GetMaxLevel(UpgradeLine line)
         {
-            return line == UpgradeLine.Weapon ? MaxWeaponLevel : MaxArmorLevel;
+            switch (line)
+            {
+                case UpgradeLine.Weapon: return MaxWeaponLevel;
+                case UpgradeLine.Wall: return WallRules.MaxLevel;
+                default: return MaxArmorLevel;
+            }
+        }
+
+        private static TechType[] GetTechs(UpgradeLine line)
+        {
+            switch (line)
+            {
+                case UpgradeLine.Weapon: return WeaponTechs;
+                case UpgradeLine.Wall: return WallTechs;
+                default: return ArmorTechs;
+            }
         }
 
         public static bool IsUpgradeTech(TechType tech)
@@ -101,6 +134,14 @@ namespace RTS.Core
                 return true;
             }
 
+            idx = Array.IndexOf(WallTechs, tech);
+            if (idx >= 0)
+            {
+                line = UpgradeLine.Wall;
+                level = idx + 1;
+                return true;
+            }
+
             line = UpgradeLine.Weapon;
             level = 0;
             return false;
@@ -109,7 +150,7 @@ namespace RTS.Core
         /// <summary>Verilen hattın verilen kademesine (1..max) ait teknolojiyi döndürür; geçersizse None.</summary>
         public static TechType GetTech(UpgradeLine line, int level)
         {
-            TechType[] techs = line == UpgradeLine.Weapon ? WeaponTechs : ArmorTechs;
+            TechType[] techs = GetTechs(line);
             return level >= 1 && level <= techs.Length ? techs[level - 1] : TechType.None;
         }
 
@@ -142,6 +183,11 @@ namespace RTS.Core
         /// </summary>
         public static string GetMaterialName(GameMode mode, UpgradeLine line, int level)
         {
+            if (line == UpgradeLine.Wall)
+            {
+                return WallRules.GetMaterialName(mode, level);
+            }
+
             string[] materials = GetMaterials(mode);
             if (line == UpgradeLine.Weapon)
             {
@@ -154,7 +200,12 @@ namespace RTS.Core
 
         public static string GetLineName(UpgradeLine line)
         {
-            return line == UpgradeLine.Weapon ? "Weapons" : "Armor";
+            switch (line)
+            {
+                case UpgradeLine.Weapon: return "Weapons";
+                case UpgradeLine.Wall: return "Walls";
+                default: return "Armor";
+            }
         }
 
         /// <summary>Örn. "Copper Weapons", "Titanium Armor".</summary>
@@ -180,6 +231,10 @@ namespace RTS.Core
             {
                 int pct = Mathf.RoundToInt((GetWeaponDamageMultiplier(level) - 1f) * 100f);
                 return $"+{pct}% damage";
+            }
+            if (line == UpgradeLine.Wall)
+            {
+                return $"walls {WallRules.GetMaxHealth(GameModeController.CurrentModeType, level)} HP";
             }
             int red = Mathf.RoundToInt(GetArmorDamageReduction(level) * 100f);
             return $"-{red}% damage taken";
@@ -214,7 +269,7 @@ namespace RTS.Core
             wood = food = gold = 0;
             if (!TryGetTier(tech, out UpgradeLine line, out int level)) return;
 
-            int[,] table = line == UpgradeLine.Weapon ? WeaponCosts : ArmorCosts;
+            int[,] table = line == UpgradeLine.Weapon ? WeaponCosts : (line == UpgradeLine.Wall ? WallCosts : ArmorCosts);
             wood = table[level - 1, 0];
             food = table[level - 1, 1];
             gold = table[level - 1, 2];
@@ -223,7 +278,12 @@ namespace RTS.Core
         public static float GetResearchTime(TechType tech)
         {
             if (!TryGetTier(tech, out UpgradeLine line, out int level)) return 20f;
-            return line == UpgradeLine.Weapon ? WeaponResearchTimes[level - 1] : ArmorResearchTimes[level - 1];
+            switch (line)
+            {
+                case UpgradeLine.Weapon: return WeaponResearchTimes[level - 1];
+                case UpgradeLine.Wall: return WallResearchTimes[level - 1];
+                default: return ArmorResearchTimes[level - 1];
+            }
         }
 
         /// <summary>Kademe 1 önkoşulsuzdur; diğer kademeler aynı hattın bir önceki kademesini gerektirir.</summary>
@@ -249,12 +309,13 @@ namespace RTS.Core
             };
         }
 
-        /// <summary>Tüm silah ve zırh yükseltmelerini verilen tabloya ekler (var olan kayıtların üzerine yazar).</summary>
+        /// <summary>Tüm silah, zırh ve duvar yükseltmelerini verilen tabloya ekler (var olan kayıtların üzerine yazar).</summary>
         public static void RegisterAll(System.Collections.Generic.IDictionary<TechType, TechSpec> knownTechs)
         {
             if (knownTechs == null) return;
             for (int i = 0; i < WeaponTechs.Length; i++) knownTechs[WeaponTechs[i]] = CreateTechSpec(WeaponTechs[i]);
             for (int i = 0; i < ArmorTechs.Length; i++) knownTechs[ArmorTechs[i]] = CreateTechSpec(ArmorTechs[i]);
+            for (int i = 0; i < WallTechs.Length; i++) knownTechs[WallTechs[i]] = CreateTechSpec(WallTechs[i]);
         }
     }
 

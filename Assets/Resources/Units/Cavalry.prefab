@@ -433,7 +433,7 @@ GameObject:
   - component: {fileID: 343082214821440626}
   - component: {fileID: 6903217986345660484}
   - component: {fileID: 1806848522654663748}
-  - component: {fileID: 4838311033461526442}
+  - component: {fileID: 3279976164438819199}
   m_Layer: 6
   m_Name: Cavalry
   m_TagString: Untagged
@@ -454,7 +454,7 @@ Transform:
   m_LocalScale: {x: 1.2, y: 1.2, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
-  - {fileID: 6895820473521425132}
+  - {fileID: 2435387543667021166}
   - {fileID: 9018359324948904578}
   - {fileID: 2869947905655154363}
   - {fileID: 1977415240712668082}
@@ -575,8 +575,8 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Units.Unit
   unitData: {fileID: 11400000, guid: 01dcde61af410ce4a90cc0512d9f0fbc, type: 2}
-  visualTransform: {fileID: 6895820473521425132}
-  mainSpriteRenderer: {fileID: 4407852561249452602}
+  visualTransform: {fileID: 2435387543667021166}
+  mainSpriteRenderer: {fileID: 2487614274392780242}
   teamColorMarker: {fileID: 6591135540160807330}
   selectionRing: {fileID: 3854949629494654200}
   healthBar: {fileID: 2171871533716796616}
@@ -592,7 +592,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 9b740c3f27bb8ff49a1973f2b02b175a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Units.UnitMovement
-  visualTransform: {fileID: 6895820473521425132}
+  visualTransform: {fileID: 2435387543667021166}
   facingMode: 0
   spriteForwardAngleOffset: 0
   rotationSpeedDegreesPerSecond: 540
@@ -608,7 +608,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 132469860b1dd904d902f0a263a30368, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Combat.UnitCombat
---- !u!114 &4838311033461526442
+--- !u!114 &3279976164438819199
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -622,9 +622,9 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Core.ThemeApplier
   targetKind: 1
   fallbackId: cavalry
-  visualTransform: {fileID: 6895820473521425132}
-  targetSpriteRenderer: {fileID: 4407852561249452602}
---- !u!1 &8683866700186121184
+  visualTransform: {fileID: 2435387543667021166}
+  targetSpriteRenderer: {fileID: 2487614274392780242}
+--- !u!1 &7499506795002749664
 GameObject:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -632,8 +632,8 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: 6895820473521425132}
-  - component: {fileID: 4407852561249452602}
+  - component: {fileID: 2435387543667021166}
+  - component: {fileID: 2487614274392780242}
   m_Layer: 0
   m_Name: Visual
   m_TagString: Untagged
@@ -641,13 +641,13 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
---- !u!4 &6895820473521425132
+--- !u!4 &2435387543667021166
 Transform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8683866700186121184}
+  m_GameObject: {fileID: 7499506795002749664}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
@@ -656,14 +656,14 @@ Transform:
   m_Children: []
   m_Father: {fileID: 5709827944795427426}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!212 &4407852561249452602
+--- !u!212 &2487614274392780242
 SpriteRenderer:
   serializedVersion: 3
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8683866700186121184}
+  m_GameObject: {fileID: 7499506795002749664}
   m_Enabled: 1
   m_CastShadows: 0
   m_ReceiveShadows: 0

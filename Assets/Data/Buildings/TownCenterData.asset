@@ -23,7 +23,7 @@ MonoBehaviour:
   constructionTime: 15
   footprint: {x: 3, y: 3}
   maxHealth: 800
-  populationBonus: 20
+  populationBonus: 25
   visionRadius: 8
   isResourceDropOff: 1
   trainableUnits: 01000000i

@@ -25,4 +25,15 @@ MonoBehaviour:
   guaranteedGoldNodes: 1
   unitHealthMultiplier: 1
   unitDamageMultiplier: 1
+  farmPlotWoodCost: 10
+  farmFoodUnit: 0
+  wheatGrowSeconds: 45
+  mineGoldPerCycle: 10
+  mineCycleSeconds: 10
+  towerAttackDamage: 0
+  towerAttackRange: 0
+  towerAttackCooldown: 0
+  tankRocketRange: 0
+  tankRocketCooldown: 0
+  tankRocketDamageMultiplier: 0
   theme: {fileID: 11400000, guid: a67f0361be30df64687221166c3eaa82, type: 2}

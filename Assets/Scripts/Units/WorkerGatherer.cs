@@ -42,7 +42,14 @@ namespace RTS.Units
         private GatherStage stage = GatherStage.None;
         private ResourceNode targetNode;
         private ResourceType activeResourceType = ResourceType.Wood;
+        /// <summary>Şu an toplanan (aktif) kaynak türünden taşınan miktar.</summary>
         private int carriedAmount = 0;
+        /// <summary>
+        /// İşçi farklı türde bir kaynağa geçtiğinde önceki türden taşıdığı (henüz bırakılmamış) yük burada tutulur;
+        /// Town Center'a varıldığında tüm türler birlikte bırakılır. Toplam taşıma kapasitesi tüm türler için ortaktır.
+        /// İndeks: (int)ResourceType.
+        /// </summary>
+        private readonly int[] carriedOtherTypes = new int[3];
         private float gatherTimer = 0f;
         private float repathTimer = 0f;
         private float autoGatherCheckTimer = 0.2f;
@@ -84,7 +91,8 @@ namespace RTS.Units
         private const float FinalApproachDistance = 1.55f;
         private const float DropOffExtraReach = 1.85f;
 
-        public int CarriedAmount => carriedAmount;
+        /// <summary>İşçinin taşıdığı toplam kaynak miktarı (tüm türler).</summary>
+        public int CarriedAmount => TotalCarried;
         public int MaxCapacity => MaxCarryCapacity;
         public ResourceType ActiveResourceType => activeResourceType;
         public bool IsActivelyGathering => stage == GatherStage.MovingToNode ||
@@ -148,6 +156,44 @@ namespace RTS.Units
         }
 
         private int MaxCarryCapacity => 30;
+
+        /// <summary>Aktif tür dışındaki türlerden taşınan toplam miktar.</summary>
+        private int CarriedOtherTotal
+        {
+            get
+            {
+                int sum = 0;
+                for (int i = 0; i < carriedOtherTypes.Length; i++) sum += carriedOtherTypes[i];
+                return sum;
+            }
+        }
+
+        /// <summary>Taşınan toplam miktar (aktif tür + diğer türler).</summary>
+        private int TotalCarried => carriedAmount + CarriedOtherTotal;
+
+        /// <summary>Verilen türden taşınan miktar (HUD / testler için).</summary>
+        public int GetCarriedAmount(ResourceType type)
+        {
+            return type == activeResourceType ? carriedAmount : carriedOtherTypes[(int)type];
+        }
+
+        /// <summary>
+        /// Aktif kaynak türünü değiştirir. Önceki türden taşınan yük kaybolmaz: Town Center'a bırakılana kadar saklanır.
+        /// Yeni türden daha önce saklanmış yük varsa aktif yüke geri alınır.
+        /// </summary>
+        private void SwitchCarriedType(ResourceType newType)
+        {
+            if (activeResourceType == newType) return;
+
+            if (carriedAmount > 0)
+            {
+                carriedOtherTypes[(int)activeResourceType] += carriedAmount;
+            }
+
+            carriedAmount = carriedOtherTypes[(int)newType];
+            carriedOtherTypes[(int)newType] = 0;
+            activeResourceType = newType;
+        }
 
         private int HarvestPerTick => ResourceNode.AmountPerGather;
 
@@ -342,20 +388,16 @@ namespace RTS.Units
                 return;
             }
 
-            // Farklı türde kaynak toplanmaya başlanırsa taşınan (henüz bırakılmamış) yük bırakılır
-            if (activeResourceType != node.ResourceType && carriedAmount > 0)
-            {
-                carriedAmount = 0;
-            }
+            // Farklı türde kaynak toplanmaya başlanırsa önceki türden taşınan yük kaybolmaz; Town Center'da birlikte bırakılır
+            SwitchCarriedType(node.ResourceType);
 
             targetBuildingToConstruct = null;
             targetNode = node;
-            activeResourceType = node.ResourceType;
             lastNodePosition = node.transform.position;
             unit.SetState(UnitState.Gathering);
 
             // Taşıma kapasitesi doluysa önce Town Center'a bırak
-            if (carriedAmount >= MaxCarryCapacity && SendToNearestTownCenter())
+            if (TotalCarried >= MaxCarryCapacity && SendToNearestTownCenter())
             {
                 OnGatherStateChanged?.Invoke(this);
                 return;
@@ -540,7 +582,7 @@ namespace RTS.Units
             ClearMineTarget();
             stage = GatherStage.None;
 
-            if (carriedAmount > 0 && SendToNearestTownCenter())
+            if (TotalCarried > 0 && SendToNearestTownCenter())
                 return;
 
             unit.SetState(UnitState.Idle);
@@ -716,7 +758,7 @@ namespace RTS.Units
             if (TryAutoAcquireFarmJob(FarmManager.ContinueFarmRadius))
                 return;
 
-            if (carriedAmount > 0 && SendToNearestTownCenter())
+            if (TotalCarried > 0 && SendToNearestTownCenter())
                 return;
 
             unit.SetState(UnitState.Idle);
@@ -788,11 +830,8 @@ namespace RTS.Units
                 if (FarmManager.Instance.HarvestPlot(plot))
                 {
                     // Buğday da özünde besindir: işçi taşır ve Town Center'a bırakınca ekonomiye eklenir
-                    if (activeResourceType != ResourceType.Food && carriedAmount > 0)
-                    {
-                        carriedAmount = 0;
-                    }
-                    activeResourceType = ResourceType.Food;
+                    // (başka türden taşınan yük kaybolmaz, birlikte bırakılır)
+                    SwitchCarriedType(ResourceType.Food);
                     carriedAmount += FarmManager.HarvestFoodYield;
 
                     ClearFarmTarget();
@@ -957,7 +996,7 @@ namespace RTS.Units
                 return;
             }
 
-            if (carriedAmount > 0 && SendToNearestTownCenter())
+            if (TotalCarried > 0 && SendToNearestTownCenter())
             {
                 return;
             }
@@ -975,11 +1014,12 @@ namespace RTS.Units
         {
             if (harvestedAmount <= 0) return;
 
-            carriedAmount = Mathf.Min(MaxCarryCapacity, carriedAmount + harvestedAmount);
+            int activeLimit = Mathf.Max(carriedAmount, MaxCarryCapacity - CarriedOtherTotal);
+            carriedAmount = Mathf.Min(activeLimit, carriedAmount + harvestedAmount);
             OnGatherStateChanged?.Invoke(this);
 
             // Yangın söndürürken gecikmeli gelen toplama onayı işçiyi yangından koparmasın
-            if (carriedAmount >= MaxCarryCapacity && !IsFirefighting)
+            if (TotalCarried >= MaxCarryCapacity && !IsFirefighting)
             {
                 ResetVisualScale();
                 SendToNearestTownCenter();
@@ -991,17 +1031,27 @@ namespace RTS.Units
         /// </summary>
         private void DepositCarriedResources()
         {
-            if (carriedAmount <= 0) return;
+            if (TotalCarried <= 0) return;
 
-            int amount = carriedAmount;
+            // Aktif türün yükünü de diğer türlerle aynı listeye al ve hepsini birlikte bırak
+            carriedOtherTypes[(int)activeResourceType] += carriedAmount;
             carriedAmount = 0;
 
-            if (ResourceManager.Instance != null)
+            int popupIndex = 0;
+            for (int i = 0; i < carriedOtherTypes.Length; i++)
             {
-                ResourceManager.Instance.Add(activeResourceType, amount);
+                int amount = carriedOtherTypes[i];
+                if (amount <= 0) continue;
+                carriedOtherTypes[i] = 0;
+
+                ResourceType type = (ResourceType)i;
+                if (ResourceManager.Instance != null)
+                {
+                    ResourceManager.Instance.Add(type, amount);
+                }
+                RTS.Stats.PlayerStatsTracker.NotifyResourceGathered(type, amount);
+                SpawnFloatingGatherText(amount, type, popupIndex++);
             }
-            RTS.Stats.PlayerStatsTracker.NotifyResourceGathered(activeResourceType, amount);
-            SpawnFloatingGatherText(amount, activeResourceType);
             OnGatherStateChanged?.Invoke(this);
         }
 
@@ -1103,7 +1153,7 @@ namespace RTS.Units
 
         private void TickHarvestingAtNode()
         {
-            if (carriedAmount >= MaxCarryCapacity)
+            if (TotalCarried >= MaxCarryCapacity)
             {
                 ResetVisualScale();
                 SendToNearestTownCenter();
@@ -1131,7 +1181,7 @@ namespace RTS.Units
             if (gatherTimer <= 0f)
             {
                 gatherTimer = HarvestInterval;
-                int spaceLeft = MaxCarryCapacity - carriedAmount;
+                int spaceLeft = MaxCarryCapacity - TotalCarried;
                 int request = Mathf.Min(HarvestPerTick, spaceLeft);
 
                 if (ResourceSpawner.Instance != null && request > 0 && photonView != null && photonView.ViewID > 0)
@@ -1214,9 +1264,11 @@ namespace RTS.Units
 
             if (targetBuildingToConstruct.IsConstructed)
             {
+                Building finished = targetBuildingToConstruct;
                 targetBuildingToConstruct = null;
                 stage = GatherStage.None;
                 unit.SetState(UnitState.Idle);
+                TryContinueToNearbyWall(finished);
                 return;
             }
 
@@ -1268,13 +1320,51 @@ namespace RTS.Units
         {
             if (targetBuildingToConstruct == null || !targetBuildingToConstruct.IsAlive || targetBuildingToConstruct.IsConstructed)
             {
+                Building finished = targetBuildingToConstruct;
                 targetBuildingToConstruct = null;
                 stage = GatherStage.None;
                 unit.SetState(UnitState.Idle);
+                TryContinueToNearbyWall(finished);
                 return;
             }
 
             targetBuildingToConstruct.AddConstructionWork(Time.deltaTime);
+        }
+
+        /// <summary>Bitirilen duvarın yakınında inşa bekleyen kendi duvarlarını arama yarıçapı (dünya birimi).</summary>
+        private const float WallChainRadius = 8f;
+
+        /// <summary>
+        /// İşçi bir duvarı bitirdiyse (veya duvar başkası tarafından bitirildiyse) yakındaki en yakın inşa halindeki kendi duvarına geçer.
+        /// Sürükleyerek çizilen duvar hattı böylece tek komutla baştan sona inşa edilir.
+        /// </summary>
+        private bool TryContinueToNearbyWall(Building finished)
+        {
+            if (finished == null || finished.Data == null || finished.Data.buildingType != BuildingType.Wall) return false;
+            if (unit == null || !unit.IsAlive || !unit.IsMine) return false;
+
+            IReadOnlyList<Building> own = Building.GetBuildingsByOwner(unit.OwnerId);
+            Vector2 from = transform.position;
+            Building best = null;
+            float bestDistSq = WallChainRadius * WallChainRadius;
+
+            for (int i = 0; i < own.Count; i++)
+            {
+                Building b = own[i];
+                if (b == null || b == finished || !b.IsAlive || b.IsConstructed || b.Data == null) continue;
+                if (b.Data.buildingType != BuildingType.Wall) continue;
+
+                float dSq = ((Vector2)b.transform.position - from).sqrMagnitude;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    best = b;
+                }
+            }
+
+            if (best == null) return false;
+            StartBuilding(best);
+            return true;
         }
 
         /// <summary>
@@ -1309,7 +1399,7 @@ namespace RTS.Units
         private void HandleDepletedNode()
         {
             // Üzerinde kaynak varsa önce Town Center'a bırak; bıraktıktan sonra buraya geri dönülür
-            if (carriedAmount > 0 && Building.FindNearestTownCenter(unit.OwnerId, transform.position) != null)
+            if (TotalCarried > 0 && Building.FindNearestTownCenter(unit.OwnerId, transform.position) != null)
             {
                 targetNode = null;
                 SendToNearestTownCenter();
@@ -1381,10 +1471,11 @@ namespace RTS.Units
             }
         }
 
-        private void SpawnFloatingGatherText(int amount, ResourceType type)
+        private void SpawnFloatingGatherText(int amount, ResourceType type, int stackIndex = 0)
         {
             GameObject popupGo = new GameObject("GatherPopupText");
-            popupGo.transform.position = transform.position + new Vector3(0f, 0.75f, 0f);
+            // Birden fazla tür birlikte bırakıldığında yazılar üst üste binmesin
+            popupGo.transform.position = transform.position + new Vector3(0f, 0.75f + stackIndex * 0.45f, 0f);
 
             TextMeshPro tmp = popupGo.AddComponent<TextMeshPro>();
             tmp.text = $"+{amount} {type}";

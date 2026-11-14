@@ -289,7 +289,7 @@ GameObject:
   - component: {fileID: 296183840626611100}
   - component: {fileID: 7461566215606857432}
   - component: {fileID: 4880277476626931482}
-  - component: {fileID: 4843796854100348690}
+  - component: {fileID: 4526024163696580901}
   m_Layer: 7
   m_Name: House
   m_TagString: Untagged
@@ -462,7 +462,10 @@ MonoBehaviour:
   healthBar: {fileID: 2332780179815406188}
   spawnPoint: {fileID: 2682516334048571434}
   constructionVisual: {fileID: 3962057674297681182}
---- !u!114 &4843796854100348690
+  modeCompositeVisual: {fileID: 0}
+  modeCompositeVisualMode: 0
+  extraModeCompositeVisuals: []
+--- !u!114 &4526024163696580901
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

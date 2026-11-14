@@ -63,12 +63,18 @@ namespace RTS.Core
     /// </summary>
     public class PlayerState
     {
+        /// <summary>
+        /// Town Center'ın sağladığı temel nüfus (birim) sınırı. Oyunda aynı anda bulunabilecek birim sayısı bu değerle başlar
+        /// (TownCenterData.populationBonus); her House +5 ekler.
+        /// </summary>
+        public const int TownCenterPopulationCap = 25;
+
         public int PlayerId = 1;
         public int Wood = 200;
         public int Food = 200;
         public int Gold = 100;
         public int CurrentPopulation = 0;
-        public int MaxPopulation = 20;
+        public int MaxPopulation = TownCenterPopulationCap;
         public Vector2Int MapSize = new Vector2Int(64, 64);
 
         // Tamamlanmış binaların türleri
@@ -152,6 +158,18 @@ namespace RTS.Core
                 BuildingType = BuildingType.Mine, WoodCost = 0, FoodCost = 0, GoldCost = MineRules.DefaultGoldCost,
                 Footprint = new Vector2Int(2, 2)
             };
+            // Savunma kulesi yalnızca altınla kurulur (bkz. TowerData.asset)
+            state.KnownBuildings[BuildingType.DefenseTower] = new BuildingSpec
+            {
+                BuildingType = BuildingType.DefenseTower, WoodCost = 0, FoodCost = 0, GoldCost = DefenseTowerRules.DefaultGoldCost,
+                Footprint = DefenseTowerRules.DefaultFootprint
+            };
+            // Duvar (1x1): maliyeti malzeme kademesinden bağımsızdır (bkz. WallData.asset)
+            state.KnownBuildings[BuildingType.Wall] = new BuildingSpec
+            {
+                BuildingType = BuildingType.Wall, WoodCost = WallRules.DefaultWoodCost, FoodCost = 0, GoldCost = 0,
+                Footprint = WallRules.Footprint
+            };
 
             // Silah (3 kademe) ve zırh (4 kademe) yükseltmeleri
             UpgradeCatalog.RegisterAll(state.KnownTechs);
@@ -172,6 +190,27 @@ namespace RTS.Core
     {
         public const int MinTrainCount = 1;
         public const int MaxTrainCount = 20;
+
+        /// <summary>Uyarı mesajlarında aktif modun birim adı (Sci-Fi: Cavalry → Tank).</summary>
+        private static string UnitName(UnitType unitType)
+        {
+            ThemeData theme = GameModeController.CurrentTheme;
+            return theme != null ? theme.GetUnitDisplayName(unitType, unitType.ToString()) : unitType.ToString();
+        }
+
+        /// <summary>Uyarı mesajlarında aktif modun teknoloji adı (ör. "Iron Weapons").</summary>
+        private static string TechName(TechType techType)
+        {
+            string name = UpgradeCatalog.GetTechDisplayName(GameModeController.CurrentModeType, techType);
+            return string.IsNullOrWhiteSpace(name) ? techType.ToString() : name;
+        }
+
+        /// <summary>Uyarı mesajlarında aktif modun bina adı (Sci-Fi: Stable → Vehicle Bay).</summary>
+        private static string BuildingName(BuildingType buildingType)
+        {
+            ThemeData theme = GameModeController.CurrentTheme;
+            return theme != null ? theme.GetBuildingDisplayName(buildingType, buildingType.ToString()) : buildingType.ToString();
+        }
 
         /// <summary>
         /// Birim eğitimi (TRAIN_UNIT) isteğini doğrular:
@@ -206,10 +245,10 @@ namespace RTS.Core
                 return ValidationResult.Fail("Building construction is not finished yet.");
 
             if (producerBuildingType != BuildingType.None && producerBuildingType != spec.RequiredBuilding)
-                return ValidationResult.Fail($"{unitType} can only be trained at {spec.RequiredBuilding}.");
+                return ValidationResult.Fail($"{UnitName(unitType)} can only be trained at {BuildingName(spec.RequiredBuilding)}.");
 
             if (!state.CompletedBuildings.Contains(spec.RequiredBuilding))
-                return ValidationResult.Fail($"Required building ({spec.RequiredBuilding}) is missing or not completed.");
+                return ValidationResult.Fail($"Required building ({BuildingName(spec.RequiredBuilding)}) is missing or not completed.");
 
             int totalWood = spec.WoodCost * count;
             int totalFood = spec.FoodCost * count;
@@ -318,10 +357,10 @@ namespace RTS.Core
                 return ValidationResult.Fail($"Unknown technology: {techType}");
 
             if (state.ResearchedTechs.Contains(techType))
-                return ValidationResult.Fail($"{techType} is already researched.");
+                return ValidationResult.Fail($"{TechName(techType)} is already researched.");
 
             if (isAlreadyResearching)
-                return ValidationResult.Fail("This technology is already being researched.");
+                return ValidationResult.Fail("Another research is already in progress.");
 
             if (researcherBuildingType != BuildingType.None && spec.AllowedBuildings != null && spec.AllowedBuildings.Length > 0)
             {
@@ -335,7 +374,7 @@ namespace RTS.Core
                     }
                 }
                 if (!allowed)
-                    return ValidationResult.Fail($"{techType} cannot be researched at {researcherBuildingType}.");
+                    return ValidationResult.Fail($"{TechName(techType)} cannot be researched at {BuildingName(researcherBuildingType)}.");
             }
 
             if (spec.Prerequisites != null)

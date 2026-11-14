@@ -54,6 +54,12 @@ MonoBehaviour:
   - RPC_FarmPlace
   - RPC_FarmPlotState
   - RPC_SetMineWorkerState
+  - RPC_SetTowerGarrison
+  - RPC_SetTowerAim
+  - RPC_TowerFire
+  - RPC_PlayTankRocket
+  - RPC_SetHiddenInBuilding
+  - RPC_SetWallTier
   DisableAutoOpenWizard: 1
   ShowSettings: 1
   DevRegionSetOnce: 0

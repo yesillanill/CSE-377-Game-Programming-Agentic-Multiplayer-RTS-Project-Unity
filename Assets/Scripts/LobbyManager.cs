@@ -151,12 +151,38 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             }
         }
 
-        if (roomModeText == null && roomPanel != null)
+        if (roomPanel != null)
         {
-            Transform found = FindDeepChild(roomPanel.transform, "RoomModeText");
-            if (found != null)
+            // Stil aracı mod metnini "ModeBadge" rozetinin içine taşır; kurulum aracı tekrar çalıştırıldığında
+            // panelin köküne ikinci bir "RoomModeText" eklenmiş olabilir. Görünen rozet metnini kullan,
+            // kopyaları gizle (aksi halde kopya oda adının üstüne biner ve rozet hep varsayılan modu gösterir).
+            TMP_Text badgeText = null;
+            List<TMP_Text> candidates = new List<TMP_Text>();
+            foreach (TMP_Text t in roomPanel.GetComponentsInChildren<TMP_Text>(true))
             {
-                roomModeText = found.GetComponent<TMP_Text>();
+                if (t == null || t.name != "RoomModeText") continue;
+                candidates.Add(t);
+                if (badgeText == null && t.transform.parent != null && t.transform.parent.name == "ModeBadge")
+                {
+                    badgeText = t;
+                }
+            }
+
+            if (badgeText != null)
+            {
+                roomModeText = badgeText;
+            }
+            else if (roomModeText == null && candidates.Count > 0)
+            {
+                roomModeText = candidates[0];
+            }
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (candidates[i] != roomModeText)
+                {
+                    candidates[i].gameObject.SetActive(false);
+                }
             }
         }
     }

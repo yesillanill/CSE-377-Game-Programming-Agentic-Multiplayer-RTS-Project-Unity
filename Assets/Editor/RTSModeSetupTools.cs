@@ -48,7 +48,7 @@ namespace RTS.EditorTools
                                      scifi.theme.unitVisuals[0].sprite == null ||
                                      scifi.theme.tileMappings == null || scifi.theme.tileMappings.Count == 0 ||
                                      scifi.theme.tileMappings[0].sciFiTile == null;
-            bool needsPopOrSceneCleanup = (tcData != null && tcData.populationBonus < 20) || File.Exists("Assets/Scenes/MedievelScene.unity");
+            bool needsPopOrSceneCleanup = (tcData != null && tcData.populationBonus < PlayerState.TownCenterPopulationCap) || File.Exists("Assets/Scenes/MedievelScene.unity");
 
             if (medieval == null || scifi == null || medieval.theme == null || scifi.theme == null || needsPrefabVisualSetup || needsSciFiSprites || needsPopOrSceneCleanup)
             {
@@ -81,7 +81,9 @@ namespace RTS.EditorTools
             "Assets/Resources/Buildings/Barracks.prefab",
             "Assets/Resources/Buildings/Stable.prefab",
             "Assets/Resources/Buildings/Blacksmith.prefab",
-            "Assets/Resources/Buildings/Mine.prefab"
+            "Assets/Resources/Buildings/Mine.prefab",
+            RTSDefenseTowerSetupTools.TowerPrefabPath,
+            RTSWallSetupTools.WallPrefabPath
         };
 
         private static readonly string[] ResourceNodePrefabPaths =
@@ -387,7 +389,9 @@ namespace RTS.EditorTools
                 ("Assets/Data/Buildings/BarracksData.asset", "barracks"),
                 ("Assets/Data/Buildings/StableData.asset", "stable"),
                 ("Assets/Resources/BuildingData/BlacksmithData.asset", "blacksmith"),
-                ("Assets/Resources/BuildingData/MineData.asset", "mine")
+                ("Assets/Resources/BuildingData/MineData.asset", "mine"),
+                (RTSDefenseTowerSetupTools.TowerDataPath, DefenseTowerRules.BuildingId),
+                (RTSWallSetupTools.WallDataPath, WallRules.BuildingId)
             };
 
             for (int i = 0; i < buildingAssets.Length; i++)
@@ -400,9 +404,9 @@ namespace RTS.EditorTools
                     b.id = buildingAssets[i].id;
                     dirty = true;
                 }
-                if (buildingAssets[i].id == "towncenter" && b.populationBonus < 20)
+                if (buildingAssets[i].id == "towncenter" && b.populationBonus < PlayerState.TownCenterPopulationCap)
                 {
-                    b.populationBonus = 20;
+                    b.populationBonus = PlayerState.TownCenterPopulationCap;
                     dirty = true;
                 }
                 if (dirty)
@@ -544,6 +548,16 @@ namespace RTS.EditorTools
             EnsureBuildingVisualEntry(theme, "mine", BuildingType.Mine,
                 mode == GameMode.SciFi ? RTSMineSetupTools.SciFiDisplayName : RTSMineSetupTools.MedievalDisplayName,
                 LoadFirstSpriteAtPath(mode == GameMode.SciFi ? RTSMineSetupTools.SciFiMineSpritePath : RTSMineSetupTools.MedievalMineIconPath));
+
+            // Savunma kulesi: Medieval taş kule + okçu ikonu, Sci-Fi platform + roket silahı ikonu
+            // (dünyadaki görünüm Resources/Buildings/DefenseTower.prefab'dadır, bkz. RTSDefenseTowerSetupTools)
+            EnsureBuildingVisualEntry(theme, DefenseTowerRules.BuildingId, BuildingType.DefenseTower,
+                DefenseTowerRules.GetDefaultDisplayName(mode),
+                LoadFirstSpriteAtPath(mode == GameMode.SciFi ? RTSDefenseTowerSetupTools.SciFiTowerIconPath : RTSDefenseTowerSetupTools.MedievalTowerIconPath));
+
+            // Duvar: başlangıç malzemesinin dokusu (Medieval Wood, Sci-Fi Cement); kademe görselleri Wall.prefab'dadır (bkz. RTSWallSetupTools)
+            EnsureBuildingVisualEntry(theme, WallRules.BuildingId, BuildingType.Wall, WallRules.DisplayNameDefault,
+                LoadFirstSpriteAtPath(mode == GameMode.SciFi ? RTSWallSetupTools.SciFiTexturePaths[0] : RTSWallSetupTools.MedievalTexturePaths[0]));
 
             EnsureResourceVisualEntry(theme, ResourceType.Wood, "Wood", woodSprite);
             EnsureResourceVisualEntry(theme, ResourceType.Food, "Food", foodSprite);
@@ -1182,12 +1196,29 @@ namespace RTS.EditorTools
                 Transform roomModeTr = roomPanel.transform.Find("RoomModeText");
                 if (roomModeTr == null)
                 {
+                    // MainMenuStyler metni "ModeBadge" rozetinin içine taşır; derin aranmazsa her çalıştırmada kopya oluşurdu
+                    foreach (Transform t in roomPanel.GetComponentsInChildren<Transform>(true))
+                    {
+                        if (t.name == "RoomModeText") { roomModeTr = t; break; }
+                    }
+                }
+
+                // Rozetin içindeki (stillendirilmiş) metnin yerleşimi ve stili korunur
+                bool alreadyStyled = roomModeTr != null && roomModeTr.parent != roomPanel.transform;
+
+                if (roomModeTr == null)
+                {
                     GameObject rmGo = new GameObject("RoomModeText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
                     rmGo.transform.SetParent(roomPanel.transform, false);
                     roomModeTr = rmGo.transform;
                 }
 
                 RectTransform rt = roomModeTr.GetComponent<RectTransform>();
+                if (alreadyStyled)
+                {
+                    roomModeText = roomModeTr.GetComponent<TMP_Text>();
+                    rt = null;
+                }
                 if (rt != null)
                 {
                     rt.anchorMin = new Vector2(0.5f, 0.5f);
@@ -1197,7 +1228,7 @@ namespace RTS.EditorTools
                     rt.sizeDelta = new Vector2(500f, 40f);
                 }
 
-                TextMeshProUGUI tmp = roomModeTr.GetComponent<TextMeshProUGUI>();
+                TextMeshProUGUI tmp = alreadyStyled ? null : roomModeTr.GetComponent<TextMeshProUGUI>();
                 if (tmp != null)
                 {
                     Transform roomNameTr = roomPanel.transform.Find("RoomNameText");

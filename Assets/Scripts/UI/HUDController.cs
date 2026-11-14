@@ -95,7 +95,11 @@ namespace RTS.UI
                 ResourceManager.Instance.NotifyAll();
             }
 
-            RefreshSelectionUI(new List<ISelectable>());
+            // Başlangıç birimleri HUD'un Start'ından önce seçilmiş olabilir (ör. offline modda spawn aynı karede olur);
+            // boş listeyle yenilemek seçili birimleri HUD'da "No Selection" gibi gösterirdi.
+            RefreshSelectionUI(SelectionManager.Instance != null
+                ? new List<ISelectable>(SelectionManager.Instance.CurrentSelection)
+                : new List<ISelectable>());
             RefreshTechBadge();
             RefreshModeBadge();
             RefreshThemeHudIcons();
@@ -147,6 +151,7 @@ namespace RTS.UI
 
             GameCommands.OnActionRejected += ShowWarningToast;
             Mine.OnMineStateChanged += HandleMineStateChanged;
+            DefenseTower.OnTowerStateChanged += HandleTowerStateChanged;
         }
 
         private void UnsubscribeEvents()
@@ -182,6 +187,7 @@ namespace RTS.UI
 
             GameCommands.OnActionRejected -= ShowWarningToast;
             Mine.OnMineStateChanged -= HandleMineStateChanged;
+            DefenseTower.OnTowerStateChanged -= HandleTowerStateChanged;
             UnbindPrimarySelectedEvents();
         }
 
@@ -253,9 +259,11 @@ namespace RTS.UI
             GameMode mode = GameModeController.CurrentModeType;
             int weaponLevel = ResearchManager.Instance.GetWeaponLevel(localId);
             int armorLevel = ResearchManager.Instance.GetArmorLevel(localId);
+            int wallLevel = ResearchManager.Instance.GetUpgradeLevel(localId, UpgradeLine.Wall);
             techStatusText.text =
                 $"Weapons: {UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Weapon, weaponLevel)}  |  " +
-                $"Armor: {UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Armor, armorLevel)}";
+                $"Armor: {UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Armor, armorLevel)}  |  " +
+                $"Walls: {UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Wall, wallLevel)}";
         }
 
         public void SetShowModeLabel(bool show)
@@ -471,6 +479,25 @@ namespace RTS.UI
             }
         }
 
+        /// <summary>
+        /// Seçili kulenin asker durumu değişti (veya seçili asker bir kuleye gidiyor):
+        /// "Assign / Remove Soldier" butonları ve durum satırı yenilensin.
+        /// </summary>
+        private void HandleTowerStateChanged(DefenseTower tower)
+        {
+            if (tower == null || primarySelected == null || SelectionManager.Instance == null) return;
+
+            bool selectedIsThisTower = primarySelected is Building b && b == tower.Building;
+            if (selectedIsThisTower)
+            {
+                RefreshSelectionUI(new List<ISelectable>(SelectionManager.Instance.CurrentSelection));
+            }
+            else if (primarySelected is Unit)
+            {
+                UpdatePrimarySelectionPanel(primarySelected);
+            }
+        }
+
         private void OnPrimaryUnitDamaged(Unit u)
         {
             if (primarySelected == (ISelectable)u)
@@ -572,6 +599,26 @@ namespace RTS.UI
                     lines.Add($"<color=#{accent}>{counterLabel}</color>");
                 }
 
+                // Sci-Fi tankı: roket hasarı, dolum süresi ve menzil
+                if (DefenseTowerRules.IsRocketTank(u.Data))
+                {
+                    int rocketDmg = Mathf.Max(1, Mathf.RoundToInt(effectiveDmg * DefenseTowerRules.TankRocketDamageMultiplier));
+                    details += $" | Rocket: {rocketDmg} / {DefenseTowerRules.TankRocketCooldown:0.#}s";
+                    lines.Add($"<color=#{muted}>ROCKET</color>  {rocketDmg} dmg     <color=#{muted}>RELOAD</color>  {DefenseTowerRules.TankRocketCooldown:0.#}s     <color=#{muted}>RANGE</color>  {DefenseTowerRules.TankRocketRange:0.#}");
+                }
+
+                // Kuleye görevlendirilen asker (kuleye giderken seçilebilir)
+                DefenseTower assignedTower = u.IsMine ? DefenseTower.FindTowerAssignedTo(u) : null;
+                if (assignedTower != null)
+                {
+                    string towerState = assignedTower.GetSoldierStatusText();
+                    if (!string.IsNullOrEmpty(towerState))
+                    {
+                        details += $" | {towerState}";
+                        lines.Add($"<color=#{accent}>{towerState}</color>");
+                    }
+                }
+
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
                 if (wg != null && wg.IsFirefighting)
                 {
@@ -597,6 +644,24 @@ namespace RTS.UI
                 {
                     details += $" | Gathering {wg.ActiveResourceType} ({wg.CarriedAmount}/{wg.MaxCapacity})";
                     lines.Add($"Gathering {wg.ActiveResourceType}  <color=#{muted}>({wg.CarriedAmount}/{wg.MaxCapacity})</color>");
+                }
+
+                // Farklı türlerden birlikte taşınan yük (Town Center'da hepsi birlikte bırakılır)
+                // Tek tür taşınırken toplama satırı zaten miktarı gösterir; satır yalnızca karışık yük veya başka iş sırasında eklenir
+                if (wg != null && wg.CarriedAmount > 0 &&
+                    (!wg.IsActivelyGathering || wg.GetCarriedAmount(wg.ActiveResourceType) != wg.CarriedAmount))
+                {
+                    string carry = "";
+                    foreach (ResourceType rt in new[] { ResourceType.Wood, ResourceType.Food, ResourceType.Gold })
+                    {
+                        int amt = wg.GetCarriedAmount(rt);
+                        if (amt <= 0) continue;
+                        carry += (carry.Length > 0 ? ", " : "") + $"{amt} {rt}";
+                    }
+                    if (carry.Length > 0)
+                    {
+                        lines.Add($"<color=#{muted}>Carrying: {carry}</color>");
+                    }
                 }
             }
             else if (sel is Building b)
@@ -640,6 +705,49 @@ namespace RTS.UI
                             lines.Add($"{workerLine}     <color=#{muted}>Idle - assign a worker ({rateText})</color>");
                             break;
                     }
+                }
+
+                Wall wall = Wall.FromBuilding(b);
+                if (wall != null)
+                {
+                    GameMode wallMode = GameModeController.CurrentModeType;
+                    string material = WallRules.GetMaterialName(wallMode, wall.Tier);
+                    details += $" | Material: {material}";
+                    string nextInfo = wall.Tier < WallRules.MaxLevel
+                        ? $"     <color=#{muted}>Next: {WallRules.GetMaterialName(wallMode, wall.Tier + 1)} ({WallRules.GetMaxHealth(wallMode, wall.Tier + 1)} HP)</color>"
+                        : $"     <color=#{muted}>MAX</color>";
+                    lines.Add($"<color=#{muted}>MATERIAL</color>  {material}  <color=#{muted}>({wall.Tier + 1}/{WallRules.TierCount})</color>" +
+                              (b.IsMine ? nextInfo : string.Empty));
+                }
+
+                DefenseTower tower = DefenseTower.FromBuilding(b);
+                if (tower != null)
+                {
+                    GameMode mode = GameModeController.CurrentModeType;
+                    string shotName = mode == GameMode.SciFi ? "rocket" : "arrow";
+                    string statsText = $"{DefenseTowerRules.AttackDamage} dmg {shotName} / {DefenseTowerRules.AttackCooldown:0.#}s, range {DefenseTowerRules.AttackRange:0.#}";
+
+                    if (b.IsConstructed)
+                    {
+                        string soldierLine = $"<color=#{muted}>SOLDIER</color>  {tower.GarrisonCount} / {DefenseTowerRules.MaxGarrison}";
+                        details += $" | Soldier: {tower.GarrisonCount}/{DefenseTowerRules.MaxGarrison}";
+
+                        switch (tower.GarrisonState)
+                        {
+                            case TowerGarrisonState.Manned:
+                                lines.Add($"{soldierLine}     <color=#{accent}>On duty - {statsText}</color>");
+                                break;
+                            case TowerGarrisonState.Assigned:
+                                lines.Add($"{soldierLine}     <color=#{accent}>Soldier on the way</color>");
+                                break;
+                            default:
+                                lines.Add($"{soldierLine}     <color=#{muted}>Unmanned - assign a {DefenseTowerRules.GetGarrisonUnitLabel(mode)}</color>");
+                                break;
+                        }
+                    }
+
+                    // Kuleye yalnızca belirli birim saldırabilir (Medieval: Archer, Sci-Fi: Tank)
+                    lines.Add($"<color=#{muted}>{DefenseTowerRules.GetAttackRestrictionMessage(mode).TrimEnd('!')}</color>");
                 }
             }
 
@@ -708,6 +816,11 @@ namespace RTS.UI
                 CreateBuildButton(BuildingType.Blacksmith, "Blacksmith", "120W 40G");
                 // Maden yalnızca altınla kurulur (Medieval: Mine, Sci-Fi: Gold Refinery)
                 CreateBuildButton(BuildingType.Mine, "Mine", $"{MineRules.DefaultGoldCost}G");
+                // Savunma kulesi yalnızca altınla kurulur (Medieval: Archer Tower, Sci-Fi: Rocket Turret)
+                CreateBuildButton(BuildingType.DefenseTower, DefenseTowerRules.GetDefaultDisplayName(GameModeController.CurrentModeType),
+                    $"{DefenseTowerRules.DefaultGoldCost}G");
+                // Duvar: güncel malzemeyle (Wood / Stone / Brick, Cement / Iron / Obsidian) çizilir, maliyet hep aynıdır
+                CreateWallButton();
                 CreateFarmButton();
                 return;
             }
@@ -745,11 +858,19 @@ namespace RTS.UI
                     CreateMineWorkerButtons(mine);
                 }
 
+                // Savunma kulesi: tek asker görevlendirilebilir veya görevden alınabilir
+                DefenseTower tower = DefenseTower.FromBuilding(b);
+                if (tower != null)
+                {
+                    CreateTowerSoldierButtons(tower);
+                }
+
                 // Silah ve zırh yükseltmeleri: her hat için sıradaki kademe tek bir butonla gösterilir
                 if (UpgradeCatalog.IsResearchBuilding(b.Data.buildingType))
                 {
                     CreateUpgradeButton(b, UpgradeLine.Weapon);
                     CreateUpgradeButton(b, UpgradeLine.Armor);
+                    CreateUpgradeButton(b, UpgradeLine.Wall);
                 }
 
                 if (b.Data.researchableTechs != null)
@@ -868,6 +989,54 @@ namespace RTS.UI
                     GameCommands.RequestAssignWorkerToMine(capturedMine);
                 });
             }
+        }
+
+        /// <summary>
+        /// Seçili kulenin asker butonları: asker yoksa "Assign Soldier" (en yakın boştaki uygun askeri gönderir),
+        /// varsa "Remove Soldier" (asker kuleden iner, kule ateş etmeyi bırakır).
+        /// </summary>
+        private void CreateTowerSoldierButtons(DefenseTower tower)
+        {
+            DefenseTower capturedTower = tower;
+            if (tower.HasSoldier)
+            {
+                string state = tower.IsManned ? "On duty" : "On the way";
+                CreateCommandButton($"Remove Soldier\n({state})", () =>
+                {
+                    GameCommands.RequestRemoveTowerSoldier(capturedTower);
+                });
+            }
+            else
+            {
+                string who = DefenseTowerRules.GetGarrisonUnitLabel(GameModeController.CurrentModeType);
+                CreateCommandButton($"Assign Soldier\n({who})", () =>
+                {
+                    GameCommands.RequestAssignSoldierToTower(capturedTower);
+                });
+            }
+        }
+
+        /// <summary>
+        /// Duvar butonu: oyuncunun güncel duvar malzemesini gösterir (ör. "Stone Wall"). Basılınca duvar çizme modu açılır
+        /// (sol tık / sürükle ile duvar hattı, sağ tık / Esc ile çıkış). Maliyet yükseltmeden bağımsızdır.
+        /// </summary>
+        private void CreateWallButton()
+        {
+            GameMode mode = GameModeController.CurrentModeType;
+            int level = ResearchManager.Instance != null
+                ? ResearchManager.Instance.GetUpgradeLevel(ResourceManager.LocalPlayerActorNumber, UpgradeLine.Wall)
+                : 0;
+            BuildingData data = ResourceManager.Instance != null ? ResourceManager.Instance.GetBuildingData(BuildingType.Wall) : null;
+            string cost = data != null
+                ? FormatCostShort(data.woodCost, data.foodCost, data.goldCost)
+                : FormatCostShort(WallRules.DefaultWoodCost, 0, 0);
+            if (string.IsNullOrEmpty(cost)) cost = "Free";
+
+            CreateCommandButton($"{WallRules.GetWallName(mode, level)}\n({cost})", () =>
+            {
+                if (CommandInput.Instance != null)
+                    CommandInput.Instance.StartWallPlacement();
+            });
         }
 
         private void CreateBuildButton(BuildingType buildingType, string fallbackName, string fallbackCost)
@@ -1343,7 +1512,7 @@ namespace RTS.UI
                 TMP_Text playAgainLbl = playAgainButton.GetComponentInChildren<TMP_Text>(true);
                 if (playAgainLbl != null) playAgainLbl.text = "Play Again";
 
-                playAgainButton.onClick.RemoveAllListeners();
+                ClearClickListeners(playAgainButton);
                 playAgainButton.onClick.AddListener(() =>
                 {
                     if (MatchManager.Instance != null) MatchManager.Instance.OnPlayAgainClicked();
@@ -1355,7 +1524,7 @@ namespace RTS.UI
                 TMP_Text mainMenuLbl = mainMenuButton.GetComponentInChildren<TMP_Text>(true);
                 if (mainMenuLbl != null) mainMenuLbl.text = "Main Menu";
 
-                mainMenuButton.onClick.RemoveAllListeners();
+                ClearClickListeners(mainMenuButton);
                 mainMenuButton.onClick.AddListener(() =>
                 {
                     if (MatchManager.Instance != null) MatchManager.Instance.OnMainMenuClicked();
@@ -1370,7 +1539,7 @@ namespace RTS.UI
                 Button pauseBtn = pauseBtnTr.GetComponent<Button>();
                 if (pauseBtn != null)
                 {
-                    pauseBtn.onClick.RemoveAllListeners();
+                    ClearClickListeners(pauseBtn);
                     pauseBtn.onClick.AddListener(() => pausePanel.gameObject.SetActive(!pausePanel.gameObject.activeSelf));
                 }
 
@@ -1380,7 +1549,7 @@ namespace RTS.UI
                     Button resumeBtn = resumeTr.GetComponent<Button>();
                     if (resumeBtn != null)
                     {
-                        resumeBtn.onClick.RemoveAllListeners();
+                        ClearClickListeners(resumeBtn);
                         resumeBtn.onClick.AddListener(() => pausePanel.gameObject.SetActive(false));
                     }
                 }
@@ -1391,13 +1560,28 @@ namespace RTS.UI
                     Button leaveBtn = leaveTr.GetComponent<Button>();
                     if (leaveBtn != null)
                     {
-                        leaveBtn.onClick.RemoveAllListeners();
+                        ClearClickListeners(leaveBtn);
                         leaveBtn.onClick.AddListener(() =>
                         {
                             if (MatchManager.Instance != null) MatchManager.Instance.OnMainMenuClicked();
                         });
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Butonun hem çalışma zamanı hem de sahnede kayıtlı (persistent) dinleyicilerini devre dışı bırakır.
+        /// RemoveAllListeners kalıcı dinleyicileri silmez: ör. PauseButton'daki kayıtlı "PausePanel.SetActive(true)"
+        /// ile eklenen aç/kapa dinleyicisi aynı tıklamada çalışıp paneli hemen geri kapatıyordu.
+        /// </summary>
+        private static void ClearClickListeners(Button button)
+        {
+            if (button == null) return;
+            button.onClick.RemoveAllListeners();
+            for (int i = 0; i < button.onClick.GetPersistentEventCount(); i++)
+            {
+                button.onClick.SetPersistentListenerState(i, UnityEngine.Events.UnityEventCallState.Off);
             }
         }
 

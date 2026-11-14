@@ -11,7 +11,8 @@ namespace RTS.Core
 {
     /// <summary>
     /// Tüm oyun aksiyonlarının geçtiği tek statik kapı (Kural 3):
-    /// RequestMove, RequestAttack, RequestGather, RequestBuild, RequestTrainUnit, RequestResearch.
+    /// RequestMove, RequestAttack, RequestGather, RequestBuild, RequestTrainUnit, RequestResearch,
+    /// maden işçisi ve savunma kulesi askeri komutları.
     /// UI ve girdi sistemleri doğrudan birim/bina metotlarını çağırmaz, yalnızca bu sınıfı kullanır.
     /// Her istek önce GameActionValidator ile doğrulanır; reddedilirse loglanır ve HUD'a olay fırlatılır (FAZ 4).
     /// </summary>
@@ -182,6 +183,34 @@ namespace RTS.Core
             if (!validation.Ok)
                 return Reject(validation.Reason);
 
+            // Savunma kulesi: yalnızca izin verilen birim (Medieval: Archer, Sci-Fi: Tank) saldırır;
+            // diğer seçili birimler emir almaz ve HUD'da uyarı gösterilir
+            List<Unit> blocked = null;
+            if (target is Building targetBuilding && targetBuilding.Data != null &&
+                targetBuilding.Data.buildingType == BuildingType.DefenseTower)
+            {
+                List<Unit> allowed = new List<Unit>(attackers.Count);
+                for (int i = 0; i < attackers.Count; i++)
+                {
+                    Unit u = attackers[i];
+                    if (u == null || !u.IsAlive) continue;
+                    if (UnitCombat.CanUnitAttackBuilding(u, targetBuilding))
+                    {
+                        allowed.Add(u);
+                    }
+                    else
+                    {
+                        if (blocked == null) blocked = new List<Unit>();
+                        blocked.Add(u);
+                    }
+                }
+
+                if (allowed.Count == 0)
+                    return Reject(DefenseTowerRules.GetAttackRestrictionMessage(GameModeController.CurrentModeType));
+
+                attackers = allowed;
+            }
+
             for (int i = 0; i < attackers.Count; i++)
             {
                 Unit u = attackers[i];
@@ -192,6 +221,11 @@ namespace RTS.Core
                 {
                     combat.SetAttackTarget(target);
                 }
+            }
+
+            if (blocked != null && blocked.Count > 0)
+            {
+                OnActionRejected?.Invoke(DefenseTowerRules.GetAttackRestrictionMessage(GameModeController.CurrentModeType));
             }
 
             return ValidationResult.Success();
@@ -247,12 +281,18 @@ namespace RTS.Core
         /// 4. BİNA İNŞA KOMUTU (RequestBuild):
         /// Doğrulamadan geçerse maliyeti düşer, binayı inşa halinde (isConstructed=false) oluşturur ve
         /// seçili Worker'ları binayı inşa etmeye gönderir (FAZ 4).
+        /// assignWorkers = false iken işçiler binaya gönderilmez (sürükleyerek duvar çizerken yalnızca ilk parçaya gönderilir;
+        /// işçiler bitirdikleri duvardan yakındaki inşa halindeki duvara kendiliğinden geçer).
+        /// silent = true iken reddedilen hücreler için HUD uyarısı gösterilmez.
         /// </summary>
-        public static ValidationResult RequestBuild(List<Unit> workers, BuildingType buildingType, Vector2Int originCell)
+        public static ValidationResult RequestBuild(List<Unit> workers, BuildingType buildingType, Vector2Int originCell,
+            bool assignWorkers = true, bool silent = false)
         {
+            ValidationResult Fail(string reason) => silent ? ValidationResult.Fail(reason) : Reject(reason);
+
             if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
             if (workers == null || workers.Count == 0)
-                return Reject("At least one Worker must be selected to build.");
+                return Fail("At least one Worker must be selected to build.");
             // Kaynak harcanmadan önce: yalnızca yangın söndüren işçiler seçiliyse bina kurulmaz
             if (FilterOutFirefighters(ref workers)) return ValidationResult.Fail(FirefightingBusyMessage);
 
@@ -261,7 +301,7 @@ namespace RTS.Core
 
             ValidationResult validation = GameActionValidator.ValidateBuild(state, buildingType, originCell, workerOwner);
             if (!validation.Ok)
-                return Reject(validation.Reason);
+                return Fail(validation.Reason);
 
             BuildingData bData = ResourceManager.Instance != null ? ResourceManager.Instance.GetBuildingData(buildingType) : null;
             int woodCost = bData != null ? bData.woodCost : state.KnownBuildings[buildingType].WoodCost;
@@ -272,18 +312,18 @@ namespace RTS.Core
             // Görünür düşman birimlerinin üzerine bina kurulamaz (kendi birimlerimiz bina doğunca dışarı yürütülür)
             if (HasVisibleEnemyUnitInArea(originCell, footprint))
             {
-                return Reject("Enemy units are in the way.");
+                return Fail("Enemy units are in the way.");
             }
 
             // Tarlalar yürünebilir zemin olduğu için ızgara kontrolü onları yakalamaz; binalar tarlanın üstüne kurulamaz
             if (RTS.Farming.FarmManager.Instance != null && RTS.Farming.FarmManager.Instance.IsAnyPlotInArea(originCell, footprint))
             {
-                return Reject("Cannot build on farmland.");
+                return Fail("Cannot build on farmland.");
             }
 
             if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(woodCost, foodCost, goldCost))
             {
-                return Reject("Not enough resources to build.");
+                return Fail("Not enough resources to build.");
             }
 
             // Binanın dünya merkezini hesapla
@@ -322,7 +362,7 @@ namespace RTS.Core
             if (buildingGo != null)
             {
                 Building newBuilding = buildingGo.GetComponent<Building>();
-                if (newBuilding != null)
+                if (newBuilding != null && assignWorkers)
                 {
                     RequestAssistBuild(workers, newBuilding);
                 }
@@ -532,6 +572,127 @@ namespace RTS.Core
                 return Reject("You can only work in your own mines.");
             if (!mine.Building.IsConstructed)
                 return Reject($"The {MineRules.DisplayName} is not finished yet.");
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 4g. KULEYE ASKER GÖREVLENDİR (RequestGarrisonTower):
+        /// Sağ tıkla kendi kulemize tıklandığında seçili uygun askerlerden kuleye en yakını görevlendirilir
+        /// (Medieval: Archer, Sci-Fi: Marine / Sniper). Kulede zaten asker varsa reddedilir; diğer seçili birimler kulenin yanına yürür.
+        /// </summary>
+        public static ValidationResult RequestGarrisonTower(List<Unit> units, DefenseTower tower)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (units == null || units.Count == 0)
+                return Reject("No soldier selected.");
+            ValidationResult towerCheck = ValidateOwnOperationalTower(tower);
+            if (!towerCheck.Ok) return towerCheck;
+
+            // Seçimde bu kuleye zaten giden asker varsa yeni asker atanmaz
+            Unit chosen = null;
+            for (int i = 0; i < units.Count && chosen == null; i++)
+            {
+                Unit u = units[i];
+                if (u != null && u.IsAlive && u.IsMine && tower.AssignedUnit == u) chosen = u;
+            }
+
+            if (chosen == null)
+            {
+                if (tower.HasSoldier && tower.AssignedUnit != null)
+                    return Reject($"This {DefenseTowerRules.DisplayName} already has a soldier ({DefenseTowerRules.MaxGarrison}/{DefenseTowerRules.MaxGarrison}).");
+
+                float bestDistSq = float.MaxValue;
+                Vector2 towerPos = tower.transform.position;
+                for (int i = 0; i < units.Count; i++)
+                {
+                    Unit u = units[i];
+                    if (u == null || !u.IsAlive || !u.IsMine || u.Data == null) continue;
+                    if (!DefenseTowerRules.CanGarrison(u.Data.unitType)) continue;
+                    float dSq = ((Vector2)u.transform.position - towerPos).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        chosen = u;
+                    }
+                }
+
+                if (chosen == null)
+                    return Reject(DefenseTowerRules.GetGarrisonRestrictionMessage(GameModeController.CurrentModeType));
+
+                if (!tower.CanAcceptSoldier(chosen, out string reason))
+                    return Reject(reason);
+                if (!tower.AssignSoldier(chosen))
+                    return Reject($"The soldier could not be assigned to the {DefenseTowerRules.DisplayName}.");
+            }
+
+            // Diğer seçili birimler kulenin yanına yürür
+            List<Unit> others = new List<Unit>();
+            for (int i = 0; i < units.Count; i++)
+            {
+                Unit u = units[i];
+                if (u != null && u.IsAlive && u.IsMine && u != chosen) others.Add(u);
+            }
+            if (others.Count > 0)
+            {
+                RequestMove(others, tower.transform.position);
+            }
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 4h. KULEYE ASKER ATA (RequestAssignSoldierToTower):
+        /// Kule seçiliyken "Assign Soldier" butonu: en yakın boştaki (yoksa en yakın) uygun askeri kuleye gönderir.
+        /// </summary>
+        public static ValidationResult RequestAssignSoldierToTower(DefenseTower tower)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            ValidationResult towerCheck = ValidateOwnOperationalTower(tower);
+            if (!towerCheck.Ok) return towerCheck;
+
+            if (tower.HasSoldier && tower.AssignedUnit != null)
+                return Reject($"This {DefenseTowerRules.DisplayName} already has a soldier ({DefenseTowerRules.MaxGarrison}/{DefenseTowerRules.MaxGarrison}).");
+
+            Unit soldier = tower.FindBestSoldierToAssign();
+            if (soldier == null)
+                return Reject($"No available {DefenseTowerRules.GetGarrisonUnitLabel(GameModeController.CurrentModeType)} to assign.");
+
+            if (!tower.CanAcceptSoldier(soldier, out string reason))
+                return Reject(reason);
+            if (!tower.AssignSoldier(soldier))
+                return Reject($"The soldier could not be assigned to the {DefenseTowerRules.DisplayName}.");
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 4i. KULEDEN ASKERİ GÖREVDEN AL (RequestRemoveTowerSoldier):
+        /// Asker kuleden iner (kule ateş etmeyi bırakır) ve kulenin önünde boşta bekler.
+        /// </summary>
+        public static ValidationResult RequestRemoveTowerSoldier(DefenseTower tower)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (tower == null || tower.Building == null)
+                return Reject("Invalid tower.");
+            if (!tower.IsMine)
+                return Reject("You can only manage your own towers.");
+            if (!tower.HasSoldier || tower.AssignedUnit == null)
+                return Reject($"There is no soldier in this {DefenseTowerRules.DisplayName}.");
+
+            if (!tower.RemoveSoldier())
+                return Reject("The soldier could not be removed.");
+
+            return ValidationResult.Success();
+        }
+
+        private static ValidationResult ValidateOwnOperationalTower(DefenseTower tower)
+        {
+            if (tower == null || tower.Building == null || !tower.Building.IsAlive)
+                return Reject("Invalid tower.");
+            if (!tower.IsMine)
+                return Reject("You can only manage your own towers.");
+            if (!tower.Building.IsConstructed)
+                return Reject($"The {DefenseTowerRules.DisplayName} is not finished yet.");
             return ValidationResult.Success();
         }
 

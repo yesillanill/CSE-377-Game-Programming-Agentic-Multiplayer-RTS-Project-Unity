@@ -517,6 +517,7 @@ MonoBehaviour:
   constructionVisual: {fileID: 1405248364518807899}
   modeCompositeVisual: {fileID: 3026918652564002072}
   modeCompositeVisualMode: 0
+  extraModeCompositeVisuals: []
 --- !u!114 &2591893686662408212
 MonoBehaviour:
   m_ObjectHideFlags: 0

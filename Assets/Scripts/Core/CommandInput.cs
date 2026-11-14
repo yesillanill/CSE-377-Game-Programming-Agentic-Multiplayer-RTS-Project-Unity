@@ -20,6 +20,10 @@ namespace RTS.Core
 
         private Camera mainCam;
 
+        [Header("Sahnede Hazır Objeler")]
+        [Tooltip("Bina / tarla yerleştirme önizlemesi (Game sahnesinde hazır, kapalı). Atanmamışsa ilk kullanımda oluşturulur.")]
+        [SerializeField] private SpriteRenderer placementGhost;
+
         // Bina yerleştirme (hayalet önizleme) modu
         private bool isPlacingBuilding = false;
         private BuildingType placingBuildingType = BuildingType.None;
@@ -32,8 +36,15 @@ namespace RTS.Core
         private bool farmPaintStroke = false;
         private Vector2Int lastFarmPaintCell = new Vector2Int(int.MinValue, int.MinValue);
 
-        /// <summary>Bina veya tarla yerleştirme modunda mıyız? (SelectionManager bu sırada sol tıkı işlemez.)</summary>
-        public bool IsPlacingBuilding => isPlacingBuilding || isPlacingFarm;
+        // Duvar çizme modu: sol tıkla tek duvar, basılı tutup sürükleyerek birleşik duvar hattı; sağ tık / Esc ile çıkılır
+        private bool isPlacingWall = false;
+        private bool wallPaintStroke = false;
+        private bool wallStrokeAssigned = false;
+        private Vector2Int lastWallPaintCell = new Vector2Int(int.MinValue, int.MinValue);
+
+        /// <summary>Bina, tarla veya duvar yerleştirme modunda mıyız? (SelectionManager bu sırada sol tıkı işlemez.)</summary>
+        public bool IsPlacingBuilding => isPlacingBuilding || isPlacingFarm || isPlacingWall;
+        public bool IsPlacingWall => isPlacingWall;
         public bool IsPlacingFarm => isPlacingFarm;
 
         /// <summary>
@@ -46,6 +57,20 @@ namespace RTS.Core
         {
             Instance = this;
             mainCam = Camera.main;
+
+            // Sahnedeki hazır önizleme objesi kullanılır (çalışma zamanında yeni obje oluşturulmaz)
+            if (placementGhost != null)
+            {
+                ghostObject = placementGhost.gameObject;
+                ghostRenderer = placementGhost;
+                ghostObject.SetActive(false);
+            }
+        }
+
+        /// <summary>Editör kurulum aracı sahnedeki hazır yerleştirme önizlemesini bağlar.</summary>
+        public void SetupPlacementGhost(SpriteRenderer ghost)
+        {
+            placementGhost = ghost;
         }
 
         private void OnDestroy()
@@ -65,6 +90,12 @@ namespace RTS.Core
             if (isPlacingFarm)
             {
                 UpdateFarmPlacement(mouse);
+                return;
+            }
+
+            if (isPlacingWall)
+            {
+                UpdateWallPlacement(mouse);
                 return;
             }
 
@@ -109,18 +140,20 @@ namespace RTS.Core
 
         /// <summary>
         /// Verilen dünya noktasındaki bağlamsal hedefleri bulur: görünür düşman, kendi tamamlanmamış binamız,
-        /// kendi kurulmuş madenimiz (işçi ataması için) ve açılmış kaynak.
+        /// kendi kurulmuş madenimiz (işçi ataması için), kendi kurulmuş kulemiz (asker görevlendirme için) ve açılmış kaynak.
         /// </summary>
         private static void ResolveContextTargets(
             Vector2 worldPoint,
             out ISelectable enemyTarget,
             out Building ownUnfinishedBuilding,
             out Mine ownMine,
+            out DefenseTower ownTower,
             out ResourceNode resourceNode)
         {
             enemyTarget = null;
             ownUnfinishedBuilding = null;
             ownMine = null;
+            ownTower = null;
             resourceNode = null;
 
             Collider2D[] hits = Physics2D.OverlapPointAll(worldPoint);
@@ -144,9 +177,10 @@ namespace RTS.Core
                     {
                         ownUnfinishedBuilding = b;
                     }
-                    else if (selectable is Building ownBuilding && ownMine == null)
+                    else if (selectable is Building ownBuilding)
                     {
-                        ownMine = Mine.FromBuilding(ownBuilding);
+                        if (ownMine == null) ownMine = Mine.FromBuilding(ownBuilding);
+                        if (ownTower == null) ownTower = DefenseTower.FromBuilding(ownBuilding);
                     }
                 }
 
@@ -207,8 +241,11 @@ namespace RTS.Core
         public bool HasContextTargetAt(Vector2 worldPoint)
         {
             Physics2D.SyncTransforms();
-            ResolveContextTargets(worldPoint, out ISelectable enemy, out Building ownUnfinished, out Mine ownMine, out ResourceNode node);
+            ResolveContextTargets(worldPoint, out ISelectable enemy, out Building ownUnfinished, out Mine ownMine, out DefenseTower ownTower, out ResourceNode node);
             if (enemy != null || ownUnfinished != null || node != null) return true;
+
+            // Seçimde kuleyi yönetebilecek asker varsa kendi kulemiz (asker görevlendirme) bağlamsal hedeftir
+            if (ownTower != null && HasSelectedGarrisonCandidate()) return true;
 
             // Seçimde işçi varsa kendi madenimiz (işçi ataması) ve tarlamız (ekim / hasat) da bağlamsal hedeftir
             bool hasWorkers = SelectionManager.Instance != null && SelectionManager.Instance.GetSelectedWorkers().Count > 0;
@@ -255,7 +292,7 @@ namespace RTS.Core
             if (selectedUnits.Count == 0)
                 return;
 
-            ResolveContextTargets(worldPoint, out ISelectable enemyTarget, out Building ownUnfinishedBuilding, out Mine ownMine, out ResourceNode resourceNode);
+            ResolveContextTargets(worldPoint, out ISelectable enemyTarget, out Building ownUnfinishedBuilding, out Mine ownMine, out DefenseTower ownTower, out ResourceNode resourceNode);
 
             // Bağlama göre GameCommands çağrısı (Kural 3)
             if (enemyTarget != null)
@@ -265,6 +302,11 @@ namespace RTS.Core
             else if (ownUnfinishedBuilding != null && selectedWorkers.Count > 0)
             {
                 GameCommands.RequestAssistBuild(selectedWorkers, ownUnfinishedBuilding);
+            }
+            else if (ownTower != null && HasSelectedGarrisonCandidate())
+            {
+                // Kendi kulemize tıklandı: en yakın uygun seçili asker kuleye görevlendirilir, diğerleri yanına yürür
+                GameCommands.RequestGarrisonTower(selectedUnits, ownTower);
             }
             else if (ownMine != null && selectedWorkers.Count > 0)
             {
@@ -323,6 +365,20 @@ namespace RTS.Core
             }
         }
 
+        /// <summary>Seçimde kuleyi yönetebilecek (Medieval: Archer, Sci-Fi: Marine / Sniper) kendi askerimiz var mı?</summary>
+        private static bool HasSelectedGarrisonCandidate()
+        {
+            if (SelectionManager.Instance == null) return false;
+            List<Unit> units = SelectionManager.Instance.GetSelectedUnits();
+            for (int i = 0; i < units.Count; i++)
+            {
+                Unit u = units[i];
+                if (u != null && u.IsAlive && u.IsMine && u.Data != null && DefenseTowerRules.CanGarrison(u.Data.unitType))
+                    return true;
+            }
+            return false;
+        }
+
         /// <summary>Dünya noktasındaki hücrede yerel oyuncuya ait bir tarla var mı?</summary>
         public static bool TryGetOwnFarmAt(Vector2 worldPoint, out RTS.Farming.FarmPlot plot)
         {
@@ -362,7 +418,15 @@ namespace RTS.Core
         {
             if (buildingType == BuildingType.None) return;
 
+            // Duvar tek tek değil, çizme moduyla yerleştirilir
+            if (buildingType == BuildingType.Wall)
+            {
+                StartWallPlacement();
+                return;
+            }
+
             isPlacingFarm = false;
+            isPlacingWall = false;
             placingBuildingType = buildingType;
             isPlacingBuilding = true;
             EnsureGhostCreated(buildingType);
@@ -374,6 +438,7 @@ namespace RTS.Core
         /// </summary>
         public void StartFarmPlacement()
         {
+            isPlacingWall = false;
             isPlacingBuilding = false;
             placingBuildingType = BuildingType.None;
             isPlacingFarm = true;
@@ -384,14 +449,16 @@ namespace RTS.Core
 
         public void CancelBuildingPlacement()
         {
-            if (isPlacingBuilding || isPlacingFarm)
+            if (isPlacingBuilding || isPlacingFarm || isPlacingWall)
             {
                 LastPlacementEndFrame = Time.frameCount;
             }
 
             isPlacingBuilding = false;
             isPlacingFarm = false;
+            isPlacingWall = false;
             farmPaintStroke = false;
+            wallPaintStroke = false;
             placingBuildingType = BuildingType.None;
             if (ghostObject != null)
             {
@@ -637,6 +704,164 @@ namespace RTS.Core
                         break;
                     GameCommands.RequestPlaceFarm(c, silent: true);
                 }
+            }
+        }
+
+        // =====================================================================
+        // Duvar çizme modu
+        // =====================================================================
+
+        /// <summary>
+        /// Komut panelindeki "Wall" butonuna basıldığında çağrılır. Sol tıkla tek duvar, basılı tutup sürükleyerek
+        /// birleşik duvar hattı çizilir; mod sağ tık / Esc ile çıkılana kadar açık kalır.
+        /// Hattın yalnızca ilk parçasına işçi gönderilir; işçiler bitirdikleri duvardan yakındaki duvara kendiliğinden geçer.
+        /// </summary>
+        public void StartWallPlacement()
+        {
+            isPlacingBuilding = false;
+            isPlacingFarm = false;
+            placingBuildingType = BuildingType.None;
+            isPlacingWall = true;
+            wallPaintStroke = false;
+            wallStrokeAssigned = false;
+            lastWallPaintCell = new Vector2Int(int.MinValue, int.MinValue);
+            EnsureWallGhostCreated();
+        }
+
+        /// <summary>Önizleme, yerel oyuncunun güncel duvar malzemesini (Wood / Stone / Brick, Cement / Iron / Obsidian) gösterir.</summary>
+        private static Sprite GetWallGhostSprite()
+        {
+            BuildingData data = ResourceManager.Instance != null ? ResourceManager.Instance.GetBuildingData(BuildingType.Wall) : null;
+            string path = data != null && !string.IsNullOrEmpty(data.resourcePrefabPath) ? data.resourcePrefabPath : "Buildings/Wall";
+            GameObject prefab = UnityEngine.Resources.Load<GameObject>(path);
+            Wall wallPrefab = prefab != null ? prefab.GetComponent<Wall>() : null;
+
+            int level = RTS.Combat.ResearchManager.Instance != null
+                ? RTS.Combat.ResearchManager.Instance.GetUpgradeLevel(ResourceManager.LocalPlayerActorNumber, UpgradeLine.Wall)
+                : 0;
+
+            Sprite sprite = wallPrefab != null ? wallPrefab.GetTierSprite(GameModeController.CurrentModeType, level) : null;
+            if (sprite == null && data != null) sprite = data.sprite;
+            return sprite;
+        }
+
+        private void EnsureWallGhostCreated()
+        {
+            if (ghostObject == null)
+            {
+                ghostObject = new GameObject("BuildingPlacementGhost");
+                ghostRenderer = ghostObject.AddComponent<SpriteRenderer>();
+                ghostRenderer.sortingLayerName = "UI-World";
+                ghostRenderer.sortingOrder = 50;
+            }
+
+            Sprite sprite = GetWallGhostSprite();
+            if (sprite == null) sprite = GetFallbackGhostSprite();
+
+            ghostRenderer.sprite = sprite;
+            ghostRenderer.drawMode = SpriteDrawMode.Simple;
+            Vector2 size = sprite.bounds.size;
+            ghostObject.transform.localScale = new Vector3(
+                size.x > 0.0001f ? 1f / size.x : 1f,
+                size.y > 0.0001f ? 1f / size.y : 1f,
+                1f);
+            ghostObject.SetActive(true);
+        }
+
+        private void UpdateWallPlacement(Mouse mouse)
+        {
+            if ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) || mouse.rightButton.wasPressedThisFrame)
+            {
+                CancelBuildingPlacement();
+                return;
+            }
+
+            Vector2 screenPos = mouse.position.ReadValue();
+            Vector3 world3 = mainCam.ScreenToWorldPoint(new Vector3(screenPos.x, screenPos.y, 0f));
+            Vector2 worldPos = new Vector2(world3.x, world3.y);
+
+            Vector2Int cell = GridManager.Instance != null
+                ? GridManager.Instance.WorldToCell(worldPos)
+                : new Vector2Int(Mathf.FloorToInt(worldPos.x), Mathf.FloorToInt(worldPos.y));
+
+            Vector2 cellCenter = GridManager.Instance != null
+                ? GridManager.Instance.CellToWorld(cell)
+                : new Vector2(cell.x + 0.5f, cell.y + 0.5f);
+
+            if (ghostObject != null)
+            {
+                ghostObject.transform.position = new Vector3(cellCenter.x, cellCenter.y, 0f);
+            }
+
+            BuildingData data = ResourceManager.Instance != null ? ResourceManager.Instance.GetBuildingData(BuildingType.Wall) : null;
+            Vector2Int fp = WallRules.Footprint;
+            bool cellOk = (GridManager.Instance == null || GridManager.Instance.IsAreaWalkable(cell, fp)) &&
+                          (RTS.Farming.FarmManager.Instance == null || !RTS.Farming.FarmManager.Instance.IsAnyPlotInArea(cell, fp)) &&
+                          !GameCommands.HasVisibleEnemyUnitInArea(cell, fp) &&
+                          IsAreaExplored(cell, fp);
+            bool canAfford = data == null || ResourceManager.Instance == null ||
+                             ResourceManager.Instance.CanAfford(data.woodCost, data.foodCost, data.goldCost);
+            if (ghostRenderer != null)
+            {
+                ghostRenderer.color = cellOk && canAfford
+                    ? new Color(0.6f, 1f, 0.6f, 0.7f)
+                    : new Color(1f, 0.35f, 0.35f, 0.7f);
+            }
+
+            if (mouse.leftButton.wasPressedThisFrame)
+            {
+                if (SelectionManager.IsScreenPointOverUI(screenPos))
+                {
+                    wallPaintStroke = false;
+                    return;
+                }
+
+                wallPaintStroke = true;
+                wallStrokeAssigned = false;
+                lastWallPaintCell = cell;
+                PlaceWallAt(cell, silent: false);
+                return;
+            }
+
+            if (!mouse.leftButton.isPressed)
+            {
+                wallPaintStroke = false;
+                return;
+            }
+
+            if (wallPaintStroke && cell != lastWallPaintCell)
+            {
+                // Fare bir karede birden fazla hücre atladıysa aradaki hücreler 4-yönlü (kenardan bitişik) bir hatla
+                // doldurulur; böylece çapraz boşluk kalmaz ve duvarlar birbirine bağlanır
+                Vector2Int c = lastWallPaintCell;
+                lastWallPaintCell = cell;
+                int guard = 0;
+                while (c != cell && guard++ < 256)
+                {
+                    Vector2Int d = cell - c;
+                    if (Mathf.Abs(d.x) >= Mathf.Abs(d.y)) c.x += d.x > 0 ? 1 : -1;
+                    else c.y += d.y > 0 ? 1 : -1;
+
+                    if (data != null && ResourceManager.Instance != null &&
+                        !ResourceManager.Instance.CanAfford(data.woodCost, data.foodCost, data.goldCost))
+                        break;
+
+                    PlaceWallAt(c, silent: true);
+                }
+            }
+        }
+
+        private void PlaceWallAt(Vector2Int cell, bool silent)
+        {
+            List<Unit> selectedWorkers = SelectionManager.Instance != null
+                ? SelectionManager.Instance.GetSelectedWorkers()
+                : new List<Unit>();
+
+            ValidationResult res = GameCommands.RequestBuild(selectedWorkers, BuildingType.Wall, cell,
+                assignWorkers: !wallStrokeAssigned, silent: silent);
+            if (res.Ok)
+            {
+                wallStrokeAssigned = true;
             }
         }
     }

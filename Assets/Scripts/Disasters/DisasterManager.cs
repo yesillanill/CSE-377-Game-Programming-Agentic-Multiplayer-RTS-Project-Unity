@@ -219,7 +219,9 @@ namespace RTS.Disasters
             for (int i = 0; i < own.Count; i++)
             {
                 Building b = own[i];
-                if (b != null && b.IsAlive && b.IsMine && b.IsConstructed && !b.IsOnFire)
+                // Duvarlar yangına aday değildir (çok sayıda 1x1 duvar varken yangın hep duvarlara denk gelirdi)
+                if (b != null && b.IsAlive && b.IsMine && b.IsConstructed && !b.IsOnFire &&
+                    (b.Data == null || b.Data.buildingType != BuildingType.Wall))
                     candidates.Add(b);
             }
             if (candidates.Count == 0) return false;
