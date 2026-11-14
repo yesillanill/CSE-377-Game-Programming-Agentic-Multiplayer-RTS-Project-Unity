@@ -559,6 +559,12 @@ namespace RTS.UI
                     details += $" | {fireState}";
                     lines.Add($"<color=#{fireHex}>{fireState}</color>");
                 }
+                else if (wg != null && wg.IsFarming)
+                {
+                    string farmState = wg.FarmingStatusText;
+                    details += $" | {farmState}";
+                    lines.Add(farmState);
+                }
                 else if (wg != null && wg.IsActivelyGathering)
                 {
                     details += $" | Gathering {wg.ActiveResourceType} ({wg.CarriedAmount}/{wg.MaxCapacity})";
@@ -650,6 +656,7 @@ namespace RTS.UI
                 CreateBuildButton(BuildingType.Barracks, "Barracks", "100W");
                 CreateBuildButton(BuildingType.Stable, "Stable", "120W 20G");
                 CreateBuildButton(BuildingType.Blacksmith, "Blacksmith", "120W 40G");
+                CreateFarmButton();
                 return;
             }
 
@@ -793,6 +800,22 @@ namespace RTS.UI
             {
                 if (CommandInput.Instance != null)
                     CommandInput.Instance.StartBuildingPlacement(captured);
+            });
+        }
+
+        /// <summary>
+        /// Tarla döşeme butonu: hücre başına odun maliyeti gösterilir. Basıldıktan sonra sol tık / sürükleme ile
+        /// art arda tarla konur, sağ tık veya Esc ile çıkılır.
+        /// </summary>
+        private void CreateFarmButton()
+        {
+            string cost = FormatCostShort(RTS.Farming.FarmManager.PlotWoodCost, 0, 0);
+            if (string.IsNullOrEmpty(cost)) cost = "Free";
+
+            CreateCommandButton($"{RTS.Farming.FarmManager.FarmDisplayName}\n({cost})", () =>
+            {
+                if (CommandInput.Instance != null)
+                    CommandInput.Instance.StartFarmPlacement();
             });
         }
 

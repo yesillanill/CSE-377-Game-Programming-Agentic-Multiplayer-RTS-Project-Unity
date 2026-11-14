@@ -275,6 +275,12 @@ namespace RTS.Core
                 return Reject("Enemy units are in the way.");
             }
 
+            // Tarlalar yürünebilir zemin olduğu için ızgara kontrolü onları yakalamaz; binalar tarlanın üstüne kurulamaz
+            if (RTS.Farming.FarmManager.Instance != null && RTS.Farming.FarmManager.Instance.IsAnyPlotInArea(originCell, footprint))
+            {
+                return Reject("Cannot build on farmland.");
+            }
+
             if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(woodCost, foodCost, goldCost))
             {
                 return Reject("Not enough resources to build.");
@@ -320,6 +326,90 @@ namespace RTS.Core
                 {
                     RequestAssistBuild(workers, newBuilding);
                 }
+            }
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 4b. TARLA YERLEŞTİRME KOMUTU (RequestPlaceFarm):
+        /// Hücreye odun karşılığında 1x1 tarla koyar (inşaat süresi yoktur). Yan yana konan tarlalar görsel olarak birleşir.
+        /// silent = true iken (sürükleyerek tarla döşeme) reddedilen hücreler için HUD uyarısı gösterilmez.
+        /// </summary>
+        public static ValidationResult RequestPlaceFarm(Vector2Int cell, bool silent = false)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+
+            RTS.Farming.FarmManager farms = RTS.Farming.FarmManager.Instance;
+            if (farms == null)
+                return silent ? ValidationResult.Fail("Farming unavailable.") : Reject("Farming is not available.");
+
+            if (!farms.CanPlaceFarmAt(cell, out string reason))
+                return silent ? ValidationResult.Fail(reason) : Reject(reason);
+
+            int woodCost = RTS.Farming.FarmManager.PlotWoodCost;
+            if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(woodCost, 0, 0))
+            {
+                const string msg = "Not enough wood for a farm.";
+                return silent ? ValidationResult.Fail(msg) : Reject(msg);
+            }
+
+            farms.PlaceLocalPlayerFarm(cell);
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 4c. TARLA İŞİ KOMUTU (RequestFarmWork):
+        /// Seçili işçileri tıklanan kendi tarlasında (ve yakınındaki tarlalarda) ekim / hasat yapmaya gönderir.
+        /// Yapılacak iş bulunamayan işçiler tarlanın yanına yürür; tarlada iş çıkınca otomatik çalışırlar.
+        /// </summary>
+        public static ValidationResult RequestFarmWork(List<Unit> workers, RTS.Farming.FarmPlot plot)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (workers == null || workers.Count == 0)
+                return Reject("No Worker selected to farm.");
+            if (plot == null || RTS.Farming.FarmManager.Instance == null)
+                return Reject("Invalid farm.");
+            if (!plot.IsMine)
+                return Reject("You can only work on your own farms.");
+            if (FilterOutFirefighters(ref workers)) return ValidationResult.Fail(FirefightingBusyMessage);
+
+            List<Unit> idleOnes = new List<Unit>();
+            bool clickedPlotTaken = false;
+            for (int i = 0; i < workers.Count; i++)
+            {
+                Unit u = workers[i];
+                if (u == null || !u.IsAlive || !u.IsMine) continue;
+                WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+                if (wg == null) continue;
+
+                wg.CancelJobs();
+                wg.NotifyPlayerMoveCommand();
+
+                RTS.Farming.FarmPlot job = null;
+                if (!clickedPlotTaken && RTS.Farming.FarmManager.PlotNeedsWork(plot) && !plot.IsReservedByOther(wg))
+                {
+                    job = plot;
+                    clickedPlotTaken = true;
+                }
+                else
+                {
+                    job = RTS.Farming.FarmManager.Instance.FindFarmJob(u.OwnerId, plot.transform.position, 8f, wg);
+                }
+
+                if (job != null)
+                {
+                    wg.StartFarmWork(job);
+                }
+                else
+                {
+                    idleOnes.Add(u);
+                }
+            }
+
+            if (idleOnes.Count > 0)
+            {
+                RequestMove(idleOnes, plot.transform.position);
             }
 
             return ValidationResult.Success();

@@ -41,6 +41,20 @@ namespace RTS.Core
         [Tooltip("Multiplier applied to every unit's UnitData.attackDamage in this mode (Medieval=1.0, Sci-Fi=1.5).")]
         public float unitDamageMultiplier = 1f;
 
+        [Header("Farming")]
+        [Min(0)]
+        [Tooltip("Wood cost of a single farm plot cell.")]
+        public int farmPlotWoodCost = 10;
+
+        [Min(0)]
+        [Tooltip("Food unit 'x' used by farming: planting wheat costs 1x food and harvesting gives 3x food (net profit 2x). " +
+                 "0 = use the regular per-gather food amount (ResourceNode.AmountPerGather).")]
+        public int farmFoodUnit = 0;
+
+        [Min(5f)]
+        [Tooltip("Seconds wheat needs to grow from seed to harvestable.")]
+        public float wheatGrowSeconds = 45f;
+
         [Header("Visual Theme")]
         public ThemeData theme;
 
@@ -61,6 +75,9 @@ namespace RTS.Core
                 guaranteedGoldNodes = 1;
                 unitHealthMultiplier = 1.5f;
                 unitDamageMultiplier = 1.5f;
+                farmPlotWoodCost = 10;
+                farmFoodUnit = 0;
+                wheatGrowSeconds = 45f;
             }
             else
             {
@@ -76,6 +93,9 @@ namespace RTS.Core
                 guaranteedGoldNodes = 1;
                 unitHealthMultiplier = 1f;
                 unitDamageMultiplier = 1f;
+                farmPlotWoodCost = 10;
+                farmFoodUnit = 0;
+                wheatGrowSeconds = 45f;
             }
         }
 

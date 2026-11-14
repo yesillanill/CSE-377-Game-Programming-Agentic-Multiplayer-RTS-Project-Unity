@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using Photon.Pun;
 using RTS.Buildings;
 using RTS.Core;
+using RTS.Farming;
 using RTS.Resources;
 using TMPro;
 using UnityEngine;
@@ -28,7 +29,9 @@ namespace RTS.Units
             MovingToBuildSite,
             ConstructingBuilding,
             MovingToFire,
-            ExtinguishingFire
+            ExtinguishingFire,
+            MovingToFarm,
+            WorkingFarm
         }
 
         private Unit unit;
@@ -45,6 +48,15 @@ namespace RTS.Units
         private Vector2 lastNodePosition;
 
         private Building targetBuildingToConstruct;
+
+        // Tarım: işçinin ekmek / biçmek için gittiği tarla
+        private FarmPlot targetFarm;
+        private float farmWorkTimer = 0f;
+        private float idleTimeForAutoFarm = 0f;
+        private bool returnToFarmingAfterDropOff = false;
+
+        /// <summary>Boşta kalan işçinin kendiliğinden tarlaya gitmeden önce beklediği süre (oyuncunun komutlarıyla çakışmasın).</summary>
+        private const float AutoFarmIdleDelay = 1.0f;
 
         // Yangın söndürme: işçi o anki işini bırakır, yangın bitince bu işe geri döner
         private Building targetBurningBuilding;
@@ -70,6 +82,26 @@ namespace RTS.Units
                                            stage == GatherStage.HarvestingAtNode ||
                                            stage == GatherStage.MovingToDropOff;
         public bool IsFirefighting => stage == GatherStage.MovingToFire || stage == GatherStage.ExtinguishingFire;
+        public bool IsFarming => stage == GatherStage.MovingToFarm || stage == GatherStage.WorkingFarm;
+
+        /// <summary>HUD için tarla işinin kısa açıklaması (ör. "Planting wheat", "Harvesting wheat").</summary>
+        public string FarmingStatusText
+        {
+            get
+            {
+                if (!IsFarming || targetFarm == null) return string.Empty;
+                bool harvest = targetFarm.IsRipe;
+                if (stage == GatherStage.MovingToFarm)
+                    return harvest ? "Going to harvest wheat" : "Going to plant wheat";
+                return harvest ? "Harvesting wheat" : "Planting wheat";
+            }
+        }
+
+        /// <summary>İşçi şu anda verilen tarla için mi çalışıyor? (FarmPlot rezervasyon geçerliliği için.)</summary>
+        public bool IsTargetingFarm(FarmPlot plot)
+        {
+            return plot != null && targetFarm == plot && IsFarming && unit != null && unit.IsAlive;
+        }
         public bool IsExtinguishing => stage == GatherStage.ExtinguishingFire;
 
         /// <summary>Birim yangın söndürmekle meşgul bir işçi mi? (Bu sırada oyuncu komutu alamaz.)</summary>
@@ -114,6 +146,7 @@ namespace RTS.Units
                 stage = GatherStage.None;
                 targetNode = null;
                 targetBuildingToConstruct = null;
+                ClearFarmTarget();
                 ClearFirefightingState();
             }
 
@@ -122,20 +155,32 @@ namespace RTS.Units
                 ResetVisualScale();
 
                 // Oyuncu işçiyi bir kaynağın yanına yürüttüğünde (veya işçi kaynağın dibinde Idle kaldığında)
-                // otomatik olarak o kaynağı toplamaya başla
+                // otomatik olarak o kaynağı toplamaya başla; yakında kaynak yoksa boş tarlaya ekim / olgun buğday hasadı yap
                 if (unit.State == UnitState.Idle && !movement.IsMoving)
                 {
+                    idleTimeForAutoFarm += Time.deltaTime;
                     autoGatherCheckTimer -= Time.deltaTime;
                     if (autoGatherCheckTimer <= 0f)
                     {
                         autoGatherCheckTimer = 0.2f;
                         TryAutoAcquireNearbyResource();
+
+                        if (stage == GatherStage.None && idleTimeForAutoFarm >= AutoFarmIdleDelay)
+                        {
+                            TryAutoAcquireFarmJob(FarmManager.IdleAutoFarmRadius);
+                        }
                     }
+                }
+                else
+                {
+                    idleTimeForAutoFarm = 0f;
                 }
                 return;
             }
 
-            if (stage != GatherStage.HarvestingAtNode && stage != GatherStage.ExtinguishingFire)
+            idleTimeForAutoFarm = 0f;
+
+            if (stage != GatherStage.HarvestingAtNode && stage != GatherStage.ExtinguishingFire && stage != GatherStage.WorkingFarm)
             {
                 ResetVisualScale();
             }
@@ -163,12 +208,19 @@ namespace RTS.Units
                 case GatherStage.ExtinguishingFire:
                     TickExtinguishingFire();
                     break;
+                case GatherStage.MovingToFarm:
+                    TickMovingToFarm();
+                    break;
+                case GatherStage.WorkingFarm:
+                    TickWorkingFarm();
+                    break;
             }
         }
 
         private void OnDisable()
         {
             ResetVisualScale();
+            ClearFarmTarget();
         }
 
         /// <summary>
@@ -223,6 +275,7 @@ namespace RTS.Units
 
             hasReceivedMoveOrGatherCommand = true;
             ClearFirefightingState();
+            ClearFarmTarget();
 
             // Zaten aynı düğümü topluyorsak zamanlayıcıyı sıfırlama
             if (targetNode == node && (stage == GatherStage.HarvestingAtNode || stage == GatherStage.MovingToNode))
@@ -296,6 +349,7 @@ namespace RTS.Units
             hasReceivedMoveOrGatherCommand = true;
             ResetVisualScale();
             ClearFirefightingState();
+            ClearFarmTarget();
             targetNode = null;
             targetBuildingToConstruct = building;
 
@@ -313,8 +367,180 @@ namespace RTS.Units
             stage = GatherStage.None;
             targetNode = null;
             targetBuildingToConstruct = null;
+            ClearFarmTarget();
             ClearFirefightingState();
+            idleTimeForAutoFarm = 0f;
             OnGatherStateChanged?.Invoke(this);
+        }
+
+        // =====================================================================
+        // Tarım (FarmManager): boş tarlaya buğday ekme ve olgun buğdayı biçme
+        // =====================================================================
+
+        /// <summary>
+        /// Yakındaki kendi tarlalarından birinde yapılacak iş (önce hasat, besin yetiyorsa ekim) varsa işçiyi oraya gönderir.
+        /// </summary>
+        private bool TryAutoAcquireFarmJob(float radius)
+        {
+            if (FarmManager.Instance == null || unit == null) return false;
+
+            FarmPlot plot = FarmManager.Instance.FindFarmJob(unit.OwnerId, transform.position, radius, this);
+            if (plot == null) return false;
+
+            StartFarmWork(plot);
+            return IsFarming;
+        }
+
+        /// <summary>
+        /// İşçiyi verilen tarlada ekim / hasat yapmaya gönderir (otomatik veya GameCommands.RequestFarmWork ile).
+        /// </summary>
+        public void StartFarmWork(FarmPlot plot)
+        {
+            if (unit == null || !unit.IsMine || !unit.IsAlive || plot == null || plot.OwnerId != unit.OwnerId || IsFirefighting)
+                return;
+
+            ResetVisualScale();
+            ClearFirefightingState();
+            ClearFarmTarget();
+            targetNode = null;
+            targetBuildingToConstruct = null;
+            returnToFarmingAfterDropOff = false;
+
+            targetFarm = plot;
+            plot.Reserve(this);
+
+            repathTimer = 0.45f;
+            movement.MoveToCell(plot.Cell, changeUnitStateToMoving: false, reserveCell: true);
+            stage = GatherStage.MovingToFarm;
+            unit.SetState(UnitState.Gathering);
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        private void ClearFarmTarget()
+        {
+            // Başka bir işe geçen (veya oyuncunun yönlendirdiği) işçi, bıraktığı hasattan sonra tarlaya dönmesin
+            returnToFarmingAfterDropOff = false;
+
+            if (targetFarm != null)
+            {
+                targetFarm.ReleaseReservation(this);
+                targetFarm = null;
+            }
+        }
+
+        /// <summary>Hedef tarla geçersizleşti / işi bitti: sıradaki tarla işine geç, yoksa boşta bekle.</summary>
+        private void ContinueFarmingOrIdle()
+        {
+            ResetVisualScale();
+            ClearFarmTarget();
+            stage = GatherStage.None;
+
+            if (TryAutoAcquireFarmJob(FarmManager.ContinueFarmRadius))
+                return;
+
+            if (carriedAmount > 0 && SendToNearestTownCenter())
+                return;
+
+            unit.SetState(UnitState.Idle);
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        private bool IsFarmTargetValid()
+        {
+            return targetFarm != null && FarmManager.Instance != null &&
+                   FarmManager.Instance.TryGetPlot(targetFarm.Cell, out FarmPlot current) && current == targetFarm;
+        }
+
+        private void TickMovingToFarm()
+        {
+            if (!IsFarmTargetValid() || !FarmManager.PlotNeedsWork(targetFarm))
+            {
+                ContinueFarmingOrIdle();
+                return;
+            }
+
+            Vector2 plotPos = targetFarm.transform.position;
+            float dist = Vector2.Distance(transform.position, plotPos);
+
+            // Tarla hücresine (veya dolu ise hemen yanına) ulaşınca çalışmaya başla
+            if (dist <= 0.6f || (!movement.IsMoving && dist <= 1.6f))
+            {
+                movement.StopMoving(setIdleState: false);
+                farmWorkTimer = targetFarm.IsRipe ? FarmManager.HarvestWorkSeconds : FarmManager.PlantWorkSeconds;
+                stage = GatherStage.WorkingFarm;
+                OnGatherStateChanged?.Invoke(this);
+                return;
+            }
+
+            if (!movement.IsMoving)
+            {
+                repathTimer -= Time.deltaTime;
+                if (repathTimer <= 0f)
+                {
+                    repathTimer = 0.45f;
+                    movement.MoveToCell(targetFarm.Cell, changeUnitStateToMoving: false, reserveCell: true);
+                }
+            }
+        }
+
+        private void TickWorkingFarm()
+        {
+            if (!IsFarmTargetValid() || !FarmManager.PlotNeedsWork(targetFarm))
+            {
+                ContinueFarmingOrIdle();
+                return;
+            }
+
+            Vector2 toPlot = (Vector2)targetFarm.transform.position - (Vector2)transform.position;
+            if (movement != null && toPlot.sqrMagnitude > 0.0025f)
+            {
+                movement.FaceTowards(toPlot);
+            }
+
+            ApplyWorkPulse();
+
+            farmWorkTimer -= Time.deltaTime;
+            if (farmWorkTimer > 0f) return;
+
+            ResetVisualScale();
+            FarmPlot plot = targetFarm;
+
+            if (plot.IsRipe)
+            {
+                if (FarmManager.Instance.HarvestPlot(plot))
+                {
+                    // Buğday da özünde besindir: işçi taşır ve Town Center'a bırakınca ekonomiye eklenir
+                    if (activeResourceType != ResourceType.Food && carriedAmount > 0)
+                    {
+                        carriedAmount = 0;
+                    }
+                    activeResourceType = ResourceType.Food;
+                    carriedAmount += FarmManager.HarvestFoodYield;
+
+                    ClearFarmTarget();
+                    targetNode = null;
+                    if (SendToNearestTownCenter())
+                    {
+                        returnToFarmingAfterDropOff = true;
+                        return;
+                    }
+                }
+
+                ContinueFarmingOrIdle();
+                return;
+            }
+
+            if (plot.IsEmpty)
+            {
+                // Ekim 1x besin harcar; besin yetmiyorsa tarla boş kalır
+                if (ResourceManager.Instance == null ||
+                    ResourceManager.Instance.Spend(0, FarmManager.SeedFoodCost, 0))
+                {
+                    FarmManager.Instance.PlantPlot(plot);
+                }
+            }
+
+            ContinueFarmingOrIdle();
         }
 
         // =====================================================================
@@ -342,6 +568,7 @@ namespace RTS.Units
             }
 
             ResetVisualScale();
+            ClearFarmTarget();
             targetNode = null;
             targetBuildingToConstruct = null;
             targetBurningBuilding = burningBuilding;
@@ -647,7 +874,19 @@ namespace RTS.Units
             if (dist <= maxHalfExtent || HasArrivedAtAssignedCellNear(dist, maxHalfExtent))
             {
                 movement.StopMoving(setIdleState: false);
+                bool wasFarmHarvest = returnToFarmingAfterDropOff;
+                returnToFarmingAfterDropOff = false;
                 DepositCarriedResources();
+
+                // Buğday hasadını bırakan işçi sıradaki tarla işine (hasat / ekim) devam eder
+                if (wasFarmHarvest && targetNode == null)
+                {
+                    if (!TryAutoAcquireFarmJob(FarmManager.ContinueFarmRadius))
+                    {
+                        StopAllGatheringIdle();
+                    }
+                    return;
+                }
 
                 // Aynı düğüme geri dön, tükendiyse yakındaki aynı tür kaynağa git
                 if (targetNode != null && !targetNode.IsDepleted)

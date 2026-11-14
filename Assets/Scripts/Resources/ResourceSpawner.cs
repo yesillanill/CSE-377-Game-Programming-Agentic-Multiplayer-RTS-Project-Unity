@@ -76,6 +76,12 @@ namespace RTS.Resources
         {
             Instance = this;
             periodicSpawnTimer = spawnIntervalSeconds;
+
+            // Tarım sistemi bu objenin PhotonView'ını kullanarak RPC gönderir; her client'ta aynı şekilde eklenir
+            if (GetComponent<RTS.Farming.FarmManager>() == null)
+            {
+                gameObject.AddComponent<RTS.Farming.FarmManager>();
+            }
         }
 
         private void Start()
@@ -530,6 +536,10 @@ namespace RTS.Resources
                     continue;
 
                 if (GridManager.Instance != null && !GridManager.Instance.IsWalkable(candidate))
+                    continue;
+
+                // Tarlaların üzerine (yürünebilir zemin olsalar da) yeni kaynak doğmasın
+                if (RTS.Farming.FarmManager.Instance != null && RTS.Farming.FarmManager.Instance.HasPlot(candidate))
                     continue;
 
                 // Hücrede başka bir birim veya kaynak var mı kontrol et

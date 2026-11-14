@@ -195,7 +195,13 @@ namespace RTS.Networking
                 Debug.LogWarning("[GameBootstrap] Sahnede DisasterManager bulunamadı; yangın / salgın felaketleri devre dışı.");
             }
 
-            // 4. Görünürlük servisini hemen bir kez çalıştır
+            // 4. Görsel yağmur döngüsünü başlat (oynanışa etkisi yok; takvim ortak seed'den üretilir, iki oyuncu aynı anda görür)
+            RTS.Weather.RainManager rain = RTS.Weather.RainManager.Instance != null
+                ? RTS.Weather.RainManager.Instance
+                : gameObject.AddComponent<RTS.Weather.RainManager>();
+            rain.BeginMatch(seed);
+
+            // 5. Görünürlük servisini hemen bir kez çalıştır
             if (VisibilityService.Instance != null)
             {
                 VisibilityService.Instance.RecalculateVisibility(ResourceManager.LocalPlayerActorNumber);

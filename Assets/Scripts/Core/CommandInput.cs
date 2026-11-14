@@ -27,7 +27,14 @@ namespace RTS.Core
         private SpriteRenderer ghostRenderer;
         private static Sprite fallbackGhostSprite;
 
-        public bool IsPlacingBuilding => isPlacingBuilding;
+        // Tarla döşeme modu: sol tıkla (veya basılı tutup sürükleyerek) art arda tarla konur, sağ tık / Esc ile çıkılır
+        private bool isPlacingFarm = false;
+        private bool farmPaintStroke = false;
+        private Vector2Int lastFarmPaintCell = new Vector2Int(int.MinValue, int.MinValue);
+
+        /// <summary>Bina veya tarla yerleştirme modunda mıyız? (SelectionManager bu sırada sol tıkı işlemez.)</summary>
+        public bool IsPlacingBuilding => isPlacingBuilding || isPlacingFarm;
+        public bool IsPlacingFarm => isPlacingFarm;
 
         /// <summary>
         /// Yerleştirme modunun bittiği (bina kuruldu / iptal edildi) kare.
@@ -54,6 +61,12 @@ namespace RTS.Core
             if (mainCam == null) mainCam = Camera.main;
             Mouse mouse = Mouse.current;
             if (mouse == null || mainCam == null) return;
+
+            if (isPlacingFarm)
+            {
+                UpdateFarmPlacement(mouse);
+                return;
+            }
 
             if (isPlacingBuilding)
             {
@@ -188,7 +201,12 @@ namespace RTS.Core
         {
             Physics2D.SyncTransforms();
             ResolveContextTargets(worldPoint, out ISelectable enemy, out Building ownUnfinished, out ResourceNode node);
-            return enemy != null || ownUnfinished != null || node != null;
+            if (enemy != null || ownUnfinished != null || node != null) return true;
+
+            // Seçimde işçi varsa kendi tarlamız da bağlamsal hedeftir (ekim / hasat komutu)
+            return SelectionManager.Instance != null &&
+                   SelectionManager.Instance.GetSelectedWorkers().Count > 0 &&
+                   TryGetOwnFarmAt(worldPoint, out _);
         }
 
         /// <summary>
@@ -242,6 +260,21 @@ namespace RTS.Core
             {
                 GameCommands.RequestAssistBuild(selectedWorkers, ownUnfinishedBuilding);
             }
+            else if (resourceNode == null && selectedWorkers.Count > 0 && TryGetOwnFarmAt(worldPoint, out RTS.Farming.FarmPlot farmPlot))
+            {
+                // Kendi tarlamıza tıklandı: işçiler ekim / hasat yapar, diğer birimler tarlaya yürür
+                GameCommands.RequestFarmWork(selectedWorkers, farmPlot);
+
+                if (selectedUnits.Count > selectedWorkers.Count)
+                {
+                    List<Unit> nonWorkers = new List<Unit>();
+                    for (int i = 0; i < selectedUnits.Count; i++)
+                    {
+                        if (!selectedWorkers.Contains(selectedUnits[i])) nonWorkers.Add(selectedUnits[i]);
+                    }
+                    if (nonWorkers.Count > 0) GameCommands.RequestMove(nonWorkers, worldPoint);
+                }
+            }
             else if (resourceNode != null && selectedWorkers.Count > 0)
             {
                 GameCommands.RequestGather(selectedWorkers, resourceNode);
@@ -267,6 +300,17 @@ namespace RTS.Core
             {
                 GameCommands.RequestMove(selectedUnits, worldPoint);
             }
+        }
+
+        /// <summary>Dünya noktasındaki hücrede yerel oyuncuya ait bir tarla var mı?</summary>
+        public static bool TryGetOwnFarmAt(Vector2 worldPoint, out RTS.Farming.FarmPlot plot)
+        {
+            plot = null;
+            RTS.Farming.FarmManager farms = RTS.Farming.FarmManager.Instance;
+            if (farms == null || GridManager.Instance == null) return false;
+
+            Vector2Int cell = GridManager.Instance.WorldToCell(worldPoint);
+            return farms.TryGetPlot(cell, out plot) && plot.IsMine;
         }
 
         public static ResourceNode FindRevealedResourceNodeAt(Vector2 worldPoint, float maxRadius = 1.0f)
@@ -297,19 +341,36 @@ namespace RTS.Core
         {
             if (buildingType == BuildingType.None) return;
 
+            isPlacingFarm = false;
             placingBuildingType = buildingType;
             isPlacingBuilding = true;
             EnsureGhostCreated(buildingType);
         }
 
+        /// <summary>
+        /// Komut panelindeki "Farm" butonuna basıldığında çağrılır. Mod, sağ tık / Esc ile çıkılana kadar açık kalır;
+        /// böylece oyuncu sol tıkla veya basılı tutup sürükleyerek yan yana birden fazla tarla döşeyebilir.
+        /// </summary>
+        public void StartFarmPlacement()
+        {
+            isPlacingBuilding = false;
+            placingBuildingType = BuildingType.None;
+            isPlacingFarm = true;
+            farmPaintStroke = false;
+            lastFarmPaintCell = new Vector2Int(int.MinValue, int.MinValue);
+            EnsureFarmGhostCreated();
+        }
+
         public void CancelBuildingPlacement()
         {
-            if (isPlacingBuilding)
+            if (isPlacingBuilding || isPlacingFarm)
             {
                 LastPlacementEndFrame = Time.frameCount;
             }
 
             isPlacingBuilding = false;
+            isPlacingFarm = false;
+            farmPaintStroke = false;
             placingBuildingType = BuildingType.None;
             if (ghostObject != null)
             {
@@ -420,7 +481,8 @@ namespace RTS.Core
                 ghostObject.transform.position = new Vector3(snappedCenter.x, snappedCenter.y, 0f);
             }
 
-            bool areaWalkable = GridManager.Instance == null || GridManager.Instance.IsAreaWalkable(originCell, footprint);
+            bool areaWalkable = (GridManager.Instance == null || GridManager.Instance.IsAreaWalkable(originCell, footprint)) &&
+                                (RTS.Farming.FarmManager.Instance == null || !RTS.Farming.FarmManager.Instance.IsAnyPlotInArea(originCell, footprint));
             bool canAfford = bData == null || ResourceManager.Instance == null ||
                              ResourceManager.Instance.CanAfford(bData.woodCost, bData.foodCost, bData.goldCost);
             bool noEnemyInWay = !GameCommands.HasVisibleEnemyUnitInArea(originCell, footprint);
@@ -447,6 +509,110 @@ namespace RTS.Core
                 if (res.Ok)
                 {
                     CancelBuildingPlacement();
+                }
+            }
+        }
+
+        // =====================================================================
+        // Tarla döşeme modu
+        // =====================================================================
+
+        private void EnsureFarmGhostCreated()
+        {
+            if (ghostObject == null)
+            {
+                ghostObject = new GameObject("BuildingPlacementGhost");
+                ghostRenderer = ghostObject.AddComponent<SpriteRenderer>();
+                ghostRenderer.sortingLayerName = "UI-World";
+                ghostRenderer.sortingOrder = 50;
+            }
+
+            EnvironmentVisualConfig visuals = EnvironmentVisualConfig.Load();
+            Sprite sprite = visuals != null && visuals.soilSingle != null ? visuals.soilSingle : GetFallbackGhostSprite();
+
+            ghostRenderer.sprite = sprite;
+            ghostRenderer.drawMode = SpriteDrawMode.Simple;
+            Vector2 size = sprite.bounds.size;
+            ghostObject.transform.localScale = new Vector3(
+                size.x > 0.0001f ? 1f / size.x : 1f,
+                size.y > 0.0001f ? 1f / size.y : 1f,
+                1f);
+            ghostObject.SetActive(true);
+        }
+
+        private void UpdateFarmPlacement(Mouse mouse)
+        {
+            if ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) || mouse.rightButton.wasPressedThisFrame)
+            {
+                CancelBuildingPlacement();
+                return;
+            }
+
+            Vector2 screenPos = mouse.position.ReadValue();
+            Vector3 world3 = mainCam.ScreenToWorldPoint(new Vector3(screenPos.x, screenPos.y, 0f));
+            Vector2 worldPos = new Vector2(world3.x, world3.y);
+
+            Vector2Int cell = GridManager.Instance != null
+                ? GridManager.Instance.WorldToCell(worldPos)
+                : new Vector2Int(Mathf.FloorToInt(worldPos.x), Mathf.FloorToInt(worldPos.y));
+
+            Vector2 cellCenter = GridManager.Instance != null
+                ? GridManager.Instance.CellToWorld(cell)
+                : new Vector2(cell.x + 0.5f, cell.y + 0.5f);
+
+            if (ghostObject != null)
+            {
+                ghostObject.transform.position = new Vector3(cellCenter.x, cellCenter.y, 0f);
+            }
+
+            RTS.Farming.FarmManager farms = RTS.Farming.FarmManager.Instance;
+            bool cellOk = farms != null && farms.CanPlaceFarmAt(cell, out _);
+            bool canAfford = ResourceManager.Instance == null ||
+                             ResourceManager.Instance.CanAfford(RTS.Farming.FarmManager.PlotWoodCost, 0, 0);
+            if (ghostRenderer != null)
+            {
+                ghostRenderer.color = cellOk && canAfford
+                    ? new Color(0.2f, 0.95f, 0.3f, 0.6f)
+                    : new Color(0.95f, 0.2f, 0.2f, 0.6f);
+            }
+
+            // Sol tık: tek tarla koy; basılı tutup sürüklemek fare altındaki her yeni hücreye tarla döşer
+            if (mouse.leftButton.wasPressedThisFrame)
+            {
+                if (SelectionManager.IsScreenPointOverUI(screenPos))
+                {
+                    farmPaintStroke = false;
+                    return;
+                }
+
+                farmPaintStroke = true;
+                lastFarmPaintCell = cell;
+                GameCommands.RequestPlaceFarm(cell, silent: false);
+                return;
+            }
+
+            if (!mouse.leftButton.isPressed)
+            {
+                farmPaintStroke = false;
+                return;
+            }
+
+            if (farmPaintStroke && cell != lastFarmPaintCell)
+            {
+                // Fare bir karede birden fazla hücre atladıysa aradaki hücreler de döşensin (boşluk kalmasın)
+                Vector2Int from = lastFarmPaintCell;
+                lastFarmPaintCell = cell;
+                int steps = Mathf.Max(Mathf.Abs(cell.x - from.x), Mathf.Abs(cell.y - from.y));
+                for (int i = 1; i <= steps; i++)
+                {
+                    float t = (float)i / steps;
+                    Vector2Int c = new Vector2Int(
+                        Mathf.RoundToInt(Mathf.Lerp(from.x, cell.x, t)),
+                        Mathf.RoundToInt(Mathf.Lerp(from.y, cell.y, t)));
+                    if (ResourceManager.Instance != null &&
+                        !ResourceManager.Instance.CanAfford(RTS.Farming.FarmManager.PlotWoodCost, 0, 0))
+                        break;
+                    GameCommands.RequestPlaceFarm(c, silent: true);
                 }
             }
         }
