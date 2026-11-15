@@ -34,6 +34,7 @@ namespace RTS.Localization
             "StatsText",
             "Value",
             "TechStatusText",
+            "ChatPanel", // sekme / buton / yer tutucu metinlerini ChatPanelController dile göre yazar
         };
 
         /// <summary>Kökün altındaki uygun metinlere LocalizedText ekler. Eklenen / güncellenen bileşen sayısını döndürür.</summary>

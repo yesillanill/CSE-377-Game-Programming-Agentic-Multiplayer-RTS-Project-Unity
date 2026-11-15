@@ -36,10 +36,8 @@ namespace RTS.UI
         [SerializeField] private TMP_Text selectionStatsText;
         [SerializeField] private Slider selectionHealthSlider;
 
-        [Header("Alt Panel - Çoklu Seçim ve Komut Butonları")]
-        [SerializeField] private Transform multiSelectGrid;
+        [Header("Alt Panel - Komut Butonları")]
         [SerializeField] private Transform commandButtonGrid;
-        [SerializeField] private GameObject unitIconPrefab;
         [SerializeField] private GameObject commandButtonPrefab;
 
         [Header("Uyarı / Red Bildirimi (Validator Ret Mesajı)")]
@@ -55,7 +53,6 @@ namespace RTS.UI
         [SerializeField] private RectTransform minimapRect;
         [SerializeField] private RectTransform minimapIconsContainer;
 
-        private readonly List<GameObject> spawnedMultiIcons = new List<GameObject>();
         private readonly List<GameObject> spawnedCommandButtons = new List<GameObject>();
 
         // Minimap noktaları her güncellemede silinip yeniden oluşturulmak yerine havuzdan kullanılır
@@ -115,9 +112,9 @@ namespace RTS.UI
             UnsubscribeEvents();
         }
 
+        /// <summary>Kurulum aracı için. Çoklu seçim ızgarası kaldırıldığından (yerini sohbet paneli aldı) ikon prefab'ı artık kullanılmaz.</summary>
         public void SetPrefabs(GameObject iconPrefab, GameObject cmdBtnPrefab)
         {
-            unitIconPrefab = iconPrefab;
             commandButtonPrefab = cmdBtnPrefab;
         }
 
@@ -387,7 +384,6 @@ namespace RTS.UI
         private void RefreshSelectionUI(List<ISelectable> selectedList)
         {
             UnbindPrimarySelectedEvents();
-            ClearContainerList(spawnedMultiIcons);
             ClearContainerList(spawnedCommandButtons);
 
             currentSelectionCount = selectedList != null ? selectedList.Count : 0;
@@ -411,17 +407,6 @@ namespace RTS.UI
             primarySelected = selectedList[0];
             BindPrimarySelectedEvents(primarySelected);
             UpdatePrimarySelectionPanel(primarySelected);
-
-            // Çoklu seçim ikonları (MultiSelectGrid)
-            if (multiSelectGrid != null)
-            {
-                for (int i = 0; i < selectedList.Count; i++)
-                {
-                    ISelectable item = selectedList[i];
-                    if (item == null) continue;
-                    CreateMultiSelectIcon(item);
-                }
-            }
 
             // Bağlamsal komut butonları (CommandPanel / ButtonGrid)
             PopulateCommandButtons(selectedList);
@@ -787,27 +772,6 @@ namespace RTS.UI
                 string details = System.Text.RegularExpressions.Regex.Replace(string.Join(" | ", lines), "<[^>]+>", string.Empty);
                 selectionNameText.text = $"{shownName} ({details})";
             }
-        }
-
-        private void CreateMultiSelectIcon(ISelectable item)
-        {
-            GameObject go;
-            if (unitIconPrefab != null)
-            {
-                go = Instantiate(unitIconPrefab, multiSelectGrid);
-            }
-            else
-            {
-                go = new GameObject($"Icon_{item.DisplayName}", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-                go.transform.SetParent(multiSelectGrid, false);
-            }
-
-            string localizedName = Loc.T(item.DisplayName) ?? string.Empty;
-            string shortLabel = localizedName.Length > 3 ? localizedName.Substring(0, 3) : localizedName;
-            // Birim görseli beyaz (orijinal renkleriyle) gösterilir, takım rengi çerçeveye uygulanır
-            HUDStyler.SetUnitIconData(go, item.Icon, TeamColorHelper.GetColor(item.OwnerId), shortLabel);
-
-            spawnedMultiIcons.Add(go);
         }
 
         private void PopulateCommandButtons(List<ISelectable> selectedList)
@@ -1380,7 +1344,7 @@ namespace RTS.UI
 
         /// <summary>
         /// Sahnedeki mevcut HUD objelerini isimle bulur (TopBar, WoodGroup, FoodGroup, GoldGroup,
-        /// PopulationGroup/PopGroup, SelectionInfo, MultiSelectGrid, CommandPanel/ButtonGrid, MatchResultPanel).
+        /// PopulationGroup/PopGroup, SelectionInfo, CommandPanel/ButtonGrid, MatchResultPanel).
         /// Bulamadığında uyarı loglar.
         /// </summary>
         public void AutoBindHUDByNames()
@@ -1452,13 +1416,6 @@ namespace RTS.UI
             else
             {
                 Debug.LogWarning("[HUDController] SelectionInfo bulunamadı!");
-            }
-
-            if (multiSelectGrid == null)
-            {
-                Transform mg = FindDeepChild(root, "MultiSelectGrid");
-                if (mg != null) multiSelectGrid = mg;
-                else Debug.LogWarning("[HUDController] MultiSelectGrid bulunamadı!");
             }
 
             if (commandButtonGrid == null)

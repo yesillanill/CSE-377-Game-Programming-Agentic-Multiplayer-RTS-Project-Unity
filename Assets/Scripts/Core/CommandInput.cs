@@ -531,7 +531,7 @@ namespace RTS.Core
 
         private void UpdateBuildingPlacementGhost(Mouse mouse)
         {
-            if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
+            if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame && !RTS.UI.UIInputGuard.IsTyping)
             {
                 CancelBuildingPlacement();
                 return;
@@ -632,7 +632,7 @@ namespace RTS.Core
 
         private void UpdateFarmPlacement(Mouse mouse)
         {
-            if ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) || mouse.rightButton.wasPressedThisFrame)
+            if ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame && !RTS.UI.UIInputGuard.IsTyping) || mouse.rightButton.wasPressedThisFrame)
             {
                 CancelBuildingPlacement();
                 return;
@@ -770,7 +770,7 @@ namespace RTS.Core
 
         private void UpdateWallPlacement(Mouse mouse)
         {
-            if ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) || mouse.rightButton.wasPressedThisFrame)
+            if ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame && !RTS.UI.UIInputGuard.IsTyping) || mouse.rightButton.wasPressedThisFrame)
             {
                 CancelBuildingPlacement();
                 return;

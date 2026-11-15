@@ -34,6 +34,9 @@ namespace RTS.EditorTools
         /// </summary>
         private const string LocalizationRunOnceRequestFile = "Temp/RTS_ApplyUITheme_Localization.request";
 
+        /// <summary>Sohbet paneli (oyuncu + AI Komutan) eklendikten sonraki sürüm için istek dosyası.</summary>
+        private const string ChatRunOnceRequestFile = "Temp/RTS_SetupChat.request";
+
         [InitializeOnLoadMethod]
         private static void RegisterRunOnce()
         {
@@ -46,7 +49,8 @@ namespace RTS.EditorTools
 
         private static void TryRunOnceRequest()
         {
-            bool requested = File.Exists(RunOnceRequestFile) || File.Exists(LocalizationRunOnceRequestFile);
+            bool requested = File.Exists(RunOnceRequestFile) || File.Exists(LocalizationRunOnceRequestFile) ||
+                             File.Exists(ChatRunOnceRequestFile);
             if (!requested) return;
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
@@ -61,6 +65,7 @@ namespace RTS.EditorTools
 
             if (File.Exists(RunOnceRequestFile)) File.Delete(RunOnceRequestFile);
             if (File.Exists(LocalizationRunOnceRequestFile)) File.Delete(LocalizationRunOnceRequestFile);
+            if (File.Exists(ChatRunOnceRequestFile)) File.Delete(ChatRunOnceRequestFile);
             ApplyThemeToScenesAndPrefabs();
         }
 
@@ -92,13 +97,18 @@ namespace RTS.EditorTools
                 StylePrefab(RoomListItemPrefab, MainMenuStyler.StyleRoomListItem);
                 StylePrefab(CommandButtonPrefab, HUDStyler.StyleCommandButtonPrefab);
                 StylePrefab(UnitIconPrefab, HUDStyler.StyleUnitIconPrefab);
+                RTSChatSetupTools.EnsurePrefabs();
 
                 ThemeData medieval = AssetDatabase.LoadAssetAtPath<ThemeData>(MedievalThemePath);
                 Sprite wood = medieval != null ? medieval.woodHudIcon : null;
                 Sprite food = medieval != null ? medieval.foodHudIcon : null;
                 Sprite gold = medieval != null ? medieval.goldHudIcon : null;
                 StyleScene(MainMenuScenePath, "Canvas", root => MainMenuStyler.Apply(root, wood, food, gold));
-                StyleScene(GameScenePath, "HUD_Canvas", HUDStyler.Apply);
+                StyleScene(GameScenePath, "HUD_Canvas", root =>
+                {
+                    HUDStyler.Apply(root);
+                    RTSChatSetupTools.WireGameScene(root);
+                });
 
                 AssetDatabase.SaveAssets();
                 Debug.Log("[RTSUIThemeTools] UI teması MainMenu ve Game sahnelerine ve UI prefab'larına kaydedildi.");

@@ -173,8 +173,13 @@ namespace RTS.UI
 
             StyleMinimap(UIStyler.FindDeep(panel, "MinimapFrame") as RectTransform);
             StyleSelectionInfo(UIStyler.FindDeep(panel, "SelectionInfo") as RectTransform, font);
-            StyleMultiSelect(UIStyler.FindDeep(panel, "MultiSelectGrid") as RectTransform);
+
+            // Seçili tüm birimleri gösteren çoklu seçim ızgarası kaldırıldı; alanı sohbet paneli kullanır.
+            Transform multiSelect = UIStyler.FindDeep(panel, "MultiSelectGrid");
+            if (multiSelect != null) UIStyler.RemoveChild(multiSelect.parent, multiSelect.name);
+
             StyleCommandPanel(UIStyler.FindDeep(panel, "CommandPanel") as RectTransform, font);
+            ChatPanelStyler.Build(panel, font);
         }
 
         private static void StyleMinimap(RectTransform frame)
@@ -268,36 +273,12 @@ namespace RTS.UI
             }
         }
 
-        private static void StyleMultiSelect(RectTransform grid)
-        {
-            if (grid == null) return;
-
-            // Seçim kartı ile komut paneli arasındaki boşluğu ekran genişliğine göre doldurur
-            grid.anchorMin = new Vector2(0f, 0.5f);
-            grid.anchorMax = new Vector2(1f, 0.5f);
-            grid.pivot = new Vector2(0.5f, 0.5f);
-            grid.offsetMin = new Vector2(746f, -111f);
-            grid.offsetMax = new Vector2(-458f, 103f);
-
-            DecorateInset(grid);
-
-            GridLayoutGroup glg = grid.GetComponent<GridLayoutGroup>();
-            if (glg != null)
-            {
-                glg.padding = new RectOffset(12, 12, 12, 12);
-                glg.cellSize = new Vector2(54f, 54f);
-                glg.spacing = new Vector2(8f, 8f);
-                glg.constraint = GridLayoutGroup.Constraint.Flexible;
-                glg.childAlignment = TextAnchor.UpperLeft;
-                glg.startCorner = GridLayoutGroup.Corner.UpperLeft;
-            }
-        }
-
         private static void StyleCommandPanel(RectTransform panel, TMP_FontAsset font)
         {
             if (panel == null) return;
 
-            UIStyler.Place(panel, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-18f, -4f), new Vector2(424f, 214f));
+            // Seçim kartının hemen sağında sabit genişlikte; sağdaki esnek alanı sohbet paneli kullanır
+            UIStyler.Place(panel, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(ChatPanelStyler.CommandPanelX, -4f), new Vector2(424f, 214f));
             DecorateInset(panel);
 
             Transform gridTr = panel.Find("ButtonGrid");

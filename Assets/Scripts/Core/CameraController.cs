@@ -71,7 +71,7 @@ namespace RTS.Core
 
             // 1. Klavye (WASD / Ok tuşları) - Yeni Input System
             Keyboard kb = Keyboard.current;
-            if (kb != null)
+            if (kb != null && !RTS.UI.UIInputGuard.IsTyping) // sohbete yazarken WASD kamerayı kaydırmaz
             {
                 if (kb.wKey.isPressed || kb.upArrowKey.isPressed) moveDir.y += 1f;
                 if (kb.sKey.isPressed || kb.downArrowKey.isPressed) moveDir.y -= 1f;

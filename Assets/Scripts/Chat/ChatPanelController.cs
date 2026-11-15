@@ -1,0 +1,509 @@
+using System.Collections.Generic;
+using RTS.AI;
+using RTS.Core;
+using RTS.Localization;
+using RTS.UI;
+using TMPro;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
+
+namespace RTS.Chat
+{
+    /// <summary>
+    /// Alt HUD'un en sağındaki sohbet paneli: iki sekme
+    ///   1) Oyuncu - rakiple Photon üzerinden yazışma (<see cref="PlayerChatService"/>)
+    ///   2) AI Komutan - AI Gateway → MCP → LLM ajanına soru; cevap, araç/kaynak günlüğü ve onay bekleyen ActionPlan kartı.
+    /// Panel ve tüm alt objeleri sahneye kayıtlıdır (Tools/RTS/Setup Chat Panel); çalışma zamanında yalnızca mesaj satırları
+    /// ve plan kartları (içerik) prefab'dan oluşturulur.
+    /// Kısayollar: Enter = yazmaya başla / gönder, Esc = yazmayı bırak, Tab (yazarken değil) = sekme değiştir.
+    /// </summary>
+    public class ChatPanelController : MonoBehaviour
+    {
+        public enum Tab { Player = 0, Ai = 1 }
+
+        public static ChatPanelController Instance { get; private set; }
+
+        private const int MaxMessagesPerLog = 60;
+
+        [Header("Sekmeler")]
+        [SerializeField] private Button playerTabButton;
+        [SerializeField] private Button aiTabButton;
+        [SerializeField] private Image playerTabBackground;
+        [SerializeField] private Image aiTabBackground;
+        [SerializeField] private Image aiStatusDot;
+        [SerializeField] private GameObject playerUnreadBadge;
+        [SerializeField] private GameObject aiUnreadBadge;
+        [SerializeField] private TMP_Text playerUnreadText;
+        [SerializeField] private TMP_Text aiUnreadText;
+
+        [Header("Günlükler")]
+        [SerializeField] private ScrollRect playerLog;
+        [SerializeField] private ScrollRect aiLog;
+
+        [Header("Giriş")]
+        [SerializeField] private TMP_InputField input;
+        [SerializeField] private Button sendButton;
+        [SerializeField] private TMP_Text sendLabel;
+
+        [Header("Prefab'lar")]
+        [SerializeField] private ChatMessageView messagePrefab;
+        [SerializeField] private AiPlanCardView planCardPrefab;
+
+        [Header("Servisler")]
+        [SerializeField] private AiGatewayClient gateway;
+        [SerializeField] private PlayerChatService chatService;
+        [SerializeField] private AiGatewayLauncher launcher;
+
+        private Tab activeTab = Tab.Ai;
+        private int playerUnread;
+        private int aiUnread;
+        private int lastSubmitFrame = -1;
+        private ChatMessageView pendingAiMessage;
+        private readonly Dictionary<Tab, Queue<GameObject>> history = new Dictionary<Tab, Queue<GameObject>>
+        {
+            { Tab.Player, new Queue<GameObject>() },
+            { Tab.Ai, new Queue<GameObject>() },
+        };
+
+        public Tab ActiveTab => activeTab;
+
+        // ------------------------------------------------------------------------------------- kurulum
+
+        /// <summary>Editör aracı (RTSChatSetupTools) sahneye kurduğu objeleri buraya bağlar.</summary>
+        public void AssignReferences(Button playerTab, Button aiTab, Image aiDot,
+            GameObject playerBadge, GameObject aiBadge, TMP_Text playerBadgeText, TMP_Text aiBadgeText,
+            ScrollRect playerScroll, ScrollRect aiScroll, TMP_InputField inputField, Button send, TMP_Text sendText,
+            ChatMessageView messageTemplate, AiPlanCardView planTemplate,
+            AiGatewayClient gatewayClient, PlayerChatService playerChat, AiGatewayLauncher gatewayLauncher)
+        {
+            playerTabButton = playerTab; aiTabButton = aiTab;
+            playerTabBackground = playerTab != null ? playerTab.targetGraphic as Image : null;
+            aiTabBackground = aiTab != null ? aiTab.targetGraphic as Image : null;
+            aiStatusDot = aiDot;
+            playerUnreadBadge = playerBadge; aiUnreadBadge = aiBadge; playerUnreadText = playerBadgeText; aiUnreadText = aiBadgeText;
+            playerLog = playerScroll; aiLog = aiScroll; input = inputField; sendButton = send; sendLabel = sendText;
+            messagePrefab = messageTemplate; planCardPrefab = planTemplate;
+            gateway = gatewayClient; chatService = playerChat; launcher = gatewayLauncher;
+        }
+
+        private void Awake()
+        {
+            Instance = this;
+        }
+
+        private void OnDestroy()
+        {
+            if (Instance == this) Instance = null;
+        }
+
+        private void Start()
+        {
+            if (gateway == null) gateway = AiGatewayClient.Instance;
+            if (chatService == null) chatService = PlayerChatService.Instance;
+            if (launcher == null) launcher = AiGatewayLauncher.Instance;
+            if (playerLog == null || aiLog == null || input == null || messagePrefab == null)
+            {
+                Debug.LogWarning("[ChatPanelController] Sohbet paneli referansları eksik. Tools/RTS/Setup Chat Panel aracını çalıştırın.");
+                enabled = false;
+                return;
+            }
+
+            playerTabButton.onClick.AddListener(() => SwitchTab(Tab.Player));
+            aiTabButton.onClick.AddListener(() => SwitchTab(Tab.Ai));
+            sendButton.onClick.AddListener(Submit);
+            input.characterLimit = PlayerChatService.MaxMessageLength;
+            input.onSubmit.AddListener(_ => Submit());
+            if (chatService != null) chatService.OnMessage += HandlePlayerMessage;
+            Loc.LanguageChanged += RefreshStaticTexts;
+            if (launcher != null) launcher.StateChanged += HandleLauncherState;
+
+            ClearLog(playerLog);
+            ClearLog(aiLog);
+            SwitchTab(Tab.Ai);
+            AddSystem(Tab.Ai, Loc.T("Ask the AI Commander about your economy, army, visible enemies or the game rules. Plans are only executed after you approve them."));
+            AddSystem(Tab.Player, PlayerChatService.HasOpponentConnection
+                ? Loc.T("Messages are sent to your opponent.")
+                : Loc.T("No opponent is connected."));
+
+            // Başlatıcı bu nesneden önce durum değiştirmiş olabilir (Start sırası garanti değil)
+            if (launcher != null && launcher.Current != AiGatewayLauncher.State.Idle)
+                HandleLauncherState(launcher.Current, launcher.LastMessage);
+            else
+                RefreshStatusDot(AiGatewayLauncher.State.Idle);
+        }
+
+        private void OnDisable()
+        {
+            if (chatService != null) chatService.OnMessage -= HandlePlayerMessage;
+            Loc.LanguageChanged -= RefreshStaticTexts;
+            if (launcher != null) launcher.StateChanged -= HandleLauncherState;
+        }
+
+        // ------------------------------------------------------------------------------------- AI başlatıcı durumu
+
+        private AiGatewayLauncher.State lastShownState = AiGatewayLauncher.State.Idle;
+
+        /// <summary>AI bileşenlerinin otomatik açılış durumu: AI sekmesindeki nokta + önemli adımlarda sistem mesajı.</summary>
+        private void HandleLauncherState(AiGatewayLauncher.State state, string message)
+        {
+            RefreshStatusDot(state);
+            bool worthAMessage = state == AiGatewayLauncher.State.Starting || state == AiGatewayLauncher.State.Failed ||
+                                 (state == AiGatewayLauncher.State.Ready && lastShownState == AiGatewayLauncher.State.Starting);
+            if (worthAMessage && !string.IsNullOrEmpty(message))
+            {
+                Color? color = null;
+                if (state == AiGatewayLauncher.State.Failed) color = UITheme.Danger;
+                AddSystem(Tab.Ai, Loc.T(message), color);
+            }
+            if (state != AiGatewayLauncher.State.Checking) lastShownState = state;
+        }
+
+        private void RefreshStatusDot(AiGatewayLauncher.State state)
+        {
+            if (aiStatusDot == null) return;
+            switch (state)
+            {
+                case AiGatewayLauncher.State.Ready: aiStatusDot.color = UITheme.Success; break;
+                case AiGatewayLauncher.State.Failed: aiStatusDot.color = UITheme.Danger; break;
+                case AiGatewayLauncher.State.Starting:
+                case AiGatewayLauncher.State.Checking: aiStatusDot.color = UITheme.Warning; break;
+                default: aiStatusDot.color = UITheme.TextMuted; break;
+            }
+        }
+
+        private static void ClearLog(ScrollRect log)
+        {
+            // Editörde kalmış örnek satırlar varsa temizlenir
+            for (int i = log.content.childCount - 1; i >= 0; i--) Destroy(log.content.GetChild(i).gameObject);
+        }
+
+        private void Update()
+        {
+            Keyboard kb = Keyboard.current;
+            if (kb == null) return;
+
+            bool typing = UIInputGuard.IsTyping && EventSystem.current.currentSelectedGameObject == input.gameObject;
+            if (!UIInputGuard.IsTyping && (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) && Time.frameCount != lastSubmitFrame)
+            {
+                FocusInput();
+            }
+            else if (typing && kb.escapeKey.wasPressedThisFrame)
+            {
+                input.DeactivateInputField();
+                EventSystem.current.SetSelectedGameObject(null);
+            }
+            else if (!UIInputGuard.IsTyping && kb.tabKey.wasPressedThisFrame)
+            {
+                SwitchTab(activeTab == Tab.Ai ? Tab.Player : Tab.Ai);
+            }
+        }
+
+        private void FocusInput()
+        {
+            EventSystem.current?.SetSelectedGameObject(input.gameObject);
+            input.ActivateInputField();
+        }
+
+        // ------------------------------------------------------------------------------------- sekmeler
+
+        public void SwitchTab(Tab tab)
+        {
+            activeTab = tab;
+            playerLog.gameObject.SetActive(tab == Tab.Player);
+            aiLog.gameObject.SetActive(tab == Tab.Ai);
+            if (tab == Tab.Player) playerUnread = 0; else aiUnread = 0;
+            RefreshStaticTexts();
+            ScrollToBottom(tab == Tab.Player ? playerLog : aiLog);
+            UIStyler.ReleaseSelection(playerTabButton.gameObject);
+            UIStyler.ReleaseSelection(aiTabButton.gameObject);
+        }
+
+        private void RefreshStaticTexts()
+        {
+            Loc.SetText(sendLabel, Loc.T("Send"));
+            if (input.placeholder is TMP_Text ph)
+            {
+                ph.text = activeTab == Tab.Ai
+                    ? Loc.T("Ask the AI Commander... (Enter)")
+                    : Loc.T("Message your opponent... (Enter)");
+            }
+
+            // İkon sekmeler: aktif olanın zemini vurgu rengi, diğeri açık gri (ikonlar koyu lacivert)
+            if (playerTabBackground != null)
+                playerTabBackground.color = activeTab == Tab.Player ? ChatPanelStyler.ActiveTabColor : ChatPanelStyler.InactiveTabColor;
+            if (aiTabBackground != null)
+                aiTabBackground.color = activeTab == Tab.Ai ? ChatPanelStyler.ActiveTabColor : ChatPanelStyler.InactiveTabColor;
+            RefreshBadges();
+        }
+
+        private void RefreshBadges()
+        {
+            if (playerUnreadBadge != null) playerUnreadBadge.SetActive(playerUnread > 0);
+            if (aiUnreadBadge != null) aiUnreadBadge.SetActive(aiUnread > 0);
+            if (playerUnreadText != null) playerUnreadText.text = playerUnread > 9 ? "9+" : playerUnread.ToString();
+            if (aiUnreadText != null) aiUnreadText.text = aiUnread > 9 ? "9+" : aiUnread.ToString();
+        }
+
+        private void MarkUnread(Tab tab)
+        {
+            if (tab == activeTab) return;
+            if (tab == Tab.Player) playerUnread++; else aiUnread++;
+            RefreshBadges();
+        }
+
+        // ------------------------------------------------------------------------------------- mesajlar
+
+        private ChatMessageView AddMessage(Tab tab, string sender, Color senderColor, string body, string meta = null, Color? bodyColor = null)
+        {
+            ScrollRect log = tab == Tab.Player ? playerLog : aiLog;
+            ChatMessageView view = Instantiate(messagePrefab, log.content);
+            view.gameObject.SetActive(true);
+            view.Set(sender, senderColor, body, meta, bodyColor);
+            Track(tab, view.gameObject);
+            MarkUnread(tab);
+            ScrollToBottom(log);
+            return view;
+        }
+
+        private void AddSystem(Tab tab, string text, Color? color = null)
+        {
+            AddMessage(tab, null, UITheme.TextMuted, text, null, color ?? UITheme.TextMuted);
+        }
+
+        private void Track(Tab tab, GameObject go)
+        {
+            Queue<GameObject> q = history[tab];
+            q.Enqueue(go);
+            while (q.Count > MaxMessagesPerLog)
+            {
+                GameObject old = q.Dequeue();
+                if (old != null) Destroy(old);
+            }
+        }
+
+        private void ScrollToBottom(ScrollRect log)
+        {
+            Canvas.ForceUpdateCanvases();
+            log.verticalNormalizedPosition = 0f;
+        }
+
+        private void HandlePlayerMessage(string sender, string text, bool isLocal)
+        {
+            Color c = isLocal ? UITheme.Accent : TeamColorHelper.GetColor(PlayerSlots.GetOpponentActor(RTS.Resources.ResourceManager.LocalPlayerActorNumber));
+            AddMessage(Tab.Player, sender, c, text);
+        }
+
+        // ------------------------------------------------------------------------------------- gönderme
+
+        private void Submit()
+        {
+            lastSubmitFrame = Time.frameCount;
+            string text = PlayerChatService.Sanitize(input.text);
+            input.text = string.Empty;
+            if (text.Length == 0)
+            {
+                input.DeactivateInputField();
+                EventSystem.current?.SetSelectedGameObject(null);
+                return;
+            }
+
+            if (activeTab == Tab.Player)
+            {
+                string error = "No opponent is connected.";
+                if (chatService == null || !chatService.Send(text, out error))
+                {
+                    AddSystem(Tab.Player, Loc.T(error));
+                }
+            }
+            else
+            {
+                AskAi(text);
+            }
+
+            if (activeTab == Tab.Player)
+            {
+                FocusInput(); // oyuncu sohbetinde seri yazışma için odak korunur
+            }
+            else
+            {
+                // AI cevabı birkaç saniye sürer: bu sırada WASD / kısayollar oyunda çalışsın
+                input.DeactivateInputField();
+                EventSystem.current?.SetSelectedGameObject(null);
+            }
+        }
+
+        private void AskAi(string question)
+        {
+            AddMessage(Tab.Ai, Loc.T("You"), UITheme.Accent, question);
+
+            if (question.StartsWith("/"))
+            {
+                RunDebugCommand(question.Trim().ToLowerInvariant());
+                return;
+            }
+            if (gateway == null)
+            {
+                AddSystem(Tab.Ai, Loc.T("AI gateway is not running. Start it with ai/start_gateway.bat."));
+                return;
+            }
+            if (launcher != null && (launcher.Current == AiGatewayLauncher.State.Starting || launcher.Current == AiGatewayLauncher.State.Checking))
+            {
+                AddSystem(Tab.Ai, Loc.T("The AI Commander is still starting, please wait a moment."));
+                return;
+            }
+            if (launcher != null && launcher.Current == AiGatewayLauncher.State.Failed)
+            {
+                launcher.EnsureRunning(); // ör. Ollama sonradan açıldıysa yeniden dener
+                AddSystem(Tab.Ai, Loc.T("Trying to start the AI Commander again..."));
+                return;
+            }
+            if (gateway.IsBusy)
+            {
+                AddSystem(Tab.Ai, Loc.T("The AI Commander is still answering the previous question."));
+                return;
+            }
+
+            AiSafeSnapshot snapshot = AiSnapshotBuilder.Build();
+            pendingAiMessage = AddMessage(Tab.Ai, Loc.T("AI Commander"), UITheme.Cyan, Loc.T("Thinking..."), null, UITheme.TextMuted);
+            gateway.Ask(question, snapshot, HandleAiResponse, HandleAiError);
+        }
+
+        private void HandleAiError(string error)
+        {
+            string text = Loc.T(error);
+            if (pendingAiMessage != null) pendingAiMessage.Set(Loc.T("AI Commander"), UITheme.Danger, text);
+            else AddSystem(Tab.Ai, text);
+            pendingAiMessage = null;
+            MarkUnread(Tab.Ai);
+            // Gateway sonradan kapandıysa (ör. elle kapatıldı) otomatik yeniden başlatmayı dene
+            if (launcher != null && error != null && error.Contains("not running")) launcher.EnsureRunning();
+        }
+
+        private void HandleAiResponse(AiAskResponse r)
+        {
+            string meta = BuildMeta(r);
+            if (pendingAiMessage != null) pendingAiMessage.Set(Loc.T("AI Commander"), UITheme.Cyan, r.answer, meta);
+            else AddMessage(Tab.Ai, Loc.T("AI Commander"), UITheme.Cyan, r.answer, meta);
+            pendingAiMessage = null;
+            MarkUnread(Tab.Ai);
+            ScrollToBottom(aiLog);
+
+            if (r.rejected_actions != null)
+            {
+                for (int i = 0; i < r.rejected_actions.Length; i++)
+                {
+                    AddSystem(Tab.Ai, Loc.F("Invalid AI action rejected by schema ({0}): {1}", r.rejected_actions[i].action_type, r.rejected_actions[i].reason));
+                }
+            }
+
+            if (r.has_plan && r.plan != null) ShowPlan(r.request_id, r.plan, r.action_warnings, r.limited_confidence);
+        }
+
+        private static string BuildMeta(AiAskResponse r)
+        {
+            List<string> parts = new List<string>();
+            if (r.tools_used != null && r.tools_used.Length > 0) parts.Add(Loc.T("Tools") + ": " + string.Join(", ", r.tools_used));
+            if (r.sources != null && r.sources.Length > 0) parts.Add(Loc.T("Sources") + ": " + string.Join(", ", r.sources));
+            parts.Add($"{r.latency_ms} ms");
+            if (r.security_flags != null && r.security_flags.Length > 0) parts.Add(Loc.T("Security log") + ": " + string.Join(", ", r.security_flags));
+            return string.Join("  |  ", parts);
+        }
+
+        /// <summary>Plan Unity'de şemaya göre yeniden süzülür; şemaya uymayan aksiyon kartta hiç gösterilmez.</summary>
+        private void ShowPlan(string requestId, AiActionPlan plan, string[] warnings, bool limited)
+        {
+            List<AiAction> valid = new List<AiAction>();
+            List<string> validWarnings = new List<string>();
+            List<AiPlanSchema.Rejection> rejected = AiPlanSchema.Filter(plan, valid);
+            for (int i = 0; i < rejected.Count; i++)
+            {
+                AddSystem(Tab.Ai, Loc.F("Invalid AI action rejected by schema ({0}): {1}", rejected[i].Action != null ? rejected[i].Action.action_type : "?", Loc.T(rejected[i].Reason)));
+            }
+            if (valid.Count == 0) return;
+
+            for (int i = 0, k = 0; plan.actions != null && i < plan.actions.Length; i++)
+            {
+                if (k < valid.Count && ReferenceEquals(plan.actions[i], valid[k]))
+                {
+                    validWarnings.Add(warnings != null && i < warnings.Length ? warnings[i] : string.Empty);
+                    k++;
+                }
+            }
+
+            AiPlanCardView card = Instantiate(planCardPrefab, aiLog.content);
+            card.gameObject.SetActive(true);
+            Track(Tab.Ai, card.gameObject);
+            card.Show(valid, validWarnings, plan.confidence, limited,
+                () => ApprovePlan(requestId, card, valid),
+                () => RejectPlan(requestId, card, valid));
+            ScrollToBottom(aiLog);
+        }
+
+        private void ApprovePlan(string requestId, AiPlanCardView card, List<AiAction> actions)
+        {
+            // Onay anında güncel durumla yeniden doğrulama + normal komut yolu (GameCommands → GameActionValidator)
+            List<AiPlanExecutor.ActionResult> results = AiPlanExecutor.Execute(actions);
+            card.ShowResult(true, results);
+            List<string> lines = new List<string>();
+            foreach (AiPlanExecutor.ActionResult res in results) lines.Add((res.Ok ? "OK: " : "REJECTED: ") + res.Message);
+            Debug.Log($"[AI Plan] {requestId} APPROVED -> {string.Join(" | ", lines)}");
+            gateway?.SendPlanDecision(new AiPlanDecision { request_id = requestId, decision = "APPROVED", results = lines.ToArray() });
+            ScrollToBottom(aiLog);
+        }
+
+        private void RejectPlan(string requestId, AiPlanCardView card, List<AiAction> actions)
+        {
+            card.ShowResult(false, null);
+            Debug.Log($"[AI Plan] {requestId} REJECTED by player ({actions.Count} actions, no game state change).");
+            gateway?.SendPlanDecision(new AiPlanDecision { request_id = requestId, decision = "REJECTED" });
+            ScrollToBottom(aiLog);
+        }
+
+        // ------------------------------------------------------------------------------------- demo komutları
+
+        /// <summary>
+        /// Demo senaryoları için LLM'siz yerel komutlar:
+        ///  /test-invalid : şemaya UYGUN ama oyun kuralına aykırı plan (Ahır yokken 20 süvari) → onaylanırsa GameActionValidator reddeder
+        ///  /test-schema  : şemaya UYMAYAN plan (bilinmeyen aksiyon, negatif sayı) → kart bile oluşmadan reddedilir
+        /// </summary>
+        private void RunDebugCommand(string cmd)
+        {
+            if (cmd == "/test-invalid")
+            {
+                AiActionPlan plan = new AiActionPlan
+                {
+                    summary = "Replayed invalid plan",
+                    confidence = 0.5f,
+                    actions = new[]
+                    {
+                        new AiAction { action_type = "TRAIN_UNIT", unit_type = "Cavalry", count = 20, reason = "Replayed test: needs a Stable and 1600 food." },
+                        new AiAction { action_type = "RESEARCH", tech_line = "weapon", reason = "Replayed test: needs a Blacksmith." },
+                    }
+                };
+                AddSystem(Tab.Ai, Loc.T("Test plan injected locally (no AI). Approve it to see GameActionValidator reject it."));
+                ShowPlan("local-test-invalid", plan, null, false);
+            }
+            else if (cmd == "/test-schema")
+            {
+                AiActionPlan plan = new AiActionPlan
+                {
+                    summary = "Replayed schema-invalid plan",
+                    confidence = 0.5f,
+                    actions = new[]
+                    {
+                        new AiAction { action_type = "DELETE_ENEMY_BASE", reason = "unknown action type" },
+                        new AiAction { action_type = "TRAIN_UNIT", unit_type = "Spearman", count = -5, reason = "negative unit count" },
+                    }
+                };
+                AddSystem(Tab.Ai, Loc.T("Schema-invalid test plan injected locally (no AI)."));
+                ShowPlan("local-test-schema", plan, null, false);
+            }
+            else
+            {
+                AddSystem(Tab.Ai, Loc.T("Commands: /test-invalid, /test-schema"));
+            }
+        }
+    }
+}

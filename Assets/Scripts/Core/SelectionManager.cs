@@ -102,7 +102,7 @@ namespace RTS.Core
                 return;
             }
 
-            if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame && currentSelection.Count > 0)
+            if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame && !RTS.UI.UIInputGuard.IsTyping && currentSelection.Count > 0)
             {
                 ClearSelection();
                 return;
