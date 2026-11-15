@@ -713,6 +713,60 @@ namespace RTS.Tests
             CollectionAssert.Contains(opts.CustomRoomPropertiesForLobby, "mode");
         }
 
+        [Test]
+        public void LobbyManager_BuildRoomOptions_PublicRoomIsVisibleInList()
+        {
+            var opts = LobbyManager.BuildRoomOptions(GameMode.Medieval, 2, false, "My Room");
+            Assert.IsTrue(opts.IsVisible, "Public oda lobi listesinde görünmeli.");
+            Assert.IsTrue(opts.IsOpen);
+            Assert.AreEqual(false, opts.CustomRoomProperties[LobbyManager.RoomPrivatePropertyKey]);
+            Assert.AreEqual("My Room", opts.CustomRoomProperties[LobbyManager.RoomDisplayNamePropertyKey]);
+            CollectionAssert.Contains(opts.CustomRoomPropertiesForLobby, LobbyManager.RoomDisplayNamePropertyKey);
+        }
+
+        [Test]
+        public void LobbyManager_BuildRoomOptions_PrivateRoomIsHiddenButOpen()
+        {
+            var opts = LobbyManager.BuildRoomOptions(GameMode.SciFi, 2, true, "Secret");
+            Assert.IsFalse(opts.IsVisible, "Private oda lobi listesinde görünmemeli.");
+            Assert.IsTrue(opts.IsOpen, "Private odaya kodla katılınabilmeli (oda açık kalmalı).");
+            Assert.AreEqual(true, opts.CustomRoomProperties[LobbyManager.RoomPrivatePropertyKey]);
+        }
+
+        [Test]
+        public void LobbyManager_GenerateRoomCode_IsAlwaysFourDigits()
+        {
+            for (int i = 0; i < 500; i++)
+            {
+                string code = LobbyManager.GenerateRoomCode();
+                Assert.AreEqual(LobbyManager.RoomCodeLength, code.Length, code);
+                Assert.IsTrue(LobbyManager.IsValidRoomCode(code), code);
+            }
+        }
+
+        [Test]
+        public void LobbyManager_RoomCodeValidation_AcceptsOnlyFourDigits()
+        {
+            Assert.IsTrue(LobbyManager.IsValidRoomCode("0042"));
+            Assert.IsTrue(LobbyManager.IsValidRoomCode("9999"));
+            Assert.IsFalse(LobbyManager.IsValidRoomCode(null));
+            Assert.IsFalse(LobbyManager.IsValidRoomCode(""));
+            Assert.IsFalse(LobbyManager.IsValidRoomCode("123"));
+            Assert.IsFalse(LobbyManager.IsValidRoomCode("12345"));
+            Assert.IsFalse(LobbyManager.IsValidRoomCode("12a4"));
+            Assert.IsFalse(LobbyManager.IsValidRoomCode("-123"));
+            Assert.AreEqual("4821", LobbyManager.NormalizeRoomCode(" #48 21 "));
+        }
+
+        [Test]
+        public void LobbyManager_GetRoomDisplayName_FallsBackToRoomName()
+        {
+            var props = new ExitGames.Client.Photon.Hashtable { { LobbyManager.RoomDisplayNamePropertyKey, "Arena" } };
+            Assert.AreEqual("Arena", LobbyManager.GetRoomDisplayName(props, "1234"));
+            Assert.AreEqual("1234", LobbyManager.GetRoomDisplayName(new ExitGames.Client.Photon.Hashtable(), "1234"));
+            Assert.AreEqual("1234", LobbyManager.GetRoomDisplayName(null, "1234"));
+        }
+
         // =====================================================================
         // HATA DÜZELTME REGRESYON TESTLERİ
         // =====================================================================

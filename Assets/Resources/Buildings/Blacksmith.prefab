@@ -154,7 +154,7 @@ GameObject:
   - component: {fileID: 6384544092569986535}
   - component: {fileID: 819093054211751844}
   - component: {fileID: 972364305276012730}
-  - component: {fileID: 1307766178776168582}
+  - component: {fileID: 6828312183941704073}
   m_Layer: 7
   m_Name: Blacksmith
   m_TagString: Untagged
@@ -330,7 +330,7 @@ MonoBehaviour:
   modeCompositeVisual: {fileID: 0}
   modeCompositeVisualMode: 0
   extraModeCompositeVisuals: []
---- !u!114 &1307766178776168582
+--- !u!114 &6828312183941704073
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

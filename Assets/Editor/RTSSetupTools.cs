@@ -993,6 +993,21 @@ namespace RTS.EditorTools
             // Rastgele yangın / salgın felaketleri (her iki oyun modu); sahnede hazır durur, çalışma anında eklenmez
             RTS.Disasters.DisasterManager disasterManager =
                 GetOrAddComponent<RTS.Disasters.DisasterManager>(GetOrCreateSceneObject("DisasterManager"));
+            SerializedObject disasterSo = new SerializedObject(disasterManager);
+            SerializedProperty plagueIconProp = disasterSo.FindProperty("plagueIcon");
+            if (plagueIconProp != null && plagueIconProp.objectReferenceValue == null)
+            {
+                // Salgın popup ikonu: kafatası bayrağı
+                foreach (UnityEngine.Object sub in AssetDatabase.LoadAllAssetsAtPath("Assets/Art/Flags/special_skull.png"))
+                {
+                    if (sub is Sprite skull)
+                    {
+                        plagueIconProp.objectReferenceValue = skull;
+                        disasterSo.ApplyModifiedPropertiesWithoutUndo();
+                        break;
+                    }
+                }
+            }
             EditorUtility.SetDirty(disasterManager);
 
             GameBootstrap bootstrap = GetOrAddComponent<GameBootstrap>(GetOrCreateSceneObject("GameBootstrap"));

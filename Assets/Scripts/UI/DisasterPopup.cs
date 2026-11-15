@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using RTS.Core;
 using RTS.Disasters;
+using RTS.Localization;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -49,6 +50,10 @@ namespace RTS.UI
         private float closeTimer;
         private DisasterType currentType;
         private Color currentColor = FireBorderColor;
+
+        // Felaket bittikten sonra popup birkaç saniye açık kalır; bu sırada dil değişirse metinler bunlarla yeniden kurulur
+        private System.Func<string> endedTitleBuilder;
+        private System.Func<string> endedStatusBuilder;
 
         // Uyarı bildirimi (WarningToastText) popup'lar açıkken en alttakinin altına kaydırılır
         private static RectTransform toastRect;
@@ -102,8 +107,30 @@ namespace RTS.UI
             }
         }
 
+        private void OnEnable()
+        {
+            Loc.LanguageChanged -= HandleLanguageChanged;
+            Loc.LanguageChanged += HandleLanguageChanged;
+        }
+
+        private void OnDisable()
+        {
+            Loc.LanguageChanged -= HandleLanguageChanged;
+        }
+
+        /// <summary>Felaket sürerken metinler her karede yenilenir; bitmişse kayıtlı sağlayıcılarla yeniden yazılır.</summary>
+        private void HandleLanguageChanged()
+        {
+            if (!isShowing || eventRunning) return;
+            if (endedTitleBuilder == null && endedStatusBuilder == null) return;
+
+            if (titleText != null && endedTitleBuilder != null) titleText.text = ColorizeTitle(endedTitleBuilder());
+            if (statusText != null && endedStatusBuilder != null) statusText.text = endedStatusBuilder();
+        }
+
         private void OnDestroy()
         {
+            Loc.LanguageChanged -= HandleLanguageChanged;
             visibleStack.Remove(this);
             if (instances.TryGetValue(currentType, out DisasterPopup registered) && (registered == this || registered == null))
                 instances.Remove(currentType);
@@ -237,6 +264,8 @@ namespace RTS.UI
         {
             eventRunning = true;
             closeTimer = 0f;
+            endedTitleBuilder = null;
+            endedStatusBuilder = null;
 
             borderImage.color = currentColor;
             glowImage.color = UITheme.WithAlpha(currentColor, 0.55f);
@@ -272,6 +301,17 @@ namespace RTS.UI
         /// <summary>Felaket bitti: son durumu gösterir ve closeDelay saniye sonra popup'ı kendiliğinden kapatır.</summary>
         public void EndEvent(string title, string status, float closeDelay)
         {
+            EndEvent(title, status, closeDelay, null, null);
+        }
+
+        /// <summary>
+        /// Felaket bitti. <paramref name="titleBuilder"/> / <paramref name="statusBuilder"/> verilirse popup açıkken
+        /// dil değiştiğinde metinler bunlarla etkin dilde yeniden kurulur.
+        /// </summary>
+        public void EndEvent(string title, string status, float closeDelay, System.Func<string> titleBuilder, System.Func<string> statusBuilder)
+        {
+            endedTitleBuilder = titleBuilder;
+            endedStatusBuilder = statusBuilder;
             eventRunning = false;
             UpdateEvent(title, status, 1f);
             closeTimer = Mathf.Max(0f, closeDelay);
@@ -363,8 +403,9 @@ namespace RTS.UI
         {
             if (string.IsNullOrEmpty(title)) return string.Empty;
 
-            // "There is a fire! Loss: ..." -> başlığın ilk cümlesi çerçeve renginde
-            int split = title.IndexOf("Loss:", System.StringComparison.Ordinal);
+            // "There is a fire! Loss: ..." -> başlığın ilk cümlesi çerçeve renginde ("Loss:" etkin dilde aranır)
+            int split = title.IndexOf(Loc.T("Loss:"), System.StringComparison.Ordinal);
+            if (split <= 0) split = title.IndexOf("Loss:", System.StringComparison.Ordinal);
             string accentHex = ColorUtility.ToHtmlStringRGB(UITheme.Lighten(currentColor, 0.25f));
             if (split <= 0)
             {
@@ -395,8 +436,13 @@ namespace RTS.UI
             }
             else
             {
-                sprite = UITheme.Diamond();
-                color = UITheme.Lighten(PlagueBorderColor, 0.35f);
+                // Kafatası bayrağı (DisasterManager.plagueIcon); atanmamışsa yeşil elmas
+                sprite = DisasterManager.Instance != null ? DisasterManager.Instance.PlagueIcon : null;
+                if (sprite == null)
+                {
+                    sprite = UITheme.Diamond();
+                    color = UITheme.Lighten(PlagueBorderColor, 0.35f);
+                }
             }
 
             UIStyler.SetSprite(iconImage, sprite);

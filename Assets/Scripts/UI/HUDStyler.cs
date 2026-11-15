@@ -36,6 +36,9 @@ namespace RTS.UI
             MainMenuStyler.StyleSettingsPanel(UIStyler.FindDeep(root, "SettingsPanel") as RectTransform, font);
             StyleSelectionBox(UIStyler.FindDeep(root, "SelectionBox"));
             StyleFloatingTexts(root);
+
+            // HUD'daki sabit metinlere (Paused, Resume, Leave Match, Match Over...) çeviri bileşeni kalıcı olarak eklenir
+            RTS.Localization.LocalizedTextAttacher.Attach(root);
         }
 
         // =====================================================================
@@ -84,17 +87,11 @@ namespace RTS.UI
                 IgnoreLayout(pauseTr.gameObject);
                 UIStyler.Place((RectTransform)pauseTr, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-18f, 0f), new Vector2(112f, 38f));
                 UIStyler.StyleButton(pauseTr.GetComponent<Button>(), UIButtonStyle.Secondary, 15f, UIStyler.RadiusSmall + 2);
+                MainMenuStyler.FitButtonLabel(pauseTr.GetComponent<Button>(), 11f, 15f);
             }
 
-            // Mod etiketi: HUDController bunu isimle arar. Üst bar canvas'ın ilk çocuğu olduğu için, SettingsPanel içindeki
-            // aynı isimli "Display Mode" metninden önce bulunur (aksi halde o metnin üzerine "Mode: ..." yazılıyordu).
-            if (bar.Find("ModeStatusText") == null)
-            {
-                TextMeshProUGUI mode = UIStyler.EnsureText(bar, "ModeStatusText", string.Empty, 15f, UITheme.Accent,
-                    FontStyles.Bold | FontStyles.UpperCase, TextAlignmentOptions.MidlineRight, font, 3f);
-                IgnoreLayout(mode.gameObject);
-                UIStyler.Place(mode.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-148f, 0f), new Vector2(240f, 30f));
-            }
+            // Üst bardaki "Mode: ..." etiketi kullanılmıyor (oyun modu zaten belli); önceden eklendiyse kaldırılır
+            UIStyler.RemoveChild(bar, "ModeStatusText");
         }
 
         private static void StyleResourceChip(Transform bar, string groupName)
@@ -350,8 +347,8 @@ namespace RTS.UI
             UIStyler.ApplyHeadingGradient(title, UITheme.Accent);
             UIStyler.AddTextShadow(title);
 
-            RectTransform divider = UIStyler.CreateDivider(card, "Divider", 260f, true);
-            UIStyler.PlaceTop(divider, 82f, new Vector2(260f, 14f));
+            // Başlık altındaki sarı ayırıcı çizgi kullanılmıyor (önceden eklendiyse kaldırılır)
+            UIStyler.RemoveChild(card, "Divider");
 
             StyleModalButton(panel, "ResumeButton", UIButtonStyle.Primary, new Vector2(0f, 36f));
             StyleModalButton(panel, "SettingsButton", UIButtonStyle.Secondary, new Vector2(0f, -38f));
@@ -388,6 +385,10 @@ namespace RTS.UI
 
             StyleModalButton(panel, "PlayAgainButton", UIButtonStyle.Primary, new Vector2(0f, -18f));
             StyleModalButton(panel, "ExitButton", UIButtonStyle.Secondary, new Vector2(0f, -92f));
+
+            // Kodla yazılan buton yazıları sahneye İngilizce varsayılanlarıyla kaydedilir (oyunda HUDController çevirir)
+            MainMenuStyler.SetTextIfFound(MainMenuStyler.FindButtonLabel(panel, "PlayAgainButton"), "Play Again");
+            MainMenuStyler.SetTextIfFound(MainMenuStyler.FindButtonLabel(panel, "ExitButton"), "Main Menu");
         }
 
         private static void StyleModalButton(Transform panel, string name, UIButtonStyle style, Vector2 pos)
@@ -458,6 +459,10 @@ namespace RTS.UI
             label.overflowMode = TextOverflowModes.Truncate;
             label.lineSpacing = -6f;
             label.richText = true;
+            // Uzun adlar (ör. Türkçe "Altın Rafinerisi") kesilmek yerine biraz küçülerek sığsın
+            label.enableAutoSizing = true;
+            label.fontSizeMin = 10f;
+            label.fontSizeMax = 15f;
             UIStyler.Stretch(label.rectTransform, 6f, 4f, 6f, 4f);
         }
 
@@ -558,7 +563,7 @@ namespace RTS.UI
             {
                 // Görsel varsa kısaltma etiketi gizlenir; yoksa ortada okunur şekilde gösterilir
                 label.gameObject.SetActive(icon == null);
-                label.text = shortLabel;
+                RTS.Localization.Loc.SetText(label, shortLabel);
             }
         }
 

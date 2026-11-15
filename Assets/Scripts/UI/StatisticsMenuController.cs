@@ -1,3 +1,4 @@
+using RTS.Localization;
 using RTS.Stats;
 using TMPro;
 using UnityEngine;
@@ -55,7 +56,9 @@ namespace RTS.UI
             {
                 resetButton.onClick.AddListener(OnResetClicked);
                 resetLabel = resetButton.GetComponentInChildren<TMP_Text>(true);
-                resetDefaultText = resetLabel != null ? resetLabel.text : "Reset";
+                // Varsayılan yazı İngilizce anahtar olarak tutulur (sahnedeki metin o an Türkçe olabilir)
+                LocalizedText localized = resetLabel != null ? resetLabel.GetComponent<LocalizedText>() : null;
+                resetDefaultText = localized != null && !string.IsNullOrEmpty(localized.Key) ? localized.Key : "Reset Statistics";
             }
 
             if (statisticsPanel != null) statisticsPanel.SetActive(false);
@@ -112,13 +115,13 @@ namespace RTS.UI
             }
 
             resetConfirmUntil = Time.unscaledTime + ResetConfirmWindow;
-            if (resetLabel != null) resetLabel.text = "Click again to confirm";
+            if (resetLabel != null) Loc.SetText(resetLabel, Loc.T("Click again to confirm"));
         }
 
         private void CancelResetConfirm()
         {
             resetConfirmUntil = -1f;
-            if (resetLabel != null && resetDefaultText != null) resetLabel.text = resetDefaultText;
+            if (resetLabel != null && resetDefaultText != null) Loc.SetText(resetLabel, Loc.T(resetDefaultText));
         }
 
         private void HandleStatsChanged()
@@ -151,6 +154,16 @@ namespace RTS.UI
             }
         }
 
+        /// <summary>Oynama süresini etkin dilde kısaltmalarla yazar (EN: "1h 05m", TR: "1sa 05dk").</summary>
+        public static string FormatDurationLocalized(float seconds)
+        {
+            System.TimeSpan t = System.TimeSpan.FromSeconds(Mathf.Max(0f, seconds));
+            string h = Loc.Pick("h", "sa"), m = Loc.Pick("m", "dk"), sec = Loc.Pick("s", "sn");
+            if (t.TotalHours >= 1d) return $"{(int)t.TotalHours}{h} {t.Minutes:00}{m}";
+            if (t.TotalMinutes >= 1d) return $"{t.Minutes}{m} {t.Seconds:00}{sec}";
+            return $"{t.Seconds}{sec}";
+        }
+
         public static string GetValueText(PlayerStatsData d, string key)
         {
             switch (key)
@@ -173,7 +186,7 @@ namespace RTS.UI
                 case "EnemyBuildingsDestroyed": return PlayerStats.FormatNumber(d.enemyBuildingsDestroyed);
                 case "TechsResearched": return PlayerStats.FormatNumber(d.techsResearched);
                 case "BestWinStreak": return PlayerStats.FormatNumber(d.bestWinStreak);
-                case "TimePlayed": return PlayerStats.FormatDuration(d.totalPlayTimeSeconds);
+                case "TimePlayed": return FormatDurationLocalized(d.totalPlayTimeSeconds);
                 default: return "-";
             }
         }

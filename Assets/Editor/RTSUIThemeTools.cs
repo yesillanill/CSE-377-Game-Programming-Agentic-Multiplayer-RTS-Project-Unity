@@ -28,6 +28,12 @@ namespace RTS.EditorTools
         /// <summary>Bu dosya varsa, bir sonraki derlemeden sonra araç bir kez otomatik çalışır ve dosyayı siler.</summary>
         private const string RunOnceRequestFile = "Temp/RTS_ApplyUITheme.request";
 
+        /// <summary>
+        /// Dil sistemi (LocalizedText / dil seçimi) eklendikten sonraki sürüm için istek dosyası. Eski derlenmiş kod
+        /// bu dosyayı tanımadığı için, yalnızca yeni kod derlendikten sonra tüketilir.
+        /// </summary>
+        private const string LocalizationRunOnceRequestFile = "Temp/RTS_ApplyUITheme_Localization.request";
+
         [InitializeOnLoadMethod]
         private static void RegisterRunOnce()
         {
@@ -40,13 +46,21 @@ namespace RTS.EditorTools
 
         private static void TryRunOnceRequest()
         {
-            if (!File.Exists(RunOnceRequestFile)) return;
-            if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
+            bool requested = File.Exists(RunOnceRequestFile) || File.Exists(LocalizationRunOnceRequestFile);
+            if (!requested) return;
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
+                return; // Play modundan çıkınca (EnteredEditMode) tekrar denenir
+            }
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+            {
+                // Derleme / içe aktarma bitince tekrar dene (istek kaybolmasın)
+                EditorApplication.delayCall += TryRunOnceRequest;
                 return;
             }
 
-            File.Delete(RunOnceRequestFile);
+            if (File.Exists(RunOnceRequestFile)) File.Delete(RunOnceRequestFile);
+            if (File.Exists(LocalizationRunOnceRequestFile)) File.Delete(LocalizationRunOnceRequestFile);
             ApplyThemeToScenesAndPrefabs();
         }
 

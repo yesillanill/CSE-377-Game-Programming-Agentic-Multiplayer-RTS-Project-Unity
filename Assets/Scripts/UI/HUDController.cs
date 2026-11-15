@@ -4,6 +4,7 @@ using RTS.Buildings;
 using RTS.Combat;
 using RTS.Core;
 using RTS.Fog;
+using RTS.Localization;
 using RTS.Networking;
 using RTS.Resources;
 using RTS.Units;
@@ -27,10 +28,6 @@ namespace RTS.UI
         [SerializeField] private TMP_Text goldValueText;
         [SerializeField] private TMP_Text popValueText;
         [SerializeField] private TMP_Text techStatusText;
-
-        [Header("Aktif Oyun Modu Etiketi (Kapatılabilir)")]
-        [SerializeField] private bool showModeLabelInHud = true;
-        [SerializeField] private TMP_Text modeStatusText;
 
         [Header("Alt Panel - Seçim Bilgisi (SelectionInfo)")]
         [SerializeField] private GameObject selectionInfoRoot;
@@ -73,6 +70,15 @@ namespace RTS.UI
         // Portre artık takım rengiyle boyanmaz; takım rengi bu çerçeveye uygulanır.
         private Image portraitFrame;
 
+        // Dil değiştiğinde ekrandaki dinamik metinleri yeniden yazabilmek için son durumlar (İngilizce / ham veri)
+        private string lastToastMessage;
+        private bool hasMatchResult;
+        private bool lastMatchLocalWinner;
+        private string lastMatchTitle;
+        private bool hasResearchProgress;
+        private TechType lastResearchTech;
+        private float lastResearchProgress;
+
         private void Awake()
         {
             Instance = this;
@@ -101,7 +107,6 @@ namespace RTS.UI
                 ? new List<ISelectable>(SelectionManager.Instance.CurrentSelection)
                 : new List<ISelectable>());
             RefreshTechBadge();
-            RefreshModeBadge();
             RefreshThemeHudIcons();
         }
 
@@ -152,6 +157,7 @@ namespace RTS.UI
             GameCommands.OnActionRejected += ShowWarningToast;
             Mine.OnMineStateChanged += HandleMineStateChanged;
             DefenseTower.OnTowerStateChanged += HandleTowerStateChanged;
+            Loc.LanguageChanged += HandleLanguageChanged;
         }
 
         private void UnsubscribeEvents()
@@ -188,7 +194,42 @@ namespace RTS.UI
             GameCommands.OnActionRejected -= ShowWarningToast;
             Mine.OnMineStateChanged -= HandleMineStateChanged;
             DefenseTower.OnTowerStateChanged -= HandleTowerStateChanged;
+            Loc.LanguageChanged -= HandleLanguageChanged;
             UnbindPrimarySelectedEvents();
+        }
+
+        /// <summary>
+        /// Dil değişti (oyun sürerken ayarlardan): seçim paneli, komut butonları, üst bar rozetleri,
+        /// açık uyarı mesajı ve maç sonu paneli etkin dilde anında yeniden yazılır.
+        /// </summary>
+        private void HandleLanguageChanged()
+        {
+            if (SelectionManager.Instance != null)
+            {
+                RefreshSelectionUI(new List<ISelectable>(SelectionManager.Instance.CurrentSelection));
+            }
+
+            if (hasResearchProgress && ResearchManager.Instance != null && ResearchManager.Instance.IsResearching)
+            {
+                HandleResearchProgress(lastResearchTech, lastResearchProgress);
+            }
+            else
+            {
+                RefreshTechBadge();
+            }
+
+            WireMatchResultButtonLabels();
+            RefreshPlayAgainButton();
+
+            if (hasMatchResult)
+            {
+                ApplyMatchResultText();
+            }
+
+            if (toastCoroutine != null && warningToastText != null && !string.IsNullOrEmpty(lastToastMessage))
+            {
+                warningToastText.text = Loc.T(lastToastMessage);
+            }
         }
 
         private void HandleResourcesChanged(int wood, int food, int gold)
@@ -212,6 +253,7 @@ namespace RTS.UI
                 string effect = UpgradeCatalog.TryGetTier(techType, out UpgradeLine line, out int level)
                     ? " " + UpgradeCatalog.GetEffectDescription(line, level) + "."
                     : string.Empty;
+                // Mesaj İngilizce kurulur; uyarı kutusu etkin dile çevirir (dil değişirse yeniden çevrilir)
                 ShowWarningToast($"{techName} completed!{effect}");
                 if (SelectionManager.Instance != null)
                 {
@@ -235,9 +277,13 @@ namespace RTS.UI
         {
             if (techStatusText != null && ResearchManager.Instance != null && ResearchManager.Instance.IsResearching)
             {
+                hasResearchProgress = true;
+                lastResearchTech = techType;
+                lastResearchProgress = progress;
+
                 int pct = Mathf.RoundToInt(progress * 100f);
                 string techName = UpgradeCatalog.GetTechDisplayName(GameModeController.CurrentModeType, techType);
-                techStatusText.text = $"Researching: {techName} ({pct}%)";
+                Loc.SetText(techStatusText, Loc.F("Researching: {0} ({1}%)", Loc.T(techName), pct));
             }
         }
 
@@ -254,38 +300,18 @@ namespace RTS.UI
             if (ResearchManager.Instance.IsResearching)
                 return; // İlerleme metni HandleResearchProgress tarafından yazılır
 
+            hasResearchProgress = false;
+
             // Mevcut silah ve zırh kademesi (örn. "Weapons: Copper  |  Armor: None")
             int localId = ResourceManager.LocalPlayerActorNumber;
             GameMode mode = GameModeController.CurrentModeType;
             int weaponLevel = ResearchManager.Instance.GetWeaponLevel(localId);
             int armorLevel = ResearchManager.Instance.GetArmorLevel(localId);
             int wallLevel = ResearchManager.Instance.GetUpgradeLevel(localId, UpgradeLine.Wall);
-            techStatusText.text =
-                $"Weapons: {UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Weapon, weaponLevel)}  |  " +
-                $"Armor: {UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Armor, armorLevel)}  |  " +
-                $"Walls: {UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Wall, wallLevel)}";
-        }
-
-        public void SetShowModeLabel(bool show)
-        {
-            showModeLabelInHud = show;
-            RefreshModeBadge();
-        }
-
-        public void RefreshModeBadge()
-        {
-            if (modeStatusText == null)
-                return;
-
-            modeStatusText.gameObject.SetActive(showModeLabelInHud);
-            if (!showModeLabelInHud)
-                return;
-
-            GameModeData modeData = GameModeController.CurrentModeData;
-            string modeName = modeData != null && !string.IsNullOrWhiteSpace(modeData.displayName)
-                ? modeData.displayName
-                : GameModeRegistry.GetDisplayName(GameModeController.CurrentModeType);
-            modeStatusText.text = $"Mode: {modeName}";
+            Loc.SetText(techStatusText, Loc.F("Weapons: {0}  |  Armor: {1}  |  Walls: {2}",
+                Loc.TMaterial(UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Weapon, weaponLevel)),
+                Loc.TMaterial(UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Armor, armorLevel)),
+                Loc.TMaterial(UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Wall, wallLevel))));
         }
 
         public void RefreshThemeHudIcons()
@@ -370,11 +396,11 @@ namespace RTS.UI
             {
                 if (selectionNameText != null)
                 {
-                    selectionNameText.text = $"<color=#{ColorUtility.ToHtmlStringRGB(UITheme.TextMuted)}>No Selection</color>";
+                    selectionNameText.text = $"<color=#{ColorUtility.ToHtmlStringRGB(UITheme.TextMuted)}>{Loc.T("No Selection")}</color>";
                 }
                 if (selectionStatsText != null)
                 {
-                    selectionStatsText.text = $"<color=#{ColorUtility.ToHtmlStringRGB(UITheme.TextMuted)}><i>Click a unit or drag to select a group.</i></color>";
+                    selectionStatsText.text = $"<color=#{ColorUtility.ToHtmlStringRGB(UITheme.TextMuted)}><i>{Loc.T("Click a unit or drag to select a group.")}</i></color>";
                 }
                 if (portraitImage != null) portraitImage.enabled = false;
                 if (portraitFrame != null) portraitFrame.color = UITheme.BorderStrong;
@@ -425,7 +451,8 @@ namespace RTS.UI
             if (primarySelected is Unit u)
             {
                 u.OnDamaged -= OnPrimaryUnitDamaged;
-                WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+                // Birim bu arada yok edilmiş olabilir (ör. Play modundan çıkarken); yok edilmiş objede GetComponent hata verir
+                WorkerGatherer wg = u != null ? u.GetComponent<WorkerGatherer>() : null;
                 if (wg != null)
                 {
                     wg.OnGatherStateChanged -= OnPrimaryWorkerGatherChanged;
@@ -562,10 +589,10 @@ namespace RTS.UI
             string muted = ColorUtility.ToHtmlStringRGB(UITheme.TextMuted);
             string accent = ColorUtility.ToHtmlStringRGB(UITheme.Accent);
 
-            string details = $"HP: {sel.CurrentHealth}/{sel.MaxHealth}";
+            // Satırlar etkin dilde kurulur (dil değişince HandleLanguageChanged paneli baştan yazar)
             List<string> lines = new List<string>(4)
             {
-                $"<color=#{muted}>HP</color>  {sel.CurrentHealth} / {sel.MaxHealth}"
+                $"<color=#{muted}>{Loc.T("HP")}</color>  {sel.CurrentHealth} / {sel.MaxHealth}"
             };
 
             if (sel is Unit u && u.Data != null)
@@ -576,8 +603,7 @@ namespace RTS.UI
                     ? ResearchManager.Instance.GetDamageMultiplier(u.OwnerId, u.Data)
                     : 1f;
                 int effectiveDmg = UnitCombat.CalculateFinalDamage(u.Data, UnitType.None, weaponMult);
-                details += $" | Dmg: {effectiveDmg} | Spd: {u.Data.moveSpeed}";
-                lines[0] += $"     <color=#{muted}>DMG</color>  {effectiveDmg}     <color=#{muted}>SPD</color>  {u.Data.moveSpeed}";
+                lines[0] += $"     <color=#{muted}>{Loc.T("DMG")}</color>  {effectiveDmg}     <color=#{muted}>{Loc.T("SPD")}</color>  {u.Data.moveSpeed}";
 
                 if (ownUnit && ResearchManager.Instance != null && UpgradeCatalog.AppliesTo(u.Data))
                 {
@@ -585,17 +611,15 @@ namespace RTS.UI
                     int weaponLevel = ResearchManager.Instance.GetWeaponLevel(u.OwnerId);
                     int armorLevel = ResearchManager.Instance.GetArmorLevel(u.OwnerId);
                     int armorPct = Mathf.RoundToInt(UpgradeCatalog.GetArmorDamageReduction(armorLevel) * 100f);
-                    string weaponName = UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Weapon, weaponLevel);
-                    string armorName = UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Armor, armorLevel);
-                    details += $" | Weapon: {weaponName} | Armor: {armorName}";
-                    lines.Add($"<color=#{muted}>WEAPON</color>  {weaponName}     <color=#{muted}>ARMOR</color>  {armorName}" +
+                    string weaponName = Loc.TMaterial(UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Weapon, weaponLevel));
+                    string armorName = Loc.TMaterial(UpgradeCatalog.GetMaterialName(mode, UpgradeLine.Armor, armorLevel));
+                    lines.Add($"<color=#{muted}>{Loc.T("WEAPON")}</color>  {weaponName}     <color=#{muted}>{Loc.T("ARMOR")}</color>  {armorName}" +
                               (armorPct > 0 ? $" <color=#{muted}>(-{armorPct}%)</color>" : string.Empty));
                 }
 
-                string counterLabel = GetCounterLabel(u.Data, GameModeController.CurrentTheme);
+                string counterLabel = Loc.T(GetCounterLabel(u.Data, GameModeController.CurrentTheme));
                 if (!string.IsNullOrEmpty(counterLabel))
                 {
-                    details += $" | {counterLabel}";
                     lines.Add($"<color=#{accent}>{counterLabel}</color>");
                 }
 
@@ -603,18 +627,19 @@ namespace RTS.UI
                 if (DefenseTowerRules.IsRocketTank(u.Data))
                 {
                     int rocketDmg = Mathf.Max(1, Mathf.RoundToInt(effectiveDmg * DefenseTowerRules.TankRocketDamageMultiplier));
-                    details += $" | Rocket: {rocketDmg} / {DefenseTowerRules.TankRocketCooldown:0.#}s";
-                    lines.Add($"<color=#{muted}>ROCKET</color>  {rocketDmg} dmg     <color=#{muted}>RELOAD</color>  {DefenseTowerRules.TankRocketCooldown:0.#}s     <color=#{muted}>RANGE</color>  {DefenseTowerRules.TankRocketRange:0.#}");
+                    string sec = Loc.Pick("s", " sn");
+                    lines.Add($"<color=#{muted}>{Loc.T("ROCKET")}</color>  {Loc.F("{0} dmg", rocketDmg)}     " +
+                              $"<color=#{muted}>{Loc.T("RELOAD")}</color>  {DefenseTowerRules.TankRocketCooldown:0.#}{sec}     " +
+                              $"<color=#{muted}>{Loc.T("RANGE")}</color>  {DefenseTowerRules.TankRocketRange:0.#}");
                 }
 
                 // Kuleye görevlendirilen asker (kuleye giderken seçilebilir)
                 DefenseTower assignedTower = u.IsMine ? DefenseTower.FindTowerAssignedTo(u) : null;
                 if (assignedTower != null)
                 {
-                    string towerState = assignedTower.GetSoldierStatusText();
+                    string towerState = Loc.T(assignedTower.GetSoldierStatusText());
                     if (!string.IsNullOrEmpty(towerState))
                     {
-                        details += $" | {towerState}";
                         lines.Add($"<color=#{accent}>{towerState}</color>");
                     }
                 }
@@ -623,27 +648,23 @@ namespace RTS.UI
                 if (wg != null && wg.IsFirefighting)
                 {
                     string fireHex = ColorUtility.ToHtmlStringRGB(DisasterPopup.FireBorderColor);
-                    string fireState = wg.IsExtinguishing ? "Extinguishing fire" : "Running to the fire";
-                    details += $" | {fireState}";
+                    string fireState = Loc.T(wg.IsExtinguishing ? "Extinguishing fire" : "Running to the fire");
                     lines.Add($"<color=#{fireHex}>{fireState}</color>");
                 }
                 else if (wg != null && wg.IsMining)
                 {
                     string goldHex = ColorUtility.ToHtmlStringRGB(UITheme.Gold);
-                    string mineState = wg.MiningStatusText;
-                    details += $" | {mineState}";
+                    string mineState = Loc.T(wg.MiningStatusText);
                     lines.Add($"<color=#{goldHex}>{mineState}</color>");
                 }
                 else if (wg != null && wg.IsFarming)
                 {
-                    string farmState = wg.FarmingStatusText;
-                    details += $" | {farmState}";
-                    lines.Add(farmState);
+                    lines.Add(Loc.T(wg.FarmingStatusText));
                 }
                 else if (wg != null && wg.IsActivelyGathering)
                 {
-                    details += $" | Gathering {wg.ActiveResourceType} ({wg.CarriedAmount}/{wg.MaxCapacity})";
-                    lines.Add($"Gathering {wg.ActiveResourceType}  <color=#{muted}>({wg.CarriedAmount}/{wg.MaxCapacity})</color>");
+                    string resourceName = Loc.T(wg.ActiveResourceType.ToString());
+                    lines.Add($"{Loc.F("Gathering {0}", resourceName)}  <color=#{muted}>({wg.CarriedAmount}/{wg.MaxCapacity})</color>");
                 }
 
                 // Farklı türlerden birlikte taşınan yük (Town Center'da hepsi birlikte bırakılır)
@@ -656,11 +677,11 @@ namespace RTS.UI
                     {
                         int amt = wg.GetCarriedAmount(rt);
                         if (amt <= 0) continue;
-                        carry += (carry.Length > 0 ? ", " : "") + $"{amt} {rt}";
+                        carry += (carry.Length > 0 ? ", " : "") + $"{amt} {Loc.T(rt.ToString())}";
                     }
                     if (carry.Length > 0)
                     {
-                        lines.Add($"<color=#{muted}>Carrying: {carry}</color>");
+                        lines.Add($"<color=#{muted}>{Loc.F("Carrying: {0}", carry)}</color>");
                     }
                 }
             }
@@ -669,40 +690,37 @@ namespace RTS.UI
                 if (b.IsOnFire)
                 {
                     string fireHex = ColorUtility.ToHtmlStringRGB(DisasterPopup.FireBorderColor);
-                    details += " | ON FIRE";
-                    lines.Add($"<color=#{fireHex}>On fire!</color>");
+                    lines.Add($"<color=#{fireHex}>{Loc.T("On fire!")}</color>");
                 }
 
                 if (!b.IsConstructed)
                 {
                     int pct = Mathf.RoundToInt(b.ConstructionProgress * 100f);
-                    details += $" | Building: {pct}%";
-                    lines.Add($"<color=#{accent}>Under construction</color>  {pct}%");
+                    lines.Add($"<color=#{accent}>{Loc.T("Under construction")}</color>  {pct}%");
                 }
                 else if (b.TrainingQueue.Count > 0)
                 {
-                    details += $" | Queue: {b.TrainingQueue.Count}/{Building.MaxTrainingQueueSize}";
-                    lines.Add($"<color=#{muted}>Training queue</color>  {b.TrainingQueue.Count} / {Building.MaxTrainingQueueSize}");
+                    lines.Add($"<color=#{muted}>{Loc.T("Training queue")}</color>  {b.TrainingQueue.Count} / {Building.MaxTrainingQueueSize}");
                 }
 
                 Mine mine = b.IsConstructed ? Mine.FromBuilding(b) : null;
                 if (mine != null)
                 {
                     string goldHex = ColorUtility.ToHtmlStringRGB(UITheme.Gold);
-                    string workerLine = $"<color=#{muted}>WORKER</color>  {mine.WorkerCount} / {MineRules.MaxWorkers}";
-                    string rateText = $"+{MineRules.GoldPerCycle} gold / {MineRules.CycleSeconds:0.#}s";
-                    details += $" | Worker: {mine.WorkerCount}/{MineRules.MaxWorkers}";
+                    string workerLine = $"<color=#{muted}>{Loc.T("WORKER")}</color>  {mine.WorkerCount} / {MineRules.MaxWorkers}";
+                    string rateText = Loc.F("+{0} gold / {1}s", MineRules.GoldPerCycle,
+                        MineRules.CycleSeconds.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture));
 
                     switch (mine.WorkerState)
                     {
                         case MineWorkerState.Working:
-                            lines.Add($"{workerLine}     <color=#{goldHex}>Producing {rateText}</color>");
+                            lines.Add($"{workerLine}     <color=#{goldHex}>{Loc.F("Producing {0}", rateText)}</color>");
                             break;
                         case MineWorkerState.Assigned:
-                            lines.Add($"{workerLine}     <color=#{accent}>Worker on the way</color>");
+                            lines.Add($"{workerLine}     <color=#{accent}>{Loc.T("Worker on the way")}</color>");
                             break;
                         default:
-                            lines.Add($"{workerLine}     <color=#{muted}>Idle - assign a worker ({rateText})</color>");
+                            lines.Add($"{workerLine}     <color=#{muted}>{Loc.F("Idle - assign a worker ({0})", rateText)}</color>");
                             break;
                     }
                 }
@@ -711,12 +729,11 @@ namespace RTS.UI
                 if (wall != null)
                 {
                     GameMode wallMode = GameModeController.CurrentModeType;
-                    string material = WallRules.GetMaterialName(wallMode, wall.Tier);
-                    details += $" | Material: {material}";
+                    string material = Loc.TMaterial(WallRules.GetMaterialName(wallMode, wall.Tier));
                     string nextInfo = wall.Tier < WallRules.MaxLevel
-                        ? $"     <color=#{muted}>Next: {WallRules.GetMaterialName(wallMode, wall.Tier + 1)} ({WallRules.GetMaxHealth(wallMode, wall.Tier + 1)} HP)</color>"
-                        : $"     <color=#{muted}>MAX</color>";
-                    lines.Add($"<color=#{muted}>MATERIAL</color>  {material}  <color=#{muted}>({wall.Tier + 1}/{WallRules.TierCount})</color>" +
+                        ? $"     <color=#{muted}>{Loc.F("Next: {0} ({1} HP)", Loc.TMaterial(WallRules.GetMaterialName(wallMode, wall.Tier + 1)), WallRules.GetMaxHealth(wallMode, wall.Tier + 1))}</color>"
+                        : $"     <color=#{muted}>{Loc.T("MAX")}</color>";
+                    lines.Add($"<color=#{muted}>{Loc.T("MATERIAL")}</color>  {material}  <color=#{muted}>({wall.Tier + 1}/{WallRules.TierCount})</color>" +
                               (b.IsMine ? nextInfo : string.Empty));
                 }
 
@@ -724,47 +741,51 @@ namespace RTS.UI
                 if (tower != null)
                 {
                     GameMode mode = GameModeController.CurrentModeType;
-                    string shotName = mode == GameMode.SciFi ? "rocket" : "arrow";
-                    string statsText = $"{DefenseTowerRules.AttackDamage} dmg {shotName} / {DefenseTowerRules.AttackCooldown:0.#}s, range {DefenseTowerRules.AttackRange:0.#}";
+                    string shotName = Loc.T(mode == GameMode.SciFi ? "rocket" : "arrow");
+                    string statsText = Loc.F("{0} dmg {1} / {2}s, range {3}", DefenseTowerRules.AttackDamage, shotName,
+                        DefenseTowerRules.AttackCooldown.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture),
+                        DefenseTowerRules.AttackRange.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture));
 
                     if (b.IsConstructed)
                     {
-                        string soldierLine = $"<color=#{muted}>SOLDIER</color>  {tower.GarrisonCount} / {DefenseTowerRules.MaxGarrison}";
-                        details += $" | Soldier: {tower.GarrisonCount}/{DefenseTowerRules.MaxGarrison}";
+                        string soldierLine = $"<color=#{muted}>{Loc.T("SOLDIER")}</color>  {tower.GarrisonCount} / {DefenseTowerRules.MaxGarrison}";
 
                         switch (tower.GarrisonState)
                         {
                             case TowerGarrisonState.Manned:
-                                lines.Add($"{soldierLine}     <color=#{accent}>On duty - {statsText}</color>");
+                                lines.Add($"{soldierLine}     <color=#{accent}>{Loc.F("On duty - {0}", statsText)}</color>");
                                 break;
                             case TowerGarrisonState.Assigned:
-                                lines.Add($"{soldierLine}     <color=#{accent}>Soldier on the way</color>");
+                                lines.Add($"{soldierLine}     <color=#{accent}>{Loc.T("Soldier on the way")}</color>");
                                 break;
                             default:
-                                lines.Add($"{soldierLine}     <color=#{muted}>Unmanned - assign a {DefenseTowerRules.GetGarrisonUnitLabel(mode)}</color>");
+                                lines.Add($"{soldierLine}     <color=#{muted}>{Loc.F("Unmanned - assign a {0}", Loc.T(DefenseTowerRules.GetGarrisonUnitLabel(mode)))}</color>");
                                 break;
                         }
                     }
 
                     // Kuleye yalnızca belirli birim saldırabilir (Medieval: Archer, Sci-Fi: Tank)
-                    lines.Add($"<color=#{muted}>{DefenseTowerRules.GetAttackRestrictionMessage(mode).TrimEnd('!')}</color>");
+                    lines.Add($"<color=#{muted}>{Loc.T(DefenseTowerRules.GetAttackRestrictionMessage(mode)).TrimEnd('!')}</color>");
                 }
             }
 
+            string shownName = Loc.T(sel.DisplayName);
             if (selectionStatsText != null)
             {
                 if (selectionNameText != null)
                 {
                     string extra = currentSelectionCount > 1
-                        ? $"  <size=70%><color=#{muted}>+{currentSelectionCount - 1} more</color></size>"
+                        ? $"  <size=70%><color=#{muted}>{Loc.F("+{0} more", currentSelectionCount - 1)}</color></size>"
                         : string.Empty;
-                    selectionNameText.text = $"<noparse>{sel.DisplayName}</noparse>{extra}";
+                    selectionNameText.text = $"<noparse>{shownName}</noparse>{extra}";
                 }
                 selectionStatsText.text = string.Join("\n", lines);
             }
             else if (selectionNameText != null)
             {
-                selectionNameText.text = $"{sel.DisplayName} ({details})";
+                // İstatistik alanı olmayan eski HUD: tüm satırlar tek satırda, renk etiketleri olmadan
+                string details = System.Text.RegularExpressions.Regex.Replace(string.Join(" | ", lines), "<[^>]+>", string.Empty);
+                selectionNameText.text = $"{shownName} ({details})";
             }
         }
 
@@ -781,7 +802,8 @@ namespace RTS.UI
                 go.transform.SetParent(multiSelectGrid, false);
             }
 
-            string shortLabel = item.DisplayName.Length > 3 ? item.DisplayName.Substring(0, 3) : item.DisplayName;
+            string localizedName = Loc.T(item.DisplayName) ?? string.Empty;
+            string shortLabel = localizedName.Length > 3 ? localizedName.Substring(0, 3) : localizedName;
             // Birim görseli beyaz (orijinal renkleriyle) gösterilir, takım rengi çerçeveye uygulanır
             HUDStyler.SetUnitIconData(go, item.Icon, TeamColorHelper.GetColor(item.OwnerId), shortLabel);
 
@@ -810,15 +832,15 @@ namespace RTS.UI
             {
                 // İnşa butonları: isim aktif temadan, maliyet BuildingData'dan okunur (kodda sabit fiyat tutulmaz).
                 // Silah / zırh araştırma binası: Medieval'da Blacksmith, Sci-Fi'da Tech Lab.
-                CreateBuildButton(BuildingType.House, "House", "30W");
-                CreateBuildButton(BuildingType.Barracks, "Barracks", "100W");
-                CreateBuildButton(BuildingType.Stable, "Stable", "120W 20G");
-                CreateBuildButton(BuildingType.Blacksmith, "Blacksmith", "120W 40G");
+                CreateBuildButton(BuildingType.House, "House", 30, 0, 0);
+                CreateBuildButton(BuildingType.Barracks, "Barracks", 100, 0, 0);
+                CreateBuildButton(BuildingType.Stable, "Stable", 120, 0, 20);
+                CreateBuildButton(BuildingType.Blacksmith, "Blacksmith", 120, 0, 40);
                 // Maden yalnızca altınla kurulur (Medieval: Mine, Sci-Fi: Gold Refinery)
-                CreateBuildButton(BuildingType.Mine, "Mine", $"{MineRules.DefaultGoldCost}G");
+                CreateBuildButton(BuildingType.Mine, "Mine", 0, 0, MineRules.DefaultGoldCost);
                 // Savunma kulesi yalnızca altınla kurulur (Medieval: Archer Tower, Sci-Fi: Rocket Turret)
                 CreateBuildButton(BuildingType.DefenseTower, DefenseTowerRules.GetDefaultDisplayName(GameModeController.CurrentModeType),
-                    $"{DefenseTowerRules.DefaultGoldCost}G");
+                    0, 0, DefenseTowerRules.DefaultGoldCost);
                 // Duvar: güncel malzemeyle (Wood / Stone / Brick, Cement / Iron / Obsidian) çizilir, maliyet hep aynıdır
                 CreateWallButton();
                 CreateFarmButton();
@@ -835,9 +857,9 @@ namespace RTS.UI
                     {
                         UnitType uType = b.Data.trainableUnits[i];
                         UnitData uData = ResourceManager.Instance != null ? ResourceManager.Instance.GetUnitData(uType) : null;
-                        string unitDisplayName = activeTheme != null
+                        string unitDisplayName = Loc.T(activeTheme != null
                             ? (uData != null ? activeTheme.GetUnitDisplayName(uData) : activeTheme.GetUnitDisplayName(uType, uType.ToString()))
-                            : (uData != null && !string.IsNullOrWhiteSpace(uData.unitName) ? uData.unitName : uType.ToString());
+                            : (uData != null && !string.IsNullOrWhiteSpace(uData.unitName) ? uData.unitName : uType.ToString()));
                         string costStr = uData != null ? FormatCostShort(uData.woodCost, uData.foodCost, uData.goldCost) : "";
                         string btnTitle = $"{unitDisplayName}\n({costStr})";
 
@@ -885,10 +907,10 @@ namespace RTS.UI
                                            ResearchManager.Instance.HasTech(b.OwnerId, tType);
 
                         TechData tData = ResourceManager.Instance != null ? ResourceManager.Instance.GetTechData(tType) : null;
-                        string techTitle = tData != null && !string.IsNullOrWhiteSpace(tData.techName) ? tData.techName : tType.ToString();
+                        string techTitle = Loc.T(tData != null && !string.IsNullOrWhiteSpace(tData.techName) ? tData.techName : tType.ToString());
                         string techCost = tData != null ? FormatCostShort(tData.woodCost, tData.foodCost, tData.goldCost) : string.Empty;
                         string label = alreadyDone
-                            ? $"{techTitle}\n(Done)"
+                            ? $"{techTitle}\n({Loc.T("Done")})"
                             : $"{techTitle}\n({techCost})";
 
                         Building capturedBuilding = b;
@@ -916,19 +938,19 @@ namespace RTS.UI
             GameMode mode = GameModeController.CurrentModeType;
             int currentLevel = rm != null ? rm.GetUpgradeLevel(building.OwnerId, line) : 0;
             int maxLevel = UpgradeCatalog.GetMaxLevel(line);
-            string lineName = UpgradeCatalog.GetLineName(line);
+            string lineName = Loc.T(UpgradeCatalog.GetLineName(line));
 
             if (currentLevel >= maxLevel)
             {
-                string maxName = UpgradeCatalog.GetMaterialName(mode, line, currentLevel);
-                Button maxBtn = CreateCommandButton($"{maxName}\n{lineName}\nMAX", () => { });
+                string maxName = Loc.TMaterial(UpgradeCatalog.GetMaterialName(mode, line, currentLevel));
+                Button maxBtn = CreateCommandButton($"{maxName}\n{lineName}\n{Loc.T("MAX")}", () => { });
                 if (maxBtn != null) maxBtn.interactable = false;
                 return;
             }
 
             int nextLevel = currentLevel + 1;
             TechType nextTech = UpgradeCatalog.GetTech(line, nextLevel);
-            string nextName = UpgradeCatalog.GetMaterialName(mode, line, nextLevel);
+            string nextName = Loc.TMaterial(UpgradeCatalog.GetMaterialName(mode, line, nextLevel));
 
             bool busy = rm != null && rm.IsResearching;
             bool isResearchingThis = busy && rm.ActiveTech == nextTech;
@@ -936,11 +958,11 @@ namespace RTS.UI
             string status;
             if (isResearchingThis)
             {
-                status = "Researching...";
+                status = Loc.T("Researching...");
             }
             else if (busy)
             {
-                status = "Busy";
+                status = Loc.T("Busy");
             }
             else
             {
@@ -976,15 +998,15 @@ namespace RTS.UI
             Mine capturedMine = mine;
             if (mine.HasWorker)
             {
-                string state = mine.WorkerState == MineWorkerState.Working ? "Mining" : "On the way";
-                CreateCommandButton($"Remove Worker\n({state})", () =>
+                string state = Loc.T(mine.WorkerState == MineWorkerState.Working ? "Mining" : "On the way");
+                CreateCommandButton($"{Loc.T("Remove Worker")}\n({state})", () =>
                 {
                     GameCommands.RequestRemoveMineWorker(capturedMine);
                 });
             }
             else
             {
-                CreateCommandButton($"Assign Worker\n({MineRules.MaxWorkers} slot)", () =>
+                CreateCommandButton($"{Loc.T("Assign Worker")}\n({Loc.F("{0} slot", MineRules.MaxWorkers)})", () =>
                 {
                     GameCommands.RequestAssignWorkerToMine(capturedMine);
                 });
@@ -1000,16 +1022,16 @@ namespace RTS.UI
             DefenseTower capturedTower = tower;
             if (tower.HasSoldier)
             {
-                string state = tower.IsManned ? "On duty" : "On the way";
-                CreateCommandButton($"Remove Soldier\n({state})", () =>
+                string state = Loc.T(tower.IsManned ? "On duty" : "On the way");
+                CreateCommandButton($"{Loc.T("Remove Soldier")}\n({state})", () =>
                 {
                     GameCommands.RequestRemoveTowerSoldier(capturedTower);
                 });
             }
             else
             {
-                string who = DefenseTowerRules.GetGarrisonUnitLabel(GameModeController.CurrentModeType);
-                CreateCommandButton($"Assign Soldier\n({who})", () =>
+                string who = Loc.T(DefenseTowerRules.GetGarrisonUnitLabel(GameModeController.CurrentModeType));
+                CreateCommandButton($"{Loc.T("Assign Soldier")}\n({who})", () =>
                 {
                     GameCommands.RequestAssignSoldierToTower(capturedTower);
                 });
@@ -1030,22 +1052,24 @@ namespace RTS.UI
             string cost = data != null
                 ? FormatCostShort(data.woodCost, data.foodCost, data.goldCost)
                 : FormatCostShort(WallRules.DefaultWoodCost, 0, 0);
-            if (string.IsNullOrEmpty(cost)) cost = "Free";
+            if (string.IsNullOrEmpty(cost)) cost = Loc.T("Free");
 
-            CreateCommandButton($"{WallRules.GetWallName(mode, level)}\n({cost})", () =>
+            CreateCommandButton($"{Loc.T(WallRules.GetWallName(mode, level))}\n({cost})", () =>
             {
                 if (CommandInput.Instance != null)
                     CommandInput.Instance.StartWallPlacement();
             });
         }
 
-        private void CreateBuildButton(BuildingType buildingType, string fallbackName, string fallbackCost)
+        private void CreateBuildButton(BuildingType buildingType, string fallbackName, int fallbackWood, int fallbackFood, int fallbackGold)
         {
             ThemeData activeTheme = GameModeController.CurrentTheme;
-            string displayName = activeTheme != null ? activeTheme.GetBuildingDisplayName(buildingType, fallbackName) : fallbackName;
+            string displayName = Loc.T(activeTheme != null ? activeTheme.GetBuildingDisplayName(buildingType, fallbackName) : fallbackName);
             BuildingData data = ResourceManager.Instance != null ? ResourceManager.Instance.GetBuildingData(buildingType) : null;
-            string cost = data != null ? FormatCostShort(data.woodCost, data.foodCost, data.goldCost) : fallbackCost;
-            if (string.IsNullOrEmpty(cost)) cost = "Free";
+            string cost = data != null
+                ? FormatCostShort(data.woodCost, data.foodCost, data.goldCost)
+                : FormatCostShort(fallbackWood, fallbackFood, fallbackGold);
+            if (string.IsNullOrEmpty(cost)) cost = Loc.T("Free");
 
             BuildingType captured = buildingType;
             CreateCommandButton($"{displayName}\n({cost})", () =>
@@ -1062,9 +1086,9 @@ namespace RTS.UI
         private void CreateFarmButton()
         {
             string cost = FormatCostShort(RTS.Farming.FarmManager.PlotWoodCost, 0, 0);
-            if (string.IsNullOrEmpty(cost)) cost = "Free";
+            if (string.IsNullOrEmpty(cost)) cost = Loc.T("Free");
 
-            CreateCommandButton($"{RTS.Farming.FarmManager.FarmDisplayName}\n({cost})", () =>
+            CreateCommandButton($"{Loc.T(RTS.Farming.FarmManager.FarmDisplayName)}\n({cost})", () =>
             {
                 if (CommandInput.Instance != null)
                     CommandInput.Instance.StartFarmPlacement();
@@ -1073,10 +1097,11 @@ namespace RTS.UI
 
         private string FormatCostShort(int w, int f, int g)
         {
+            // Kaynak kısaltmaları dile göre: EN Wood/Food/Gold = W/F/G, TR Odun/Yiyecek/Altın = O/Y/A
             List<string> parts = new List<string>(3);
-            if (w > 0) parts.Add($"{w}W");
-            if (f > 0) parts.Add($"{f}F");
-            if (g > 0) parts.Add($"{g}G");
+            if (w > 0) parts.Add(w + Loc.Pick("W", "O"));
+            if (f > 0) parts.Add(f + Loc.Pick("F", "Y"));
+            if (g > 0) parts.Add(g + Loc.Pick("G", "A"));
             return string.Join(" ", parts);
         }
 
@@ -1137,13 +1162,19 @@ namespace RTS.UI
             toastCoroutine = StartCoroutine(ToastRoutine(message));
         }
 
+        /// <summary>
+        /// Mesaj (doğrulayıcı / komut reddi gibi) İngilizce gelir ve burada etkin dile çevrilir;
+        /// açıkken dil değişirse <see cref="HandleLanguageChanged"/> yeniden çevirir.
+        /// </summary>
         private IEnumerator ToastRoutine(string message)
         {
+            lastToastMessage = message;
             warningToastText.gameObject.SetActive(true);
-            warningToastText.text = message;
+            warningToastText.text = Loc.T(message);
             yield return new WaitForSecondsRealtime(2.5f);
             warningToastText.text = string.Empty;
             warningToastText.gameObject.SetActive(false);
+            lastToastMessage = null;
             toastCoroutine = null;
         }
 
@@ -1154,9 +1185,20 @@ namespace RTS.UI
                 matchResultPanel.SetActive(true);
             }
 
+            hasMatchResult = true;
+            lastMatchLocalWinner = isLocalWinner;
+            lastMatchTitle = title;
+            ApplyMatchResultText();
+            RefreshPlayAgainButton();
+        }
+
+        /// <summary>Maç sonucu başlığını ("VICTORY!" / "DEFEAT!") etkin dilde ve sonuç rengiyle yazar.</summary>
+        private void ApplyMatchResultText()
+        {
+            bool isLocalWinner = lastMatchLocalWinner;
             if (matchResultText != null)
             {
-                matchResultText.text = title;
+                Loc.SetText(matchResultText, Loc.T(lastMatchTitle));
                 Color resultColor = isLocalWinner
                     ? UITheme.Lighten(UITheme.Success, 0.25f)
                     : UITheme.Lighten(UITheme.Danger, 0.15f);
@@ -1165,8 +1207,6 @@ namespace RTS.UI
                 matchResultText.colorGradient = new VertexGradient(
                     UITheme.Lighten(resultColor, 0.5f), UITheme.Lighten(resultColor, 0.5f), resultColor, resultColor);
             }
-
-            RefreshPlayAgainButton();
         }
 
         private void HandleRematchStateChanged(int votes, int needed)
@@ -1189,30 +1229,30 @@ namespace RTS.UI
             if (playAgainButton == null) return;
 
             MatchManager mm = MatchManager.Instance;
-            string label = "Play Again";
+            string label = Loc.T("Play Again");
             bool interactable = true;
 
             if (mm != null)
             {
                 if (!mm.CanRematch)
                 {
-                    label = "Opponent Left";
+                    label = Loc.T("Opponent Left");
                     interactable = false;
                 }
                 else if (mm.HasLocalPlayerVotedRematch)
                 {
-                    label = $"Waiting... ({mm.RematchVoteCount}/{mm.RematchVotesNeeded})";
+                    label = Loc.F("Waiting... ({0}/{1})", mm.RematchVoteCount, mm.RematchVotesNeeded);
                     interactable = false;
                 }
                 else if (mm.RematchVoteCount > 0)
                 {
-                    label = $"Accept Rematch ({mm.RematchVoteCount}/{mm.RematchVotesNeeded})";
+                    label = Loc.F("Accept Rematch ({0}/{1})", mm.RematchVoteCount, mm.RematchVotesNeeded);
                 }
             }
 
             playAgainButton.interactable = interactable;
             TMP_Text lbl = playAgainButton.GetComponentInChildren<TMP_Text>(true);
-            if (lbl != null) lbl.text = label;
+            Loc.SetText(lbl, label);
         }
 
         /// <summary>
@@ -1462,33 +1502,6 @@ namespace RTS.UI
                 if (techTr != null) techStatusText = techTr.GetComponent<TMP_Text>();
             }
 
-            if (modeStatusText == null)
-            {
-                Transform modeTr = FindDeepChild(root, "ModeStatusText");
-                if (modeTr != null)
-                {
-                    modeStatusText = modeTr.GetComponent<TMP_Text>();
-                }
-                else if (showModeLabelInHud && topBar != null)
-                {
-                    GameObject modeBadgeGo = new GameObject("ModeStatusText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-                    modeBadgeGo.transform.SetParent(topBar, false);
-                    RectTransform rt = modeBadgeGo.GetComponent<RectTransform>();
-                    rt.anchorMin = new Vector2(1f, 0.5f);
-                    rt.anchorMax = new Vector2(1f, 0.5f);
-                    rt.pivot = new Vector2(1f, 0.5f);
-                    rt.anchoredPosition = new Vector2(-115f, 0f);
-                    rt.sizeDelta = new Vector2(180f, 32f);
-
-                    TextMeshProUGUI tmp = modeBadgeGo.GetComponent<TextMeshProUGUI>();
-                    tmp.fontSize = 15f;
-                    tmp.alignment = TextAlignmentOptions.Right;
-                    tmp.color = new Color(0.85f, 0.92f, 1f, 0.9f);
-                    tmp.raycastTarget = false;
-                    modeStatusText = tmp;
-                }
-            }
-
             if (minimapRect == null)
             {
                 Transform mm = FindDeepChild(root, "Minimap");
@@ -1505,13 +1518,26 @@ namespace RTS.UI
             WireMatchResultAndPauseButtons(root);
         }
 
-        private void WireMatchResultAndPauseButtons(Transform root)
+        /// <summary>Maç sonu butonlarının sabit yazıları etkin dilde (Play Again durumu RefreshPlayAgainButton'da).</summary>
+        private void WireMatchResultButtonLabels()
         {
             if (playAgainButton != null)
             {
-                TMP_Text playAgainLbl = playAgainButton.GetComponentInChildren<TMP_Text>(true);
-                if (playAgainLbl != null) playAgainLbl.text = "Play Again";
+                Loc.SetText(playAgainButton.GetComponentInChildren<TMP_Text>(true), Loc.T("Play Again"));
+            }
 
+            if (mainMenuButton != null)
+            {
+                Loc.SetText(mainMenuButton.GetComponentInChildren<TMP_Text>(true), Loc.T("Main Menu"));
+            }
+        }
+
+        private void WireMatchResultAndPauseButtons(Transform root)
+        {
+            WireMatchResultButtonLabels();
+
+            if (playAgainButton != null)
+            {
                 ClearClickListeners(playAgainButton);
                 playAgainButton.onClick.AddListener(() =>
                 {
@@ -1521,9 +1547,6 @@ namespace RTS.UI
 
             if (mainMenuButton != null)
             {
-                TMP_Text mainMenuLbl = mainMenuButton.GetComponentInChildren<TMP_Text>(true);
-                if (mainMenuLbl != null) mainMenuLbl.text = "Main Menu";
-
                 ClearClickListeners(mainMenuButton);
                 mainMenuButton.onClick.AddListener(() =>
                 {

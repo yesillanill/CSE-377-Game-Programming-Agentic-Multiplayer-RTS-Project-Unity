@@ -1,4 +1,5 @@
 using RTS.Core;
+using RTS.Localization;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -37,6 +38,45 @@ namespace RTS.UI
             StyleSettingsPanel(UIStyler.FindDeep(canvasRoot, "SettingsPanel") as RectTransform, font);
             BuildStatisticsPanel(canvasRoot, font, woodIcon, foodIcon, goldIcon);
             StyleStatusText(canvasRoot);
+
+            // Sahnedeki tüm sabit metinlere çeviri bileşeni (LocalizedText) kalıcı olarak eklenir
+            LocalizedTextAttacher.Attach(canvasRoot);
+        }
+
+        // Oda kodu / gizlilik arayüzünün obje isimleri (LobbyManager bunlarla arar)
+        public const string VisibilityDropdownName = "VisibilityDropdown";
+        public const string JoinCodeGroupName = "JoinCodeGroup";
+        public const string RoomCodeInputName = "RoomCodeInput";
+        public const string JoinCodeButtonName = "JoinCodeButton";
+        public const string RoomCodeBadgeName = "RoomCodeBadge";
+        public const string RoomCodeTextName = "RoomCodeText";
+
+        /// <summary>Oda gizlilik açılır listesinin İngilizce seçenek anahtarları (0: Public, 1: Private).</summary>
+        public static readonly string[] VisibilityOptionKeys = { "Public", "Private" };
+
+        /// <summary>
+        /// Sadece Lobi ve Oda panellerini düzenler (oda kodu / Public-Private arayüzü dahil).
+        /// Sahne, editör aracıyla henüz yeniden temalanmamışsa LobbyManager bunu çalışma zamanında çağırır.
+        /// </summary>
+        public static void ApplyLobbyAndRoomPanels(Transform canvasRoot)
+        {
+            if (canvasRoot == null)
+                return;
+
+            Color previousAccent = UITheme.Accent;
+            UITheme.Accent = UITheme.Gold;
+            try
+            {
+                TMP_FontAsset font = FindFont(canvasRoot);
+                StyleLobbyPanel(UIStyler.FindDeep(canvasRoot, "LobbyPanel") as RectTransform, font);
+                StyleRoomPanel(UIStyler.FindDeep(canvasRoot, "RoomPanel") as RectTransform, font);
+                LocalizedTextAttacher.Attach(UIStyler.FindDeep(canvasRoot, "LobbyPanel"));
+                LocalizedTextAttacher.Attach(UIStyler.FindDeep(canvasRoot, "RoomPanel"));
+            }
+            finally
+            {
+                UITheme.Accent = previousAccent;
+            }
         }
 
         // =====================================================================
@@ -288,7 +328,7 @@ namespace RTS.UI
         {
             if (panel == null) return;
 
-            RectTransform card = UIStyler.CreateCard(panel, "LobbyCard", new Vector2(860f, 800f), new Vector2(0f, -6f));
+            RectTransform card = UIStyler.CreateCard(panel, "LobbyCard", new Vector2(860f, 880f), new Vector2(0f, -6f));
             card.SetAsFirstSibling();
 
             TextMeshProUGUI header = UIStyler.EnsureText(card, "Header", "Lobby", 40f, Color.white,
@@ -297,7 +337,7 @@ namespace RTS.UI
             UIStyler.ApplyHeadingGradient(header, UITheme.Accent);
             UIStyler.AddTextShadow(header);
 
-            TextMeshProUGUI sub = UIStyler.EnsureText(card, "SubHeader", "Create a new room or join an open one", 18f,
+            TextMeshProUGUI sub = UIStyler.EnsureText(card, "SubHeader", "Create a room, pick one from the list or join with a room code", 18f,
                 UITheme.TextSecondary, FontStyles.Normal, TextAlignmentOptions.Center, font);
             UIStyler.PlaceTop(sub.rectTransform, 88f, new Vector2(ContentWidth, 26f));
 
@@ -313,9 +353,12 @@ namespace RTS.UI
                 UIStyler.StyleInput(playerName, 22f);
             }
 
-            // --- Oda oluşturma satırı: [Oda adı][Mod][Oda Kur] ---
+            // --- Oda oluşturma satırı: [Oda adı][Mod][Public/Private][Oda Kur] ---
             TextMeshProUGUI createLabel = UIStyler.CreateSectionLabel(card, "CreateRoomLabel", "Create Room", font);
             UIStyler.PlaceTop(createLabel.rectTransform, 246f, new Vector2(ContentWidth, 20f));
+
+            TMP_InputField roomNameTemplate = null;
+            Button createTemplate = null;
 
             Transform createGroup = UIStyler.FindDeep(panel, "CreateRoomGroup");
             if (createGroup != null)
@@ -323,38 +366,100 @@ namespace RTS.UI
                 UIStyler.Reparent(createGroup, card);
                 UIStyler.PlaceTop((RectTransform)createGroup, 272f, new Vector2(ContentWidth, 52f));
 
+                Vector2 left = new Vector2(0f, 0.5f);
+
                 TMP_InputField roomName = FindComponent<TMP_InputField>(createGroup, "RoomNameInput");
                 if (roomName != null)
                 {
-                    UIStyler.Place((RectTransform)roomName.transform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(396f, 52f));
+                    UIStyler.Place((RectTransform)roomName.transform, left, left, Vector2.zero, new Vector2(270f, 52f));
                     UIStyler.StyleInput(roomName, 20f);
+                    roomName.characterLimit = 24;
                     if (roomName.placeholder is TMP_Text ph) ph.text = "Room name (optional)";
+                    roomNameTemplate = roomName;
                 }
 
                 TMP_Dropdown mode = FindComponent<TMP_Dropdown>(createGroup, "ModeDropdown");
                 if (mode != null)
                 {
-                    UIStyler.Place((RectTransform)mode.transform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(408f, 0f), new Vector2(180f, 52f));
+                    UIStyler.Place((RectTransform)mode.transform, left, left, new Vector2(282f, 0f), new Vector2(160f, 52f));
                     UIStyler.StyleDropdown(mode, 19f, 40f);
+                }
+
+                // Public / Private seçimi: yoksa mod açılır listesi kopyalanarak üretilir (aynı yapı ve stil)
+                TMP_Dropdown visibility = FindComponent<TMP_Dropdown>(createGroup, VisibilityDropdownName);
+                if (visibility == null && mode != null)
+                {
+                    visibility = CloneSelectable(mode, createGroup, VisibilityDropdownName);
+                    visibility.onValueChanged = new TMP_Dropdown.DropdownEvent();
+                }
+                if (visibility != null)
+                {
+                    LocalizedDropdown.SetOptions(visibility, VisibilityOptionKeys, 0);
+                    UIStyler.Place((RectTransform)visibility.transform, left, left, new Vector2(454f, 0f), new Vector2(150f, 52f));
+                    UIStyler.StyleDropdown(visibility, 19f, 40f);
                 }
 
                 Button create = FindComponent<Button>(createGroup, "CreateButton");
                 if (create != null)
                 {
-                    UIStyler.Place((RectTransform)create.transform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), Vector2.zero, new Vector2(180f, 52f));
+                    UIStyler.Place((RectTransform)create.transform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), Vector2.zero, new Vector2(164f, 52f));
                     UIStyler.StyleButton(create, UIButtonStyle.Primary, 18f, UIStyler.RadiusMedium - 2);
+                    createTemplate = create;
                 }
             }
 
-            // --- Oda listesi ---
+            // --- Kodla katılma satırı: [4 haneli oda kodu][Katıl] ---
+            TextMeshProUGUI joinLabel = UIStyler.CreateSectionLabel(card, "JoinCodeLabel", "Join with Code", font);
+            UIStyler.PlaceTop(joinLabel.rectTransform, 352f, new Vector2(ContentWidth, 20f));
+
+            RectTransform joinGroup = UIStyler.EnsureRect(card, JoinCodeGroupName);
+            UIStyler.PlaceTop(joinGroup, 378f, new Vector2(ContentWidth, 52f));
+
+            TMP_InputField codeInput = FindComponent<TMP_InputField>(joinGroup, RoomCodeInputName);
+            if (codeInput == null && roomNameTemplate != null)
+            {
+                codeInput = CloneSelectable(roomNameTemplate, joinGroup, RoomCodeInputName);
+                codeInput.onValueChanged = new TMP_InputField.OnChangeEvent();
+                codeInput.onEndEdit = new TMP_InputField.SubmitEvent();
+                codeInput.onSubmit = new TMP_InputField.SubmitEvent();
+                codeInput.text = string.Empty;
+            }
+            if (codeInput != null)
+            {
+                UIStyler.Place((RectTransform)codeInput.transform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(604f, 52f));
+                UIStyler.StyleInput(codeInput, 20f);
+                codeInput.lineType = TMP_InputField.LineType.SingleLine;
+                codeInput.contentType = TMP_InputField.ContentType.Custom;
+                codeInput.inputType = TMP_InputField.InputType.Standard;
+                codeInput.keyboardType = TouchScreenKeyboardType.NumberPad;
+                codeInput.characterValidation = TMP_InputField.CharacterValidation.Digit;
+                codeInput.characterLimit = 4;
+                if (codeInput.placeholder is TMP_Text ph) ph.text = "Enter 4-digit room code";
+            }
+
+            Button joinCode = FindComponent<Button>(joinGroup, JoinCodeButtonName);
+            if (joinCode == null && createTemplate != null)
+            {
+                joinCode = CloneSelectable(createTemplate, joinGroup, JoinCodeButtonName);
+                joinCode.onClick = new Button.ButtonClickedEvent();
+            }
+            if (joinCode != null)
+            {
+                TMP_Text joinText = joinCode.GetComponentInChildren<TMP_Text>(true);
+                if (joinText != null) joinText.text = "Join";
+                UIStyler.Place((RectTransform)joinCode.transform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), Vector2.zero, new Vector2(164f, 52f));
+                UIStyler.StyleButton(joinCode, UIButtonStyle.Secondary, 18f, UIStyler.RadiusMedium - 2);
+            }
+
+            // --- Oda listesi (sadece Public odalar) ---
             TextMeshProUGUI roomsLabel = UIStyler.CreateSectionLabel(card, "RoomsLabel", "Open Rooms", font);
-            UIStyler.PlaceTop(roomsLabel.rectTransform, 352f, new Vector2(ContentWidth, 20f));
+            UIStyler.PlaceTop(roomsLabel.rectTransform, 458f, new Vector2(ContentWidth, 20f));
 
             ScrollRect scroll = FindComponent<ScrollRect>(panel, "RoomListScroll");
             if (scroll != null)
             {
                 UIStyler.Reparent(scroll.transform, card);
-                UIStyler.PlaceTop((RectTransform)scroll.transform, 378f, new Vector2(ContentWidth, 300f));
+                UIStyler.PlaceTop((RectTransform)scroll.transform, 484f, new Vector2(ContentWidth, 270f));
                 StyleRoomList(scroll);
 
                 TMP_Text noRooms = FindText(panel, "NoRoomsText");
@@ -376,9 +481,21 @@ namespace RTS.UI
                 UIStyler.StyleButton(back, UIButtonStyle.Ghost, 18f, UIStyler.RadiusMedium - 2);
             }
 
-            TextMeshProUGUI hint = UIStyler.EnsureText(card, "Hint", "Rooms hold 2 players  ·  The host picks the game mode", 15f,
+            TextMeshProUGUI hint = UIStyler.EnsureText(card, "Hint", "Rooms hold 2 players  ·  Private rooms can only be joined with their code", 15f,
                 UITheme.TextMuted, FontStyles.Italic, TextAlignmentOptions.MidlineRight, font);
-            UIStyler.Place(hint.rectTransform, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-40f, 48f), new Vector2(520f, 24f));
+            UIStyler.Place(hint.rectTransform, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-40f, 48f), new Vector2(560f, 24f));
+        }
+
+        /// <summary>
+        /// Var olan (stillendirilmiş) bir kontrolü kopyalayarak aynı yapıda yeni bir kontrol üretir.
+        /// Çağıran taraf kopyanın olay (event) dinleyicilerini sıfırlamalıdır.
+        /// </summary>
+        private static T CloneSelectable<T>(T template, Transform parent, string name) where T : Component
+        {
+            GameObject go = Object.Instantiate(template.gameObject, parent, false);
+            go.name = name;
+            go.SetActive(true);
+            return go.GetComponent<T>();
         }
 
         private static void StyleRoomList(ScrollRect scroll)
@@ -529,7 +646,7 @@ namespace RTS.UI
             if (modeText != null)
             {
                 Image badge = UIStyler.EnsureImage(card, "ModeBadge", UITheme.Rounded(17), UITheme.WithAlpha(UITheme.Accent, 0.13f));
-                UIStyler.PlaceTop(badge.rectTransform, 124f, new Vector2(280f, 34f));
+                UIStyler.PlaceTop(badge.rectTransform, 124f, new Vector2(250f, 34f), -133f);
                 Image badgeBorder = UIStyler.EnsureImage(badge.transform, "Border", UITheme.RoundedOutline(17, 1.5f), UITheme.WithAlpha(UITheme.Accent, 0.55f));
                 UIStyler.Stretch(badgeBorder.rectTransform);
 
@@ -539,8 +656,26 @@ namespace RTS.UI
                 modeText.alignment = TextAlignmentOptions.Center;
             }
 
-            RectTransform divider = UIStyler.CreateDivider(card, "Divider", 560f, false);
-            UIStyler.PlaceTop(divider, 178f, new Vector2(560f, 14f));
+            // Oda kodu rozeti (Örn: "CODE 4821 · PRIVATE"); oyuncular kodu buradan görüp paylaşır
+            Image codeBadge = UIStyler.EnsureImage(card, RoomCodeBadgeName, UITheme.Rounded(17), UITheme.WithAlpha(UITheme.TextSecondary, 0.10f));
+            UIStyler.PlaceTop(codeBadge.rectTransform, 124f, new Vector2(250f, 34f), 133f);
+            Image codeBorder = UIStyler.EnsureImage(codeBadge.transform, "Border", UITheme.RoundedOutline(17, 1.5f), UITheme.WithAlpha(UITheme.TextSecondary, 0.45f));
+            UIStyler.Stretch(codeBorder.rectTransform);
+
+            TMP_Text codeText = FindText(panel, RoomCodeTextName);
+            if (codeText == null)
+            {
+                codeText = UIStyler.EnsureText(codeBadge.transform, RoomCodeTextName, "Code: ----", 15f, UITheme.TextPrimary,
+                    FontStyles.Bold | FontStyles.UpperCase, TextAlignmentOptions.Center, font, 3f);
+            }
+            UIStyler.Reparent(codeText.transform, codeBadge.transform);
+            UIStyler.Stretch(codeText.rectTransform, 12f, 0f, 12f, 0f);
+            UIStyler.StyleText(codeText, 15f, UITheme.TextPrimary, FontStyles.Bold | FontStyles.UpperCase, 3f);
+            codeText.alignment = TextAlignmentOptions.Center;
+            codeText.richText = true;
+
+            // Rozetlerin altındaki sarı ayırıcı çizgi kullanılmıyor (önceden eklendiyse kaldırılır)
+            UIStyler.RemoveChild(card, "Divider");
 
             TextMeshProUGUI playersLabel = UIStyler.CreateSectionLabel(card, "PlayersLabel", "Players", font);
             UIStyler.PlaceTop(playersLabel.rectTransform, 204f, new Vector2(640f, 20f));
@@ -610,97 +745,239 @@ namespace RTS.UI
         public const string BrightnessValueName = "BrightnessValueText";
         public const string BrightnessResetButtonName = "BrightnessResetButton";
 
+        // Dil seçimi (English / Türkçe) obje isimleri (SettingsMenuController bunlarla arar)
+        public const string LanguageLabelName = "LanguageLabel";
+        public const string LanguageEnglishButtonName = "LanguageButton_EN";
+        public const string LanguageTurkishButtonName = "LanguageButton_TR";
+        public const string LanguageSelectedMarkerName = "Selected";
+        public const string LanguageFlagName = "Flag";
+        public const string EnglishFlagPath = "Assets/Art/Flags/GB_ENG.png";
+        public const string TurkishFlagPath = "Assets/Art/Flags/TR.png";
+
+        // Dil butonlarındaki adlar dilin kendi dilinde yazılır ve çevrilmez
+        private const string EnglishLanguageLabel = "English";
+        private const string TurkishLanguageLabel = "Türkçe";
+
         public static void StyleSettingsPanel(RectTransform panel, TMP_FontAsset font)
+        {
+            StyleSettingsPanel(panel, font, null, null);
+        }
+
+        /// <summary>
+        /// Ayarlar penceresini düzenler: Dil (bayraklı English / Türkçe butonları), Görüntü Modu, Müzik, Parlaklık.
+        /// Bayrak sprite'ları verilmezse editörde Assets/Art/Flags klasöründen yüklenir.
+        /// </summary>
+        public static void StyleSettingsPanel(RectTransform panel, TMP_FontAsset font, Sprite englishFlag, Sprite turkishFlag)
         {
             if (panel == null) return;
 
             Vector2 c = new Vector2(0.5f, 0.5f);
             const float rowWidth = 360f;
-            const float sideButtonWidth = 76f;
+            // Yan butonlar Türkçe yazılara ("KAPALI", "SIFIRLA") da yetecek genişlikte
+            const float sideButtonWidth = 96f;
             const float rowGap = 12f;
-            const float sliderWidth = rowWidth - sideButtonWidth - rowGap;            // 272
-            const float sliderX = -rowWidth * 0.5f + sliderWidth * 0.5f;             // -44
-            const float sideButtonX = rowWidth * 0.5f - sideButtonWidth * 0.5f;      // 142
+            const float sliderWidth = rowWidth - sideButtonWidth - rowGap;            // 252
+            const float sliderX = -rowWidth * 0.5f + sliderWidth * 0.5f;             // -54
+            const float sideButtonX = rowWidth * 0.5f - sideButtonWidth * 0.5f;      // 132
+            const float languageButtonWidth = (rowWidth - rowGap) * 0.5f;            // 174
 
-            RectTransform card = UIStyler.MakeModal(panel, new Vector2(460f, 520f));
+            RectTransform card = UIStyler.MakeModal(panel, new Vector2(460f, 610f));
 
             TMP_Text title = FindText(panel, "SettingsTitleText");
             if (title != null)
             {
-                UIStyler.Place(title.rectTransform, c, c, new Vector2(0f, 206f), new Vector2(400f, 44f));
+                UIStyler.Place(title.rectTransform, c, c, new Vector2(0f, 251f), new Vector2(400f, 44f));
                 UIStyler.StyleText(title, 30f, Color.white, FontStyles.Bold | FontStyles.UpperCase, 8f);
                 title.alignment = TextAlignmentOptions.Center;
                 UIStyler.ApplyHeadingGradient(title, UITheme.Accent);
                 UIStyler.AddTextShadow(title);
             }
 
-            RectTransform divider = UIStyler.CreateDivider(card, "Divider", 300f, true);
-            UIStyler.Place(divider, c, c, new Vector2(0f, 170f), new Vector2(300f, 14f));
+            // Başlık altındaki sarı ayırıcı çizgi kullanılmıyor (önceden eklendiyse kaldırılır)
+            UIStyler.RemoveChild(card, "Divider");
+
+            // ---- Dil: bayraklı iki buton (seçili olan vurgulu çerçeveyle gösterilir) ----
+            TextMeshProUGUI languageLabel = UIStyler.CreateSectionLabel(card, LanguageLabelName, "Language", font);
+            UIStyler.Place(languageLabel.rectTransform, c, c, new Vector2(0f, 173f), new Vector2(rowWidth, 20f));
+
+#if UNITY_EDITOR
+            if (englishFlag == null) englishFlag = LoadFlagSprite(EnglishFlagPath);
+            if (turkishFlag == null) turkishFlag = LoadFlagSprite(TurkishFlagPath);
+#endif
+            Button english = EnsureLanguageButton(card, LanguageEnglishButtonName, EnglishLanguageLabel, englishFlag, font);
+            UIStyler.Place((RectTransform)english.transform, c, c,
+                new Vector2(-rowWidth * 0.5f + languageButtonWidth * 0.5f, 131f), new Vector2(languageButtonWidth, 52f));
+
+            Button turkish = EnsureLanguageButton(card, LanguageTurkishButtonName, TurkishLanguageLabel, turkishFlag, font);
+            UIStyler.Place((RectTransform)turkish.transform, c, c,
+                new Vector2(rowWidth * 0.5f - languageButtonWidth * 0.5f, 131f), new Vector2(languageButtonWidth, 52f));
+
+            // Sahne varsayılan dil (English) seçili olarak kaydedilir; çalışma zamanında kayıtlı dile göre güncellenir
+            SetLanguageButtonSelected(english, true);
+            SetLanguageButtonSelected(turkish, false);
 
             // ---- Görüntü modu ----
             TextMeshProUGUI label = UIStyler.CreateSectionLabel(card, "DisplayModeLabel", "Display Mode", font);
-            UIStyler.Place(label.rectTransform, c, c, new Vector2(0f, 128f), new Vector2(rowWidth, 20f));
+            UIStyler.Place(label.rectTransform, c, c, new Vector2(0f, 83f), new Vector2(rowWidth, 20f));
 
-            // "Display Mode: ..." durum metni açılır liste ile aynı bilgiyi verdiği için gizlenir
-            TMP_Text status = FindText(panel, "ModeStatusText");
-            if (status != null) status.gameObject.SetActive(false);
+            // "Display Mode: ..." durum metni açılır liste ile aynı bilgiyi verdiği için tamamen kaldırılır.
+            // (Gizli bırakıldığında HUD'un üst bar mod etiketi aynı isim yüzünden yanlışlıkla buna bağlanıp onu görünür yapıyordu.)
+            Transform status = UIStyler.FindDeep(panel, "ModeStatusText");
+            if (status != null) UIStyler.RemoveChild(status.parent, status.name);
 
             TMP_Dropdown dd = FindComponent<TMP_Dropdown>(panel, "DisplayModeDropdown");
             if (dd != null)
             {
-                UIStyler.Place((RectTransform)dd.transform, c, c, new Vector2(0f, 86f), new Vector2(rowWidth, 52f));
+                UIStyler.Place((RectTransform)dd.transform, c, c, new Vector2(0f, 41f), new Vector2(rowWidth, 52f));
                 UIStyler.StyleDropdown(dd, 20f, 42f);
+                // Seçenekler İngilizce anahtarlarla sahneye kaydedilir; dil değişince LocalizedDropdown yeniler
+                LocalizedDropdown.SetOptions(dd, SettingsMenuController.DisplayModeOptionKeys, dd.value);
             }
 
             // ---- Müzik: ses kaydırıcısı + aç/kapa ----
             TextMeshProUGUI musicLabel = UIStyler.CreateSectionLabel(card, "MusicLabel", "Music", font);
-            UIStyler.Place(musicLabel.rectTransform, c, c, new Vector2(0f, 36f), new Vector2(rowWidth, 20f));
+            UIStyler.Place(musicLabel.rectTransform, c, c, new Vector2(0f, -9f), new Vector2(rowWidth, 20f));
 
             TextMeshProUGUI musicValue = UIStyler.EnsureText(card, MusicVolumeValueName, "50%", 15f, UITheme.Accent,
                 FontStyles.Bold, TextAlignmentOptions.MidlineRight, font, 1f);
-            UIStyler.Place(musicValue.rectTransform, c, c, new Vector2(sliderX, 36f), new Vector2(sliderWidth, 20f));
+            UIStyler.Place(musicValue.rectTransform, c, c, new Vector2(sliderX, -9f), new Vector2(sliderWidth, 20f));
 
             Slider musicSlider = UIStyler.EnsureSlider(card, MusicVolumeSliderName);
-            UIStyler.Place((RectTransform)musicSlider.transform, c, c, new Vector2(sliderX, -2f), new Vector2(sliderWidth, 22f));
+            UIStyler.Place((RectTransform)musicSlider.transform, c, c, new Vector2(sliderX, -47f), new Vector2(sliderWidth, 22f));
             musicSlider.minValue = 0f;
             musicSlider.maxValue = 1f;
             musicSlider.wholeNumbers = false;
             UIStyler.StyleSlider(musicSlider, UITheme.Accent);
 
             Button musicToggle = EnsureSmallButton(card, MusicToggleButtonName, "On", font);
-            UIStyler.Place((RectTransform)musicToggle.transform, c, c, new Vector2(sideButtonX, -2f), new Vector2(sideButtonWidth, 38f));
+            UIStyler.Place((RectTransform)musicToggle.transform, c, c, new Vector2(sideButtonX, -47f), new Vector2(sideButtonWidth, 38f));
             UIStyler.StyleButton(musicToggle, UIButtonStyle.Secondary, 15f, UIStyler.RadiusMedium - 2);
+            FitButtonLabel(musicToggle, 10f, 15f);
 
             // ---- Parlaklık: kaydırıcı + sıfırla ----
             TextMeshProUGUI brightnessLabel = UIStyler.CreateSectionLabel(card, "BrightnessLabel", "Brightness", font);
-            UIStyler.Place(brightnessLabel.rectTransform, c, c, new Vector2(0f, -40f), new Vector2(rowWidth, 20f));
+            UIStyler.Place(brightnessLabel.rectTransform, c, c, new Vector2(0f, -85f), new Vector2(rowWidth, 20f));
 
             TextMeshProUGUI brightnessValue = UIStyler.EnsureText(card, BrightnessValueName, "100%", 15f, UITheme.Accent,
                 FontStyles.Bold, TextAlignmentOptions.MidlineRight, font, 1f);
-            UIStyler.Place(brightnessValue.rectTransform, c, c, new Vector2(sliderX, -40f), new Vector2(sliderWidth, 20f));
+            UIStyler.Place(brightnessValue.rectTransform, c, c, new Vector2(sliderX, -85f), new Vector2(sliderWidth, 20f));
 
             Slider brightnessSlider = UIStyler.EnsureSlider(card, BrightnessSliderName);
-            UIStyler.Place((RectTransform)brightnessSlider.transform, c, c, new Vector2(sliderX, -78f), new Vector2(sliderWidth, 22f));
+            UIStyler.Place((RectTransform)brightnessSlider.transform, c, c, new Vector2(sliderX, -123f), new Vector2(sliderWidth, 22f));
             brightnessSlider.minValue = ScreenBrightness.MinBrightness;
             brightnessSlider.maxValue = ScreenBrightness.MaxBrightness;
             brightnessSlider.wholeNumbers = false;
             UIStyler.StyleSlider(brightnessSlider, UITheme.Accent);
 
             Button brightnessReset = EnsureSmallButton(card, BrightnessResetButtonName, "Reset", font);
-            UIStyler.Place((RectTransform)brightnessReset.transform, c, c, new Vector2(sideButtonX, -78f), new Vector2(sideButtonWidth, 38f));
+            UIStyler.Place((RectTransform)brightnessReset.transform, c, c, new Vector2(sideButtonX, -123f), new Vector2(sideButtonWidth, 38f));
             UIStyler.StyleButton(brightnessReset, UIButtonStyle.Ghost, 14f, UIStyler.RadiusMedium - 2);
+            FitButtonLabel(brightnessReset, 10f, 14f);
 
             TextMeshProUGUI hint = UIStyler.EnsureText(card, "Hint", "Changes are applied instantly and saved.", 15f,
                 UITheme.TextMuted, FontStyles.Italic, TextAlignmentOptions.Center, font);
-            UIStyler.Place(hint.rectTransform, c, c, new Vector2(0f, -126f), new Vector2(400f, 22f));
+            UIStyler.Place(hint.rectTransform, c, c, new Vector2(0f, -171f), new Vector2(400f, 22f));
 
             Button back = FindComponent<Button>(panel, "SettingsBackButton");
             if (back != null)
             {
-                UIStyler.Place((RectTransform)back.transform, c, c, new Vector2(0f, -194f), new Vector2(220f, 52f));
+                UIStyler.Place((RectTransform)back.transform, c, c, new Vector2(0f, -239f), new Vector2(220f, 52f));
                 UIStyler.StyleButton(back, UIButtonStyle.Secondary, 18f, UIStyler.RadiusMedium - 2);
             }
+
+            // Kodla yazılan metinler sahneye her zaman İngilizce varsayılanlarıyla kaydedilir (çeviri yalnızca oyunda yapılır)
+            SetTextIfFound(musicToggle.GetComponentInChildren<TMP_Text>(true), "On");
+            SetTextIfFound(FindButtonLabel(panel, "FullscreenButton"), "[x] Full Screen");
+            SetTextIfFound(FindButtonLabel(panel, "WindowedButton"), "[ ] Windowed");
+
+            // Paneldeki sabit metinler (başlık, bölüm etiketleri, butonlar) dile göre çevrilsin
+            LocalizedTextAttacher.Attach(panel);
         }
+
+        public static void SetTextIfFound(TMP_Text text, string value)
+        {
+            if (text != null && text.text != value) text.text = value;
+        }
+
+        public static TMP_Text FindButtonLabel(Transform root, string buttonName)
+        {
+            Transform t = UIStyler.FindDeep(root, buttonName);
+            return t != null ? t.GetComponentInChildren<TMP_Text>(true) : null;
+        }
+
+        /// <summary>Buton yazısı uzun bir dilde (ör. Türkçe) taşmasın diye yazı boyutu kenar boşluklu otomatik küçülür.</summary>
+        public static void FitButtonLabel(Button button, float minSize, float maxSize)
+        {
+            TMP_Text label = button != null ? button.GetComponentInChildren<TMP_Text>(true) : null;
+            if (label == null) return;
+            label.enableAutoSizing = true;
+            label.fontSizeMin = minSize;
+            label.fontSizeMax = maxSize;
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+            label.margin = new Vector4(6f, 0f, 6f, 0f);
+        }
+
+        /// <summary>Bayraklı dil butonunu bulur ya da oluşturur: [Bayrak][Dil adı] + seçiliyken görünen vurgu çerçevesi.</summary>
+        private static Button EnsureLanguageButton(Transform parent, string name, string label, Sprite flag, TMP_FontAsset font)
+        {
+            RectTransform rt = UIStyler.EnsureRect(parent, name);
+            Image img = UIStyler.GetOrAdd<Image>(rt.gameObject);
+            Button b = UIStyler.GetOrAdd<Button>(rt.gameObject);
+            b.targetGraphic = img;
+
+            TextMeshProUGUI text = UIStyler.EnsureText(rt, "Text (TMP)", label, 17f, UITheme.TextPrimary,
+                FontStyles.Bold, TextAlignmentOptions.MidlineLeft, font);
+            UIStyler.StyleButton(b, UIButtonStyle.Secondary, 17f, UIStyler.RadiusMedium - 2, false);
+            text.alignment = TextAlignmentOptions.MidlineLeft;
+            UIStyler.Stretch(text.rectTransform, 62f, 0f, 12f, 0f);
+
+            // Bayrak: kare sprite, solda; seçili olmayan dilde hafif soluk
+            Image flagImg = UIStyler.EnsureImage(rt, LanguageFlagName, flag, Color.white);
+            if (flag != null) UIStyler.SetSprite(flagImg, flag);
+            flagImg.preserveAspect = true;
+            flagImg.enabled = flagImg.sprite != null;
+            UIStyler.Place(flagImg.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(16f, 0f), new Vector2(34f, 34f));
+
+            // Seçili dil vurgusu: altın renkli kalın çerçeve (butonun kendi çerçevesinin üstünde)
+            Image selected = UIStyler.EnsureImage(rt, LanguageSelectedMarkerName,
+                UITheme.RoundedOutline(UIStyler.RadiusMedium - 2, 2.5f), UITheme.Accent);
+            UIStyler.Stretch(selected.rectTransform);
+            selected.transform.SetSiblingIndex(1);
+            text.transform.SetAsLastSibling();
+            return b;
+        }
+
+        /// <summary>Dil butonunun seçili görünümünü ayarlar (vurgu çerçevesi + bayrak / yazı opaklığı). Çalışma zamanında da kullanılır.</summary>
+        public static void SetLanguageButtonSelected(Button button, bool selected)
+        {
+            if (button == null) return;
+            Transform t = button.transform;
+
+            Transform marker = t.Find(LanguageSelectedMarkerName);
+            if (marker != null && marker.gameObject.activeSelf != selected) marker.gameObject.SetActive(selected);
+
+            Transform flagTr = t.Find(LanguageFlagName);
+            Image flag = flagTr != null ? flagTr.GetComponent<Image>() : null;
+            if (flag != null) flag.color = selected ? Color.white : new Color(1f, 1f, 1f, 0.55f);
+
+            TMP_Text text = button.GetComponentInChildren<TMP_Text>(true);
+            if (text != null) text.color = selected ? UITheme.Accent : UITheme.TextSecondary;
+        }
+
+#if UNITY_EDITOR
+        /// <summary>Bayrak dokusu "Multiple" sprite modunda olabilir; dosyadaki ilk sprite döndürülür.</summary>
+        public static Sprite LoadFlagSprite(string assetPath)
+        {
+            Sprite direct = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>(assetPath);
+            if (direct != null) return direct;
+
+            foreach (Object o in UnityEditor.AssetDatabase.LoadAllAssetsAtPath(assetPath))
+            {
+                if (o is Sprite s) return s;
+            }
+            return null;
+        }
+#endif
 
         /// <summary>Kart içinde, verilen isimde metinli bir buton bulur ya da oluşturur (stil ayrıca uygulanır).</summary>
         private static Button EnsureSmallButton(Transform parent, string name, string label, TMP_FontAsset font)

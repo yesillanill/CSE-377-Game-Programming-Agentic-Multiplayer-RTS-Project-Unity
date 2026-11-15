@@ -4,6 +4,7 @@ using ExitGames.Client.Photon;
 using Photon.Pun;
 using Photon.Realtime;
 using RTS.Core;
+using RTS.Localization;
 using RTS.UI;
 using TMPro;
 using UnityEngine;
@@ -69,6 +70,48 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     [Tooltip("Her bir oda için instantiate edilecek RoomListItem prefabı")]
     [SerializeField] private GameObject roomListItemPrefab;
 
+    [Header("Oda Kodu ve Gizlilik (boş bırakılırsa isimle otomatik bulunur)")]
+    [Tooltip("Oda kurulurken Public / Private seçimi yapılan açılır liste")]
+    [SerializeField] private TMP_Dropdown visibilityDropdown;
+
+    [Tooltip("Kodla katılmak için 4 haneli oda kodunun girildiği input alanı")]
+    [SerializeField] private TMP_InputField roomCodeInput;
+
+    [Tooltip("Girilen oda koduyla odaya katılan buton")]
+    [SerializeField] private Button joinByCodeButton;
+
+    [Tooltip("Oda ekranında odanın kodunu ve Public/Private durumunu gösteren metin")]
+    [SerializeField] private TMP_Text roomCodeText;
+
+    /// <summary>Oda kodunun hane sayısı. Photon oda adı (Room.Name) doğrudan bu koddur.</summary>
+    public const int RoomCodeLength = 4;
+
+    /// <summary>Odanın kullanıcıya görünen adı (Photon oda adı oda kodu olduğu için ayrı tutulur).</summary>
+    public const string RoomDisplayNamePropertyKey = "rn";
+
+    /// <summary>Odanın private olup olmadığı (oyun başlayınca IsVisible kapandığı için ayrıca saklanır).</summary>
+    public const string RoomPrivatePropertyKey = "pv";
+
+    /// <summary>Üretilen kod başka bir odada kullanılıyorsa yeni kodla en fazla bu kadar deneme yapılır.</summary>
+    private const int MaxCreateAttempts = 10;
+
+    private const int VisibilityPublicIndex = 0;
+    private const int VisibilityPrivateIndex = 1;
+
+    /// <summary>Kod çakışmasında yeniden denemek için bekleyen oda oluşturma isteği.</summary>
+    private sealed class PendingRoomCreation
+    {
+        public string CustomName;
+        public GameMode Mode;
+        public bool IsPrivate;
+        public int Attempts;
+    }
+
+    private PendingRoomCreation pendingCreation;
+
+    /// <summary>Son katılma denemesindeki oda kodu (hata mesajında göstermek için).</summary>
+    private string lastJoinAttemptCode;
+
     /// <summary>
     /// Photon'dan parça parça gelen oda listesi güncellemelerini hafızada tutan sözlük (Cache).
     /// Key: Oda Adı, Value: RoomInfo nesnesi
@@ -82,18 +125,59 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     #region Unity Yaşam Döngüsü (Lifecycle)
 
+    /// <summary>Ekranda gösterilen son durum / hata mesajının İngilizce hali (dil değişince yeniden çevrilir).</summary>
+    private string lastStatusMessage;
+
+    public override void OnEnable()
+    {
+        base.OnEnable();
+        Loc.LanguageChanged -= HandleLanguageChanged;
+        Loc.LanguageChanged += HandleLanguageChanged;
+    }
+
+    public override void OnDisable()
+    {
+        Loc.LanguageChanged -= HandleLanguageChanged;
+        base.OnDisable();
+    }
+
+    /// <summary>Dil değiştiğinde kodla yazılan lobi / oda metinlerini etkin dilde yeniden yazar.</summary>
+    private void HandleLanguageChanged()
+    {
+        if (statusText != null && !string.IsNullOrEmpty(lastStatusMessage))
+        {
+            statusText.text = Loc.T(lastStatusMessage);
+        }
+
+        if (noRoomsText != null)
+        {
+            noRoomsText.text = Loc.T(NoRoomsMessage);
+        }
+
+        if (PhotonNetwork.InRoom)
+        {
+            UpdateRoomUI();
+        }
+    }
+
+    private const string NoRoomsMessage = "No active rooms found. Create a new room!";
+
     private void Awake()
     {
         // Master Client sahne yüklediğinde (PhotonNetwork.LoadLevel),
         // odadaki tüm istemcilerin (client) aynı sahneyi otomatik yüklemesini sağlar.
         PhotonNetwork.AutomaticallySyncScene = true;
+        EnsureRoomAccessUI();
         AutoBindModeUIReferences();
+        AutoBindRoomAccessUIReferences();
     }
 
     private void Start()
     {
         AutoBindModeUIReferences();
+        AutoBindRoomAccessUIReferences();
         PopulateModeDropdown();
+        PopulateVisibilityDropdown();
 
         // Başlangıç panellerini ayarla: Sadece mainPanel açık olsun
         ShowPanel(mainPanel);
@@ -127,6 +211,138 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             startGameButton.onClick.RemoveListener(OnStartGameClicked);
             startGameButton.onClick.AddListener(OnStartGameClicked);
         }
+
+        if (joinByCodeButton != null)
+        {
+            joinByCodeButton.onClick.RemoveListener(OnJoinByCodeClicked);
+            joinByCodeButton.onClick.AddListener(OnJoinByCodeClicked);
+        }
+
+        if (roomCodeInput != null)
+        {
+            roomCodeInput.characterValidation = TMP_InputField.CharacterValidation.Digit;
+            roomCodeInput.characterLimit = RoomCodeLength;
+            roomCodeInput.onSubmit.RemoveListener(OnRoomCodeSubmitted);
+            roomCodeInput.onSubmit.AddListener(OnRoomCodeSubmitted);
+        }
+    }
+
+    #endregion
+
+    #region Oda Kodu ve Public / Private Yardımcıları
+
+    /// <summary>
+    /// Sahne, editör aracıyla (Tools/RTS/Apply UI Theme To Scenes) henüz yeniden temalanmadıysa
+    /// Public/Private açılır listesi, kodla katılma satırı ve oda kodu rozeti çalışma zamanında oluşturulur.
+    /// </summary>
+    private void EnsureRoomAccessUI()
+    {
+        bool lobbyMissing = lobbyPanel != null &&
+            (FindDeepChild(lobbyPanel.transform, MainMenuStyler.VisibilityDropdownName) == null ||
+             FindDeepChild(lobbyPanel.transform, MainMenuStyler.JoinCodeGroupName) == null);
+        bool roomMissing = roomPanel != null &&
+            FindDeepChild(roomPanel.transform, MainMenuStyler.RoomCodeTextName) == null;
+
+        if (!lobbyMissing && !roomMissing) return;
+
+        GameObject anyPanel = lobbyPanel != null ? lobbyPanel : roomPanel;
+        Canvas canvas = anyPanel.GetComponentInParent<Canvas>(true);
+        Transform canvasRoot = canvas != null ? canvas.rootCanvas.transform : anyPanel.transform.parent;
+        MainMenuStyler.ApplyLobbyAndRoomPanels(canvasRoot);
+    }
+
+    private void AutoBindRoomAccessUIReferences()
+    {
+        if (lobbyPanel != null)
+        {
+            if (visibilityDropdown == null)
+            {
+                Transform t = FindDeepChild(lobbyPanel.transform, MainMenuStyler.VisibilityDropdownName);
+                if (t != null) visibilityDropdown = t.GetComponent<TMP_Dropdown>();
+            }
+
+            if (roomCodeInput == null)
+            {
+                Transform t = FindDeepChild(lobbyPanel.transform, MainMenuStyler.RoomCodeInputName);
+                if (t != null) roomCodeInput = t.GetComponent<TMP_InputField>();
+            }
+
+            if (joinByCodeButton == null)
+            {
+                Transform t = FindDeepChild(lobbyPanel.transform, MainMenuStyler.JoinCodeButtonName);
+                if (t != null) joinByCodeButton = t.GetComponent<Button>();
+            }
+        }
+
+        if (roomCodeText == null && roomPanel != null)
+        {
+            Transform t = FindDeepChild(roomPanel.transform, MainMenuStyler.RoomCodeTextName);
+            if (t != null) roomCodeText = t.GetComponent<TMP_Text>();
+        }
+    }
+
+    private void PopulateVisibilityDropdown()
+    {
+        if (visibilityDropdown == null) return;
+
+        // Seçenekler İngilizce anahtarlarla tutulur, etkin dilde gösterilir (dil değişince anında yenilenir)
+        LocalizedDropdown.SetOptions(visibilityDropdown, MainMenuStyler.VisibilityOptionKeys, VisibilityPublicIndex);
+    }
+
+    /// <summary>Oda kurulumunda "Private" seçili mi? (Açılır liste yoksa oda Public kurulur.)</summary>
+    public bool IsPrivateSelected()
+    {
+        return visibilityDropdown != null && visibilityDropdown.value == VisibilityPrivateIndex;
+    }
+
+    /// <summary>0000-9999 aralığında 4 haneli rastgele oda kodu üretir.</summary>
+    public static string GenerateRoomCode()
+    {
+        int max = 1;
+        for (int i = 0; i < RoomCodeLength; i++) max *= 10;
+        return UnityEngine.Random.Range(0, max).ToString("D" + RoomCodeLength);
+    }
+
+    /// <summary>Girilen metinden boşluk ve '#' karakterlerini temizler (Örn: " #4821 " → "4821").</summary>
+    public static string NormalizeRoomCode(string input)
+    {
+        if (string.IsNullOrEmpty(input)) return string.Empty;
+        return input.Replace(" ", string.Empty).Replace("#", string.Empty).Trim();
+    }
+
+    /// <summary>Kodun tam olarak 4 adet 0-9 rakamından oluşup oluşmadığını kontrol eder.</summary>
+    public static bool IsValidRoomCode(string code)
+    {
+        if (code == null || code.Length != RoomCodeLength) return false;
+        for (int i = 0; i < code.Length; i++)
+        {
+            if (code[i] < '0' || code[i] > '9') return false;
+        }
+        return true;
+    }
+
+    /// <summary>Oda özelliklerinden görünen oda adını okur; yoksa (eski odalar) Photon oda adını döndürür.</summary>
+    public static string GetRoomDisplayName(Hashtable customProperties, string fallback)
+    {
+        if (customProperties != null &&
+            customProperties.TryGetValue(RoomDisplayNamePropertyKey, out object raw) &&
+            raw is string name && !string.IsNullOrWhiteSpace(name))
+        {
+            return name;
+        }
+        return fallback;
+    }
+
+    private static bool IsRoomPrivate(Room room)
+    {
+        if (room == null) return false;
+        if (room.CustomProperties != null &&
+            room.CustomProperties.TryGetValue(RoomPrivatePropertyKey, out object raw) &&
+            raw is bool isPrivate)
+        {
+            return isPrivate;
+        }
+        return !room.IsVisible;
     }
 
     #endregion
@@ -220,10 +436,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         if (modeDropdown != null)
         {
-            modeDropdown.ClearOptions();
-            modeDropdown.AddOptions(optionLabels);
-            modeDropdown.SetValueWithoutNotify(defaultIndex);
-            modeDropdown.RefreshShownValue();
+            // Mod adları (Medieval / Sci-Fi) İngilizce anahtar olarak tutulur ve etkin dilde gösterilir
+            LocalizedDropdown.SetOptions(modeDropdown, optionLabels, defaultIndex);
         }
     }
 
@@ -249,22 +463,29 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// <summary>
     /// Seçilen oyun modunu CustomRoomProperties["mode"] ve CustomRoomPropertiesForLobby içine yazarak
     /// 2 kişilik Photon RoomOptions nesnesi üretir.
+    /// Private odalar IsVisible = false ile kurulur: lobi listesinde görünmez, sadece oda koduyla katılınabilir.
     /// </summary>
-    public static RoomOptions BuildRoomOptions(GameMode selectedMode, byte maxPlayers = 2)
+    public static RoomOptions BuildRoomOptions(GameMode selectedMode, byte maxPlayers = 2, bool isPrivate = false, string displayName = null)
     {
         string modePropertyValue = GameModeRegistry.ToPropertyValue(selectedMode);
         Hashtable customProps = new Hashtable
         {
-            { GameModeRegistry.RoomModePropertyKey, modePropertyValue }
+            { GameModeRegistry.RoomModePropertyKey, modePropertyValue },
+            { RoomPrivatePropertyKey, isPrivate }
         };
+
+        if (!string.IsNullOrWhiteSpace(displayName))
+        {
+            customProps[RoomDisplayNamePropertyKey] = displayName.Trim();
+        }
 
         return new RoomOptions
         {
             MaxPlayers = maxPlayers,
             IsOpen = true,
-            IsVisible = true,
+            IsVisible = !isPrivate,
             CustomRoomProperties = customProps,
-            CustomRoomPropertiesForLobby = new[] { GameModeRegistry.RoomModePropertyKey }
+            CustomRoomPropertiesForLobby = new[] { GameModeRegistry.RoomModePropertyKey, RoomDisplayNamePropertyKey }
         };
     }
 
@@ -287,9 +508,11 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// </summary>
     private void SetErrorStatus(string message)
     {
+        // Mesaj İngilizce saklanır; ekranda etkin dilde gösterilir ve dil değişince yeniden çevrilir
+        lastStatusMessage = message;
         if (statusText != null)
         {
-            statusText.text = message;
+            statusText.text = Loc.T(message);
         }
         Debug.LogWarning($"[LobbyManager] {message}");
     }
@@ -299,6 +522,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// </summary>
     private void ClearStatus()
     {
+        lastStatusMessage = null;
         if (statusText != null)
         {
             statusText.text = string.Empty;
@@ -366,11 +590,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     /// <summary>
     /// 'Oda Kur' butonuna basıldığında çağrılır.
-    /// Seçilen oyun moduyla (Medieval / Sci-Fi) 2 kişilik yeni bir RTS oda oturumu başlatır.
+    /// Seçilen oyun modu (Medieval / Sci-Fi) ve gizlilikle (Public / Private) 2 kişilik yeni bir oda kurar.
+    /// Photon oda adı 4 haneli benzersiz oda kodudur; kullanıcının girdiği ad oda özelliği olarak saklanır.
     /// </summary>
     public void OnCreateRoomClicked()
     {
-        if (!PhotonNetwork.IsConnectedAndReady)
+        if (!PhotonNetwork.IsConnectedAndReady || pendingCreation != null)
         {
             return;
         }
@@ -378,24 +603,46 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         ClearStatus();
         SyncPlayerNickName();
 
-        string roomName = roomNameInput != null ? roomNameInput.text.Trim() : string.Empty;
-
-        // Oda adı girilmemişse rastgele benzersiz bir oda adı üret
-        if (string.IsNullOrEmpty(roomName))
+        pendingCreation = new PendingRoomCreation
         {
-            roomName = "Room_" + UnityEngine.Random.Range(1000, 9999);
+            CustomName = roomNameInput != null ? roomNameInput.text.Trim() : string.Empty,
+            Mode = GetSelectedGameMode(),
+            IsPrivate = IsPrivateSelected(),
+            Attempts = 0
+        };
+
+        TryCreatePendingRoom();
+    }
+
+    /// <summary>
+    /// Bekleyen oda oluşturma isteği için yeni bir kod üretip odayı kurmayı dener.
+    /// Kod çakışırsa OnCreateRoomFailed içinden tekrar çağrılır.
+    /// </summary>
+    private void TryCreatePendingRoom()
+    {
+        if (pendingCreation == null) return;
+
+        pendingCreation.Attempts++;
+        string code = GenerateRoomCode();
+
+        // Oda adı girilmemişse oda koduna göre bir ad ver
+        string displayName = string.IsNullOrEmpty(pendingCreation.CustomName)
+            ? Loc.F("Room {0}", code)
+            : pendingCreation.CustomName;
+
+        RoomOptions roomOptions = BuildRoomOptions(pendingCreation.Mode, 2, pendingCreation.IsPrivate, displayName);
+
+        if (!PhotonNetwork.CreateRoom(code, roomOptions))
+        {
+            pendingCreation = null;
+            SetErrorStatus("Could not create the room. Please try again.");
         }
-
-        GameMode selectedMode = GetSelectedGameMode();
-        RoomOptions roomOptions = BuildRoomOptions(selectedMode, 2);
-
-        PhotonNetwork.CreateRoom(roomName, roomOptions);
     }
 
     /// <summary>
     /// Oda listesinde bir satırdaki 'Katıl' butonuna basıldığında çağrılır.
     /// </summary>
-    /// <param name="roomName">Katılınacak odanın adı</param>
+    /// <param name="roomName">Katılınacak odanın Photon adı (oda kodu)</param>
     public void JoinRoomFromList(string roomName)
     {
         if (!PhotonNetwork.IsConnectedAndReady)
@@ -405,7 +652,42 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         ClearStatus();
         SyncPlayerNickName();
+        lastJoinAttemptCode = roomName;
         PhotonNetwork.JoinRoom(roomName);
+    }
+
+    /// <summary>
+    /// 'Join' (Kodla Katıl) butonuna basıldığında çağrılır.
+    /// Girilen 4 haneli kodla odaya katılır; Public ve Private odaların ikisi de bu yolla bulunabilir.
+    /// </summary>
+    public void OnJoinByCodeClicked()
+    {
+        if (!PhotonNetwork.IsConnectedAndReady)
+        {
+            return;
+        }
+
+        ClearStatus();
+
+        string code = NormalizeRoomCode(roomCodeInput != null ? roomCodeInput.text : string.Empty);
+        if (!IsValidRoomCode(code))
+        {
+            SetErrorStatus($"Room code must be exactly {RoomCodeLength} digits.");
+            return;
+        }
+
+        SyncPlayerNickName();
+        lastJoinAttemptCode = code;
+
+        if (!PhotonNetwork.JoinRoom(code))
+        {
+            SetErrorStatus("Could not join the room. Please try again.");
+        }
+    }
+
+    private void OnRoomCodeSubmitted(string _)
+    {
+        OnJoinByCodeClicked();
     }
 
     /// <summary>
@@ -492,13 +774,14 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         if (noRoomsText != null)
         {
-            noRoomsText.text = "No active rooms found. Create a new room!";
+            noRoomsText.text = Loc.T(NoRoomsMessage);
             noRoomsText.gameObject.SetActive(true);
         }
     }
 
     public override void OnLeftLobby()
     {
+        pendingCreation = null;
         ClearStatus();
         cachedRoomList.Clear();
         ClearRoomListUI();
@@ -531,12 +814,19 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     public override void OnJoinedRoom()
     {
+        pendingCreation = null;
+        lastJoinAttemptCode = null;
         ClearStatus();
         ShowPanel(roomPanel);
 
         if (roomNameInput != null)
         {
             roomNameInput.text = string.Empty;
+        }
+
+        if (roomCodeInput != null)
+        {
+            roomCodeInput.text = string.Empty;
         }
 
         UpdateRoomUI();
@@ -563,7 +853,10 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     public override void OnRoomPropertiesUpdate(Hashtable propertiesThatChanged)
     {
-        if (propertiesThatChanged != null && propertiesThatChanged.ContainsKey(GameModeRegistry.RoomModePropertyKey))
+        if (propertiesThatChanged != null &&
+            (propertiesThatChanged.ContainsKey(GameModeRegistry.RoomModePropertyKey) ||
+             propertiesThatChanged.ContainsKey(RoomDisplayNamePropertyKey) ||
+             propertiesThatChanged.ContainsKey(RoomPrivatePropertyKey)))
         {
             UpdateRoomUI();
         }
@@ -579,16 +872,48 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     public override void OnCreateRoomFailed(short returnCode, string message)
     {
+        // Üretilen kod başka bir odada kullanılıyorsa yeni bir kodla tekrar dene
+        if (returnCode == ErrorCode.GameIdAlreadyExists &&
+            pendingCreation != null &&
+            pendingCreation.Attempts < MaxCreateAttempts)
+        {
+            TryCreatePendingRoom();
+            return;
+        }
+
+        pendingCreation = null;
         SetErrorStatus($"Create Room Failed: {message} ({returnCode})");
     }
 
     public override void OnJoinRoomFailed(short returnCode, string message)
     {
-        SetErrorStatus($"Join Room Failed: {message} ({returnCode})");
+        string code = lastJoinAttemptCode;
+        lastJoinAttemptCode = null;
+
+        switch (returnCode)
+        {
+            case ErrorCode.GameDoesNotExist:
+                SetErrorStatus(string.IsNullOrEmpty(code)
+                    ? "Room not found."
+                    : $"No room found with code {code}.");
+                break;
+            case ErrorCode.GameFull:
+                SetErrorStatus("This room is full.");
+                break;
+            case ErrorCode.GameClosed:
+                SetErrorStatus("This room is closed (the game has already started).");
+                break;
+            default:
+                SetErrorStatus($"Join Room Failed: {message} ({returnCode})");
+                break;
+        }
     }
 
     public override void OnDisconnected(DisconnectCause cause)
     {
+        pendingCreation = null;
+        lastJoinAttemptCode = null;
+
         if (cause != DisconnectCause.DisconnectByClientLogic && cause != DisconnectCause.None)
         {
             SetErrorStatus($"Disconnected: {cause}");
@@ -619,7 +944,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         if (noRoomsText != null)
         {
-            noRoomsText.text = "No active rooms found. Create a new room!";
+            noRoomsText.text = Loc.T(NoRoomsMessage);
             noRoomsText.gameObject.SetActive(!hasRooms);
         }
 
@@ -638,7 +963,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             if (item != null)
             {
                 string modeDisplayName = GameModeRegistry.GetDisplayNameFromRoomProperties(info.CustomProperties, GameMode.Medieval);
-                item.Setup(info.Name, info.PlayerCount, info.MaxPlayers, JoinRoomFromList, modeDisplayName);
+                string displayName = GetRoomDisplayName(info.CustomProperties, info.Name);
+                item.Setup(displayName, info.Name, info.PlayerCount, info.MaxPlayers, JoinRoomFromList, modeDisplayName);
             }
         }
     }
@@ -663,10 +989,20 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     {
         if (PhotonNetwork.CurrentRoom == null) return;
 
+        Room room = PhotonNetwork.CurrentRoom;
+
         // Oda adını göster (üstündeki "GAME ROOM" etiketi bağlamı verdiği için ön ek kullanılmaz)
         if (roomNameText != null)
         {
-            roomNameText.text = $"<noparse>{PhotonNetwork.CurrentRoom.Name}</noparse>";
+            string displayName = GetRoomDisplayName(room.CustomProperties, room.Name);
+            roomNameText.text = $"<noparse>{displayName}</noparse>";
+        }
+
+        // Oda kodunu ve Public/Private durumunu göster (Photon oda adı = oda kodu)
+        if (roomCodeText != null)
+        {
+            string visibilityLabel = Loc.T(IsRoomPrivate(room) ? "Private" : "Public");
+            Loc.SetText(roomCodeText, $"{Loc.T("Code:")} <noparse>{room.Name}</noparse>  ·  {visibilityLabel}");
         }
 
         // Seçilen oyun modunu göster ("mode" yoksa varsayılan Medieval)
@@ -675,7 +1011,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             string modeDisplayName = GameModeRegistry.GetDisplayNameFromRoomProperties(
                 PhotonNetwork.CurrentRoom.CustomProperties,
                 GameMode.Medieval);
-            roomModeText.text = $"Mode: {modeDisplayName}";
+            Loc.SetText(roomModeText, Loc.F("Mode: {0}", Loc.T(modeDisplayName)));
         }
 
         // Oyuncu listesini al
@@ -684,12 +1020,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         // 1. ve 2. Oyuncu slotları
         if (player1Text != null)
         {
-            player1Text.text = FormatPlayerSlot(1, players.Length > 0 ? players[0] : null, "Empty");
+            player1Text.text = FormatPlayerSlot(1, players.Length > 0 ? players[0] : null, Loc.T("Empty"));
         }
 
         if (player2Text != null)
         {
-            player2Text.text = FormatPlayerSlot(2, players.Length > 1 ? players[1] : null, "Waiting for player...");
+            player2Text.text = FormatPlayerSlot(2, players.Length > 1 ? players[1] : null, Loc.T("Waiting for player..."));
         }
     }
 
@@ -700,7 +1036,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     private static string FormatPlayerSlot(int slotIndex, Player player, string emptyLabel)
     {
         string muted = ColorUtility.ToHtmlStringRGB(UITheme.TextMuted);
-        string header = $"<size=65%><b><color=#{muted}>PLAYER {slotIndex}</color></b></size>";
+        string header = $"<size=65%><b><color=#{muted}>{Loc.F("PLAYER {0}", slotIndex)}</color></b></size>";
 
         if (player == null)
         {
@@ -710,11 +1046,11 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         string badges = string.Empty;
         if (player.IsMasterClient)
         {
-            badges += $"   <size=65%><b><color=#{ColorUtility.ToHtmlStringRGB(UITheme.Gold)}>HOST</color></b></size>";
+            badges += $"   <size=65%><b><color=#{ColorUtility.ToHtmlStringRGB(UITheme.Gold)}>{Loc.T("HOST")}</color></b></size>";
         }
         if (player.IsLocal)
         {
-            badges += $"   <size=65%><b><color=#{ColorUtility.ToHtmlStringRGB(UITheme.TextSecondary)}>YOU</color></b></size>";
+            badges += $"   <size=65%><b><color=#{ColorUtility.ToHtmlStringRGB(UITheme.TextSecondary)}>{Loc.T("YOU")}</color></b></size>";
         }
 
         return $"{header}\n<b><noparse>{player.NickName}</noparse></b>{badges}";

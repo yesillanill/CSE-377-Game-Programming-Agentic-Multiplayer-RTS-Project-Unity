@@ -5,6 +5,7 @@ using Photon.Pun;
 using RTS.Buildings;
 using RTS.Core;
 using RTS.Farming;
+using RTS.Localization;
 using RTS.Resources;
 using TMPro;
 using UnityEngine;
@@ -1478,7 +1479,7 @@ namespace RTS.Units
             popupGo.transform.position = transform.position + new Vector3(0f, 0.75f + stackIndex * 0.45f, 0f);
 
             TextMeshPro tmp = popupGo.AddComponent<TextMeshPro>();
-            tmp.text = $"+{amount} {type}";
+            tmp.text = $"+{amount} {Loc.T(type.ToString())}";
             tmp.fontSize = 3.2f;
             tmp.alignment = TextAlignmentOptions.Center;
             tmp.sortingOrder = 40;

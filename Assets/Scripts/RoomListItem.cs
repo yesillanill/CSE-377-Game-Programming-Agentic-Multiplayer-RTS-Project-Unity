@@ -1,5 +1,6 @@
 using System;
 using RTS.Core;
+using RTS.Localization;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -25,9 +26,39 @@ public class RoomListItem : MonoBehaviour
 
     public TMP_Text ModeText => modeText;
 
+    /// <summary>Gösterilen oyun modunun İngilizce adı (çeviri anahtarı).</summary>
+    private string modeKey;
+
     private void Awake()
     {
         AutoBindIfNeeded();
+    }
+
+    private void OnEnable()
+    {
+        Loc.LanguageChanged -= RefreshLocalizedTexts;
+        Loc.LanguageChanged += RefreshLocalizedTexts;
+        RefreshLocalizedTexts();
+    }
+
+    private void OnDisable()
+    {
+        Loc.LanguageChanged -= RefreshLocalizedTexts;
+    }
+
+    /// <summary>Mod adı ve Katıl butonu etkin dilde yazılır.</summary>
+    private void RefreshLocalizedTexts()
+    {
+        if (modeText != null && !string.IsNullOrEmpty(modeKey))
+        {
+            Loc.SetText(modeText, Loc.T(modeKey));
+        }
+
+        if (joinButton != null)
+        {
+            TMP_Text joinLabel = joinButton.GetComponentInChildren<TMP_Text>(true);
+            if (joinLabel != null) Loc.SetText(joinLabel, Loc.T("Join"));
+        }
     }
 
     public void ConfigureReferences(TMP_Text nameTxt, TMP_Text modeTxt, TMP_Text countTxt, Button joinBtn)
@@ -48,22 +79,40 @@ public class RoomListItem : MonoBehaviour
     /// <param name="modeDisplayName">Odanın oyun modu adı (varsayılan: Medieval)</param>
     public void Setup(string roomName, int players, int max, Action<string> onJoin, string modeDisplayName = "Medieval")
     {
+        Setup(roomName, roomName, players, max, onJoin, modeDisplayName);
+    }
+
+    /// <summary>
+    /// Görünen oda adı ile Photon oda adını (4 haneli oda kodu) ayrı ayrı alan sürüm.
+    /// Katıl butonu onJoin'e oda kodunu iletir; satırda ad ile birlikte "#kod" da gösterilir.
+    /// </summary>
+    public void Setup(string displayName, string roomCode, int players, int max, Action<string> onJoin, string modeDisplayName = "Medieval")
+    {
         AutoBindIfNeeded();
 
-        // Oda adını ekrana yaz
+        string roomName = roomCode;
+
+        // Oda adını (ve farklıysa oda kodunu) ekrana yaz
         if (roomNameText != null)
         {
-            roomNameText.text = roomName;
+            string shownName = string.IsNullOrWhiteSpace(displayName) ? roomCode : displayName;
+            if (!string.IsNullOrEmpty(roomCode) && roomCode != shownName)
+            {
+                string muted = ColorUtility.ToHtmlStringRGB(RTS.UI.UITheme.TextMuted);
+                roomNameText.richText = true;
+                roomNameText.text = $"<noparse>{shownName}</noparse>  <size=75%><color=#{muted}>#{roomCode}</color></size>";
+            }
+            else
+            {
+                roomNameText.text = $"<noparse>{shownName}</noparse>";
+            }
         }
 
-        // Oyun modunu ekrana yaz (boş/null ise geriye dönük uyumluluk için Medieval)
-        if (modeText != null)
-        {
-            string resolvedMode = string.IsNullOrWhiteSpace(modeDisplayName)
-                ? GameModeRegistry.GetDisplayName(GameMode.Medieval)
-                : modeDisplayName;
-            modeText.text = resolvedMode;
-        }
+        // Oyun modunu ekrana yaz (boş/null ise geriye dönük uyumluluk için Medieval); dil değişince yenilenir
+        modeKey = string.IsNullOrWhiteSpace(modeDisplayName)
+            ? GameModeRegistry.GetDisplayName(GameMode.Medieval)
+            : modeDisplayName;
+        RefreshLocalizedTexts();
 
         // Oyuncu sayısını "1 / 2" formatında ekrana yaz
         if (playerCountText != null)

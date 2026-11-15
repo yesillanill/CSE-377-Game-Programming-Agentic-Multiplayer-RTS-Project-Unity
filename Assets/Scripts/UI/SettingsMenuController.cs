@@ -1,5 +1,6 @@
 using Photon.Pun;
 using RTS.Audio;
+using RTS.Localization;
 using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -10,7 +11,8 @@ namespace RTS.UI
     /// <summary>
     /// Hem MainMenu sahnesindeki Settings butonunu hem de oyun içi PausePanel üzerindeki
     /// Settings butonunu yöneten, Full Screen (Tam Ekran) / Windowed (Pencere Modu) geçişlerini,
-    /// müzik ses seviyesi / aç-kapa ve ekran parlaklığı ayarlarını uygulayan ve PlayerPrefs ile kaydeden kontrolcü.
+    /// müzik ses seviyesi / aç-kapa, ekran parlaklığı ve dil (English / Türkçe) ayarlarını uygulayan
+    /// ve PlayerPrefs ile kaydeden kontrolcü. Dil değişikliği oyun sürerken de anında uygulanır.
     /// Sahne yüklendiğinde eksik SettingsPanel objesini otomatik oluşturur veya var olanı bağlar.
     /// </summary>
     public class SettingsMenuController : MonoBehaviour
@@ -36,6 +38,10 @@ namespace RTS.UI
         [SerializeField] private Slider brightnessSlider;
         [SerializeField] private TMP_Text brightnessValueText;
         [SerializeField] private Button brightnessResetButton;
+
+        [Header("Dil")]
+        [SerializeField] private Button languageEnglishButton;
+        [SerializeField] private Button languageTurkishButton;
 
         [Header("Pencere Modu Varsayılan Çözünürlük")]
         [SerializeField] private int windowedWidth = 1280;
@@ -133,9 +139,25 @@ namespace RTS.UI
             isFullScreenState = PlayerPrefs.GetInt(FullScreenPrefKey, Screen.fullScreen ? 1 : 0) == 1;
         }
 
+        private void OnEnable()
+        {
+            Loc.LanguageChanged -= HandleLanguageChanged;
+            Loc.LanguageChanged += HandleLanguageChanged;
+        }
+
+        private void OnDisable()
+        {
+            Loc.LanguageChanged -= HandleLanguageChanged;
+        }
+
         private void Start()
         {
             InitializeUI();
+        }
+
+        private void HandleLanguageChanged()
+        {
+            RefreshUIState();
         }
 
         /// <summary>
@@ -242,6 +264,18 @@ namespace RTS.UI
                 brightnessResetButton.onClick.AddListener(ResetBrightness);
             }
 
+            if (languageEnglishButton != null)
+            {
+                languageEnglishButton.onClick.RemoveListener(SetLanguageEnglish);
+                languageEnglishButton.onClick.AddListener(SetLanguageEnglish);
+            }
+
+            if (languageTurkishButton != null)
+            {
+                languageTurkishButton.onClick.RemoveListener(SetLanguageTurkish);
+                languageTurkishButton.onClick.AddListener(SetLanguageTurkish);
+            }
+
             if (settingsPanel != null)
             {
                 settingsPanel.SetActive(false);
@@ -256,11 +290,11 @@ namespace RTS.UI
 
             Transform root = settingsPanel.transform;
 
-            if (modeStatusText == null)
-            {
-                Transform t = FindDeepChild(root, "ModeStatusText");
-                if (t != null) modeStatusText = t.GetComponent<TMP_Text>();
-            }
+            // "Display Mode: ..." durum metni artık kullanılmıyor (açılır liste aynı bilgiyi gösterir).
+            // Eski sahnelerde kalmışsa gizlenir; kontrolcü ona yazmaz.
+            modeStatusText = null;
+            Transform legacyStatus = FindDeepChild(root, "ModeStatusText");
+            if (legacyStatus != null) legacyStatus.gameObject.SetActive(false);
 
             if (displayModeDropdown == null)
             {
@@ -271,19 +305,16 @@ namespace RTS.UI
                 }
                 else
                 {
-                    TMP_FontAsset font = modeStatusText != null ? modeStatusText.font : null;
+                    TMP_Text anyText = root.GetComponentInChildren<TMP_Text>(true);
+                    TMP_FontAsset font = anyText != null ? anyText.font : null;
                     displayModeDropdown = CreateDisplayModeDropdown(root, font);
                 }
             }
 
             if (displayModeDropdown != null)
             {
-                if (displayModeDropdown.options == null || displayModeDropdown.options.Count < 2)
-                {
-                    displayModeDropdown.options.Clear();
-                    displayModeDropdown.options.Add(new TMP_Dropdown.OptionData("Full Screen"));
-                    displayModeDropdown.options.Add(new TMP_Dropdown.OptionData("Windowed"));
-                }
+                // Seçenekler İngilizce anahtarlarla tutulur ve etkin dilde gösterilir (dil değişince anında yenilenir)
+                LocalizedDropdown.SetOptions(displayModeDropdown, DisplayModeOptionKeys, isFullScreenState ? 0 : 1);
             }
 
             if (fullscreenButton == null)
@@ -330,7 +361,12 @@ namespace RTS.UI
             if (brightnessSlider == null) brightnessSlider = FindComponentDeep<Slider>(root, MainMenuStyler.BrightnessSliderName);
             if (brightnessValueText == null) brightnessValueText = FindComponentDeep<TMP_Text>(root, MainMenuStyler.BrightnessValueName);
             if (brightnessResetButton == null) brightnessResetButton = FindComponentDeep<Button>(root, MainMenuStyler.BrightnessResetButtonName);
+            if (languageEnglishButton == null) languageEnglishButton = FindComponentDeep<Button>(root, MainMenuStyler.LanguageEnglishButtonName);
+            if (languageTurkishButton == null) languageTurkishButton = FindComponentDeep<Button>(root, MainMenuStyler.LanguageTurkishButtonName);
         }
+
+        /// <summary>Görüntü modu açılır listesinin İngilizce seçenek anahtarları (0: Full Screen, 1: Windowed).</summary>
+        public static readonly string[] DisplayModeOptionKeys = { "Full Screen", "Windowed" };
 
         /// <summary>
         /// Sahnedeki SettingsPanel, müzik / parlaklık kontrolleri eklenmeden önce kaydedildiyse
@@ -343,8 +379,15 @@ namespace RTS.UI
 
             Transform root = settingsPanel.transform;
             bool hasControls = FindDeepChild(root, MainMenuStyler.MusicVolumeSliderName) != null
-                && FindDeepChild(root, MainMenuStyler.BrightnessSliderName) != null;
+                && FindDeepChild(root, MainMenuStyler.BrightnessSliderName) != null
+                && FindDeepChild(root, MainMenuStyler.LanguageEnglishButtonName) != null
+                && FindDeepChild(root, MainMenuStyler.LanguageTurkishButtonName) != null;
             if (hasControls) return;
+
+            // Sahne, dil seçimi eklenmeden önce kaydedildiyse (editör aracı henüz çalıştırılmadıysa) yedek olarak
+            // çalışma zamanında kurulur. Normalde bu kontroller sahnede hazır bulunur.
+            Debug.LogWarning("[SettingsMenuController] SettingsPanel sahnede eksik kontrollerle kayıtlı; çalışma zamanında tamamlanıyor. " +
+                             "Kalıcı hale getirmek için Tools/RTS/Apply UI Theme To Scenes çalıştırın.");
 
             TMP_Text anyText = root.GetComponentInChildren<TMP_Text>(true);
             TMP_FontAsset font = anyText != null ? anyText.font : TMP_Settings.defaultFontAsset;
@@ -407,15 +450,15 @@ namespace RTS.UI
 
             if (musicVolumeValueText != null)
             {
-                musicVolumeValueText.text = musicOn && volume > 0.001f
+                Loc.SetText(musicVolumeValueText, musicOn && volume > 0.001f
                     ? Mathf.RoundToInt(volume * 100f) + "%"
-                    : "Off";
+                    : Loc.T("Off"));
             }
 
             if (musicToggleButton != null)
             {
                 TMP_Text label = musicToggleButton.GetComponentInChildren<TMP_Text>(true);
-                if (label != null) label.text = musicOn ? "On" : "Off";
+                if (label != null) Loc.SetText(label, Loc.T(musicOn ? "On" : "Off"));
             }
 
             float brightness = ScreenBrightness.Brightness;
@@ -531,35 +574,63 @@ namespace RTS.UI
             }
         }
 
+        // =====================================================================
+        // Dil
+        // =====================================================================
+        public void SetLanguageEnglish()
+        {
+            SetLanguage(GameLanguage.English);
+            if (languageEnglishButton != null) UIStyler.ReleaseSelection(languageEnglishButton.gameObject);
+        }
+
+        public void SetLanguageTurkish()
+        {
+            SetLanguage(GameLanguage.Turkish);
+            if (languageTurkishButton != null) UIStyler.ReleaseSelection(languageTurkishButton.gameObject);
+        }
+
+        /// <summary>Dili değiştirir ve kaydeder; açık olan tüm arayüzler Loc.LanguageChanged ile anında yenilenir.</summary>
+        public void SetLanguage(GameLanguage language)
+        {
+            Loc.SetLanguage(language);
+            RefreshUIState();
+        }
+
+        private void RefreshLanguageButtons()
+        {
+            GameLanguage lang = Loc.Current;
+            MainMenuStyler.SetLanguageButtonSelected(languageEnglishButton, lang == GameLanguage.English);
+            MainMenuStyler.SetLanguageButtonSelected(languageTurkishButton, lang == GameLanguage.Turkish);
+        }
+
         private void RefreshUIState()
         {
             RefreshAudioVideoState();
+            RefreshLanguageButtons();
 
             if (displayModeDropdown != null)
             {
                 int targetIdx = isFullScreenState ? 0 : 1;
-                if (displayModeDropdown.value != targetIdx)
+                LocalizedDropdown ld = displayModeDropdown.GetComponent<LocalizedDropdown>();
+                if (ld == null)
+                {
+                    LocalizedDropdown.SetOptions(displayModeDropdown, DisplayModeOptionKeys, targetIdx);
+                }
+                else if (displayModeDropdown.value != targetIdx)
                 {
                     displayModeDropdown.SetValueWithoutNotify(targetIdx);
                 }
                 displayModeDropdown.RefreshShownValue();
             }
 
-            if (modeStatusText != null)
-            {
-                modeStatusText.text = isFullScreenState
-                    ? "Display Mode: Full Screen"
-                    : "Display Mode: Windowed";
-            }
-
             if (fullscreenButtonText != null)
             {
-                fullscreenButtonText.text = isFullScreenState ? "[x] Full Screen" : "[ ] Full Screen";
+                fullscreenButtonText.text = (isFullScreenState ? "[x] " : "[ ] ") + Loc.T("Full Screen");
             }
 
             if (windowedButtonText != null)
             {
-                windowedButtonText.text = !isFullScreenState ? "[x] Windowed" : "[ ] Windowed";
+                windowedButtonText.text = (!isFullScreenState ? "[x] " : "[ ] ") + Loc.T("Windowed");
             }
 
             if (fullscreenButton != null)
@@ -622,10 +693,6 @@ namespace RTS.UI
             // Başlık
             CreateLabel(panelObj.transform, "SettingsTitleText", "SETTINGS", 30, FontStyles.Bold,
                 new Vector2(0f, 130f), new Vector2(360f, 45f), new Color(1f, 0.85f, 0.35f, 1f), sharedFont);
-
-            // Mevcut mod bilgisi
-            CreateLabel(panelObj.transform, "ModeStatusText", "Display Mode: Full Screen", 18, FontStyles.Normal,
-                new Vector2(0f, 75f), new Vector2(360f, 32f), Color.white, sharedFont);
 
             // Ekran Boyu / Görüntü Modu Dropdown (Full Screen / Windowed)
             CreateDisplayModeDropdown(panelObj.transform, sharedFont);

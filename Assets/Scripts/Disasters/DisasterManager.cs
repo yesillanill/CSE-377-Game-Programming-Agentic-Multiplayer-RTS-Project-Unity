@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using RTS.Buildings;
 using RTS.Core;
+using RTS.Localization;
 using RTS.Networking;
 using RTS.Resources;
 using RTS.UI;
@@ -58,6 +59,8 @@ namespace RTS.Disasters
         [Header("Popup")]
         [Tooltip("Felaket bittikten sonra popup'ın kendiliğinden kapanma süresi.")]
         [SerializeField] private float popupCloseDelayAfterEnd = 3f;
+        [Tooltip("Salgın popup'ında gösterilen ikon (Art/Flags/special_skull).")]
+        [SerializeField] private Sprite plagueIcon;
 
         private static readonly ResourceType[] LossTypes = { ResourceType.Wood, ResourceType.Food, ResourceType.Gold };
 
@@ -89,6 +92,7 @@ namespace RTS.Disasters
         public bool HasActiveDisaster => fireActive || plagueActive;
         public bool IsFireActive => fireActive;
         public bool IsPlagueActive => plagueActive;
+        public Sprite PlagueIcon => plagueIcon;
 
         public bool IsActive(DisasterType type) => type == DisasterType.Fire ? fireActive : plagueActive;
 
@@ -322,13 +326,17 @@ namespace RTS.Disasters
         private void EndFire(string endStatus)
         {
             // Toplam kayıp yalnızca felaket bittikten sonra gösterilir
-            string finalTitle = BuildFireTitle(true);
+            int lostWood = fireLossActual[0], lostFood = fireLossActual[1], lostGold = fireLossActual[2];
+            string finalTitle = BuildFireTitle(true, lostWood, lostFood, lostGold);
             ClearFireState();
 
             DisasterPopup popup = DisasterPopup.Get(DisasterType.Fire);
             if (popup != null)
             {
-                popup.EndEvent(finalTitle, endStatus, popupCloseDelayAfterEnd);
+                // Bitiş durumu İngilizce anahtarla tutulur; popup açıkken dil değişirse yeniden çevrilir
+                popup.EndEvent(finalTitle, Loc.T(endStatus), popupCloseDelayAfterEnd,
+                    () => BuildFireTitle(true, lostWood, lostFood, lostGold),
+                    () => Loc.T(endStatus));
             }
 
             OnDisasterEnded();
@@ -342,18 +350,23 @@ namespace RTS.Disasters
 
         private string BuildFireTitle(bool ended)
         {
-            string loss = FormatResourceLoss(fireLossActual[0], fireLossActual[1], fireLossActual[2]);
-            return ended ? $"The fire is out. Loss: {loss}" : $"There is a fire! Loss: {loss}";
+            return BuildFireTitle(ended, fireLossActual[0], fireLossActual[1], fireLossActual[2]);
+        }
+
+        private static string BuildFireTitle(bool ended, int wood, int food, int gold)
+        {
+            string loss = FormatResourceLoss(wood, food, gold);
+            return ended ? Loc.F("The fire is out. Loss: {0}", loss) : Loc.F("There is a fire! Loss: {0}", loss);
         }
 
         private string BuildFireStatus()
         {
             int secondsLeft = Mathf.CeilToInt(Mathf.Max(0f, fireRemainingWork));
-            string where = fireBuilding != null ? fireBuilding.DisplayName : "Building";
+            string where = Loc.T(fireBuilding != null ? fireBuilding.DisplayName : "Building");
             bool working = fireBuilding != null && fireBuilding.IsBeingExtinguished;
             return working
-                ? $"{where}  ·  Extinguishing: {FormatTime(secondsLeft)} left"
-                : $"{where}  ·  Workers on the way ({FormatTime(secondsLeft)} to put it out)";
+                ? Loc.F("{0}  ·  Extinguishing: {1} left", where, FormatTime(secondsLeft))
+                : Loc.F("{0}  ·  Workers on the way ({1} to put it out)", where, FormatTime(secondsLeft));
         }
 
         // =====================================================================
@@ -465,13 +478,16 @@ namespace RTS.Disasters
         private void EndPlague(string endStatus)
         {
             // Toplam kayıp yalnızca felaket bittikten sonra gösterilir
-            string finalTitle = BuildPlagueTitle(true);
+            int deaths = plagueActualDeaths;
+            string finalTitle = BuildPlagueTitle(true, deaths);
             ClearPlagueState();
 
             DisasterPopup popup = DisasterPopup.Get(DisasterType.Plague);
             if (popup != null)
             {
-                popup.EndEvent(finalTitle, endStatus, popupCloseDelayAfterEnd);
+                popup.EndEvent(finalTitle, Loc.T(endStatus), popupCloseDelayAfterEnd,
+                    () => BuildPlagueTitle(true, deaths),
+                    () => Loc.T(endStatus));
             }
 
             OnDisasterEnded();
@@ -491,15 +507,20 @@ namespace RTS.Disasters
 
         private string BuildPlagueTitle(bool ended)
         {
-            string loss = plagueActualDeaths == 1 ? "1 unit" : $"{plagueActualDeaths} units";
-            return ended ? $"The plague is over. Loss: {loss}" : $"There is a plague! Loss: {loss}";
+            return BuildPlagueTitle(ended, plagueActualDeaths);
+        }
+
+        private static string BuildPlagueTitle(bool ended, int deaths)
+        {
+            string loss = deaths == 1 ? Loc.T("1 unit") : Loc.F("{0} units", deaths);
+            return ended ? Loc.F("The plague is over. Loss: {0}", loss) : Loc.F("There is a plague! Loss: {0}", loss);
         }
 
         private string BuildPlagueStatus()
         {
             float duration = Mathf.Max(3f, plagueDuration);
             int secondsLeft = Mathf.CeilToInt(Mathf.Max(0f, duration - plagueElapsed));
-            return $"Time left: {FormatTime(secondsLeft)}";
+            return Loc.F("Time left: {0}", FormatTime(secondsLeft));
         }
 
         private static List<Unit> GetLivingLocalUnits()
@@ -541,9 +562,9 @@ namespace RTS.Disasters
         private static string FormatResourceLoss(int wood, int food, int gold)
         {
             ThemeData theme = GameModeController.CurrentTheme;
-            return $"{wood} {ResourceName(theme, ResourceType.Wood)}, " +
-                   $"{food} {ResourceName(theme, ResourceType.Food)}, " +
-                   $"{gold} {ResourceName(theme, ResourceType.Gold)}";
+            return $"{wood} {Loc.T(ResourceName(theme, ResourceType.Wood))}, " +
+                   $"{food} {Loc.T(ResourceName(theme, ResourceType.Food))}, " +
+                   $"{gold} {Loc.T(ResourceName(theme, ResourceType.Gold))}";
         }
 
         private static string ResourceName(ThemeData theme, ResourceType type)
@@ -558,8 +579,7 @@ namespace RTS.Disasters
 
         private static string FormatTime(int totalSeconds)
         {
-            totalSeconds = Mathf.Max(0, totalSeconds);
-            return totalSeconds >= 60 ? $"{totalSeconds / 60}:{totalSeconds % 60:00}" : $"{totalSeconds}s";
+            return Loc.ShortSeconds(totalSeconds);
         }
 
         private static float RandomRange(Vector2 range)

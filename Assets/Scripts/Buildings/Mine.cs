@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using Photon.Pun;
 using RTS.Core;
+using RTS.Localization;
 using RTS.Resources;
 using RTS.Units;
 using TMPro;
@@ -343,7 +344,7 @@ namespace RTS.Buildings
             Color baseColor = goldPopup.color;
             baseColor.a = 1f;
 
-            goldPopup.text = $"+{amount} Gold";
+            goldPopup.text = $"+{amount} {Loc.T("Gold")}";
             goldPopup.color = baseColor;
             tr.localPosition = popupBaseLocalPos;
             goldPopup.gameObject.SetActive(true);
