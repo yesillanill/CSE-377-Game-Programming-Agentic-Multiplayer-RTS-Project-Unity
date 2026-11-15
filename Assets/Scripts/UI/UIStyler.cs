@@ -781,6 +781,34 @@ namespace RTS.UI
             return bg;
         }
 
+        /// <summary>
+        /// İşaret kutucuğu (Toggle) oluşturur / günceller: koyu kutu + vurgu renginde onay işareti. Kutu "Box",
+        /// işaret "Checkmark" adlı çocuklardır; etiket gerekiyorsa çağıran ayrıca ekler. İdempotenttir.
+        /// </summary>
+        public static Toggle EnsureCheckbox(Transform parent, string name, float boxSize = 20f)
+        {
+            RectTransform root = EnsureRect(parent, name);
+            Toggle toggle = GetOrAdd<Toggle>(root.gameObject);
+
+            Image box = EnsureImage(root, "Box", UITheme.Rounded(4), UITheme.SurfaceSunken, true);
+            Place(box.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(boxSize, boxSize));
+            Image boxBorder = EnsureImage(box.transform, "Border", UITheme.RoundedOutline(4, 1.5f), UITheme.BorderStrong);
+            Stretch(boxBorder.rectTransform);
+
+            Image check = EnsureImage(box.transform, "Checkmark", UITheme.Checkmark(), UITheme.Accent);
+            check.preserveAspect = true;
+            Stretch(check.rectTransform, 3f, 3f, 3f, 3f);
+
+            toggle.targetGraphic = box;
+            toggle.graphic = check;
+            toggle.transition = Selectable.Transition.ColorTint;
+            toggle.colors = MakeColors(Color.white, new Color(1.15f, 1.15f, 1.15f, 1f));
+            Navigation nav = toggle.navigation;
+            nav.mode = Navigation.Mode.None; // tıklamadan sonra seçim vurgusu kalmasın
+            toggle.navigation = nav;
+            return toggle;
+        }
+
         /// <summary>Bir Button tıklandıktan sonra EventSystem seçimini bırakır (hover rengi takılı kalmasın).</summary>
         public static void ReleaseSelection(GameObject go)
         {

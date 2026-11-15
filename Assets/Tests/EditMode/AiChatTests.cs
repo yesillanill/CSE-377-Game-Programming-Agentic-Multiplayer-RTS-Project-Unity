@@ -45,9 +45,10 @@ namespace RTS.Tests
             actions[1] = new AiAction { action_type = "NUKE", reason = "r" };
 
             List<AiAction> valid = new List<AiAction>();
+            AiPlanSchema.MaxActions = AiPlanSchema.DefaultMaxActions; // 8
             List<AiPlanSchema.Rejection> rejected = AiPlanSchema.Filter(new AiActionPlan { actions = actions }, valid);
-            Assert.AreEqual(7, valid.Count);      // 8 izinli - 1 geçersiz
-            Assert.AreEqual(3, rejected.Count);   // NUKE + fazladan 2 aksiyon
+            Assert.AreEqual(7, valid.Count);      // ilk 8 maddeden 1'i geçersiz (NUKE)
+            Assert.AreEqual(3, rejected.Count);   // NUKE + sınırı aşan 2 aksiyon
         }
 
         // ------------------------------------------------------------------ fog-of-war veri sözleşmesi (Tutorial 6)

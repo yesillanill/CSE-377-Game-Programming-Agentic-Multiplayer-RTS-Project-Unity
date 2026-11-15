@@ -76,7 +76,7 @@ namespace RTS.AI
         }
 
         /// <summary>Onay / ret kararını gateway'in denetim günlüğüne yazar (sonuç oyun durumunu etkilemez).</summary>
-        public void SendPlanDecision(AiPlanDecision decision)
+        public void SendPlanDecision(AiPlanDecisionRecord decision)
         {
             if (decision == null || string.IsNullOrEmpty(decision.request_id)) return;
             StartCoroutine(PostRoutine("/v1/plan-decision", JsonUtility.ToJson(decision), 10, null, null, false));

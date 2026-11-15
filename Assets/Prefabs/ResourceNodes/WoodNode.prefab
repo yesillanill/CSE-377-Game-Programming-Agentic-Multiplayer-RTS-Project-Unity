@@ -12,7 +12,7 @@ GameObject:
   - component: {fileID: 677475386630088007}
   - component: {fileID: 367440990200470049}
   - component: {fileID: 9082536339426813494}
-  - component: {fileID: 6527603483140488497}
+  - component: {fileID: 6941504166116336285}
   m_Layer: 8
   m_Name: WoodNode
   m_TagString: Untagged
@@ -148,7 +148,7 @@ MonoBehaviour:
   maxAmount: 20
   remainingAmount: 20
   gridCell: {x: 0, y: 0}
---- !u!114 &6527603483140488497
+--- !u!114 &6941504166116336285
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

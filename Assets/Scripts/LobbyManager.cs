@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using ExitGames.Client.Photon;
 using Photon.Pun;
 using Photon.Realtime;
+using RTS.AI;
 using RTS.Core;
 using RTS.Localization;
 using RTS.UI;
@@ -82,6 +83,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     [Tooltip("Oda ekranında odanın kodunu ve Public/Private durumunu gösteren metin")]
     [SerializeField] private TMP_Text roomCodeText;
+
+    [Header("AI Plan Uygulama Ayarı (Bekleme Odası)")]
+    [Tooltip("RoomPanel'deki 'AI planlarını uygulamaya izin ver' toggle'ı (Tools/RTS/Setup AI Plan Approval kurar)")]
+    [SerializeField] private Toggle aiExecToggle;
+    [SerializeField] private TMP_Text aiExecLabel;
+    [SerializeField] private TMP_Text aiExecHint;
 
     /// <summary>Oda kodunun hane sayısı. Photon oda adı (Room.Name) doğrudan bu koddur.</summary>
     public const int RoomCodeLength = 4;
@@ -212,6 +219,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             startGameButton.onClick.AddListener(OnStartGameClicked);
         }
 
+        if (aiExecToggle != null)
+        {
+            aiExecToggle.onValueChanged.RemoveListener(OnAiExecToggleChanged);
+            aiExecToggle.onValueChanged.AddListener(OnAiExecToggleChanged);
+        }
+
         if (joinByCodeButton != null)
         {
             joinByCodeButton.onClick.RemoveListener(OnJoinByCodeClicked);
@@ -253,6 +266,16 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     private void AutoBindRoomAccessUIReferences()
     {
+        if (roomPanel != null && aiExecToggle == null)
+        {
+            Transform t = FindDeepChild(roomPanel.transform, MainMenuStyler.AiExecToggleName);
+            if (t != null) aiExecToggle = t.GetComponent<Toggle>();
+            Transform l = FindDeepChild(roomPanel.transform, MainMenuStyler.AiExecLabelName);
+            if (l != null) aiExecLabel = l.GetComponent<TMP_Text>();
+            Transform h = FindDeepChild(roomPanel.transform, MainMenuStyler.AiExecHintName);
+            if (h != null) aiExecHint = h.GetComponent<TMP_Text>();
+        }
+
         if (lobbyPanel != null)
         {
             if (visibilityDropdown == null)
@@ -471,7 +494,9 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         Hashtable customProps = new Hashtable
         {
             { GameModeRegistry.RoomModePropertyKey, modePropertyValue },
-            { RoomPrivatePropertyKey, isPrivate }
+            { RoomPrivatePropertyKey, isPrivate },
+            // AI plan uygulama varsayılan KAPALI; yalnızca Master Client bekleme odasında açabilir
+            { AiRoomSettings.ExecPropertyKey, false }
         };
 
         if (!string.IsNullOrWhiteSpace(displayName))
@@ -485,7 +510,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             IsOpen = true,
             IsVisible = !isPrivate,
             CustomRoomProperties = customProps,
-            CustomRoomPropertiesForLobby = new[] { GameModeRegistry.RoomModePropertyKey, RoomDisplayNamePropertyKey }
+            // "aiExec" lobi listesinde de görünsün (RoomListItem'daki "AI uygulama: Açık/Kapalı" göstergesi)
+            CustomRoomPropertiesForLobby = new[] { GameModeRegistry.RoomModePropertyKey, RoomDisplayNamePropertyKey, AiRoomSettings.ExecPropertyKey }
         };
     }
 
@@ -694,6 +720,53 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// Oda Lideri (Master Client) 'Oyunu Başlat' butonuna bastığında çağrılır.
     /// Odayı yeni girişlere kapatır ve oyun sahnesini senkronize yükler.
     /// </summary>
+    #region AI Plan Uygulama Ayarı (oda özelliği "aiExec")
+
+    /// <summary>
+    /// Ayarı yalnızca oda sahibi (Master Client) ve yalnızca oyun başlamadan (oda açıkken) değiştirebilir.
+    /// "Başlat"a basılınca OnStartGameClicked odayı kapatır (IsOpen = false) → ayar kilitlenir; oyun sahnesinde
+    /// GameBootstrap değeri bir kez okuyup AiRoomSettings.LockForMatch ile sabitler.
+    /// </summary>
+    public static bool CanEditAiExecSetting()
+    {
+        return PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient &&
+               PhotonNetwork.CurrentRoom != null && PhotonNetwork.CurrentRoom.IsOpen;
+    }
+
+    /// <summary>Toggle değişti: yetkili değilse değişiklik geri alınır; yetkiliyse oda özelliği yazılır.</summary>
+    private void OnAiExecToggleChanged(bool value)
+    {
+        if (!CanEditAiExecSetting())
+        {
+            // Salt okunur: diğer oyuncu veya oyun başlamış → görünen değeri oda özelliğine geri çek
+            RefreshAiExecToggle();
+            return;
+        }
+
+        // Yazan: Master Client. Okuyan: odadaki herkes (OnRoomPropertiesUpdate) ve lobi listesi.
+        PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable { { AiRoomSettings.ExecPropertyKey, value } });
+    }
+
+    /// <summary>Toggle'ı oda özelliğine göre (bildirim tetiklemeden) günceller; yetki durumuna göre kilitler.</summary>
+    private void RefreshAiExecToggle()
+    {
+        if (aiExecToggle == null || PhotonNetwork.CurrentRoom == null) return;
+
+        bool enabled = AiRoomSettings.ReadFromRoom(PhotonNetwork.CurrentRoom.CustomProperties);
+        bool editable = CanEditAiExecSetting();
+        aiExecToggle.SetIsOnWithoutNotify(enabled);
+        aiExecToggle.interactable = editable;
+
+        if (aiExecLabel != null) Loc.SetText(aiExecLabel, Loc.T("Allow applying AI plans"));
+        if (aiExecHint != null)
+        {
+            aiExecHint.gameObject.SetActive(!editable);
+            Loc.SetText(aiExecHint, Loc.T("Only the room host can change this."));
+        }
+    }
+
+    #endregion
+
     public void OnStartGameClicked()
     {
         if (!PhotonNetwork.IsMasterClient)
@@ -856,7 +929,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         if (propertiesThatChanged != null &&
             (propertiesThatChanged.ContainsKey(GameModeRegistry.RoomModePropertyKey) ||
              propertiesThatChanged.ContainsKey(RoomDisplayNamePropertyKey) ||
-             propertiesThatChanged.ContainsKey(RoomPrivatePropertyKey)))
+             propertiesThatChanged.ContainsKey(RoomPrivatePropertyKey) ||
+             propertiesThatChanged.ContainsKey(AiRoomSettings.ExecPropertyKey)))
         {
             UpdateRoomUI();
         }
@@ -965,6 +1039,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
                 string modeDisplayName = GameModeRegistry.GetDisplayNameFromRoomProperties(info.CustomProperties, GameMode.Medieval);
                 string displayName = GetRoomDisplayName(info.CustomProperties, info.Name);
                 item.Setup(displayName, info.Name, info.PlayerCount, info.MaxPlayers, JoinRoomFromList, modeDisplayName);
+                // Lobi listesinde "aiExec" yoksa (eski oda) Kapalı varsayılır
+                item.SetAiExecution(AiRoomSettings.ReadFromRoom(info.CustomProperties));
             }
         }
     }
@@ -1013,6 +1089,9 @@ public class LobbyManager : MonoBehaviourPunCallbacks
                 GameMode.Medieval);
             Loc.SetText(roomModeText, Loc.F("Mode: {0}", Loc.T(modeDisplayName)));
         }
+
+        // AI plan uygulama ayarı (yalnızca Master Client ve oyun başlamadan düzenlenebilir)
+        RefreshAiExecToggle();
 
         // Oyuncu listesini al
         Player[] players = PhotonNetwork.PlayerList;

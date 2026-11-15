@@ -33,6 +33,10 @@ namespace RTS.Networking
         [Header("Test Ayarları")]
         [SerializeField] private int fallbackDeterministicSeed = 20260377;
 
+        [Tooltip("Offline / test modunda (sahne doğrudan açılınca) AI planlarının onaylı uygulanmasına izin verilsin mi? " +
+                 "Online odada bu değer yok sayılır; değer odanın 'aiExec' özelliğinden okunur.")]
+        [SerializeField] private bool offlineTestAiExecution = false;
+
         private bool matchInitialized = false;
 
         /// <summary>
@@ -57,6 +61,8 @@ namespace RTS.Networking
             Instance = this;
             GameCommands.CommandsLocked = false;
             PlayerSlots.Reset();
+            // Yeni maç sahnesi: AI plan uygulama ayarı maç kurulunca (LockAiExecutionSetting) yeniden okunup kilitlenir
+            RTS.AI.AiRoomSettings.ResetForNewMatch();
 
             if (modeController == null) modeController = FindAnyObjectByType<GameModeController>();
             if (modeController == null) modeController = gameObject.AddComponent<GameModeController>();
@@ -71,7 +77,12 @@ namespace RTS.Networking
             {
                 Debug.Log("[GameBootstrap] Photon bağlantısı yok -> OfflineMode etkinleştiriliyor (Kural 11).");
                 PhotonNetwork.OfflineMode = true;
-                PhotonNetwork.CreateRoom("OfflineTestRoom", new RoomOptions { MaxPlayers = 2 });
+                PhotonNetwork.CreateRoom("OfflineTestRoom", new RoomOptions
+                {
+                    MaxPlayers = 2,
+                    // Offline testte AI plan uygulama ayarı Inspector'daki test alanından gelir
+                    CustomRoomProperties = new Hashtable { { RTS.AI.AiRoomSettings.ExecPropertyKey, offlineTestAiExecution } }
+                });
                 return;
             }
 
@@ -105,9 +116,23 @@ namespace RTS.Networking
             }
         }
 
+        /// <summary>
+        /// AI plan uygulama ayarını bu maç için BİR KEZ okuyup kilitler. Online: odanın "aiExec" özelliği (lobide
+        /// Master Client yazdı, oyun başlarken oda kapandı). Offline: Inspector test değeri. Kilitlendikten sonra
+        /// oda özelliği değişse bile maç boyunca aynı değer kullanılır (AiRoomSettings.LockForMatch).
+        /// </summary>
+        private void LockAiExecutionSetting()
+        {
+            bool allowed = PhotonNetwork.OfflineMode
+                ? offlineTestAiExecution
+                : RTS.AI.AiRoomSettings.ReadFromRoom(PhotonNetwork.CurrentRoom != null ? PhotonNetwork.CurrentRoom.CustomProperties : null);
+            RTS.AI.AiRoomSettings.LockForMatch(allowed);
+        }
+
         private void EnsureSeedAndInitialize()
         {
             if (matchInitialized) return;
+            LockAiExecutionSetting();
 
             // Play Again: Master yeni seed'i doğrudan kullanır (yerel oda önbelleği henüz eski değeri tutuyor olabilir)
             if (pendingMasterSeed.HasValue && (PhotonNetwork.IsMasterClient || PhotonNetwork.OfflineMode))

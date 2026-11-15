@@ -461,7 +461,7 @@ GameObject:
   - component: {fileID: 9113931589328221955}
   - component: {fileID: 95339722666425078}
   - component: {fileID: 6474801430189383439}
-  - component: {fileID: 2809992759896597176}
+  - component: {fileID: 3520474796036308300}
   m_Layer: 7
   m_Name: TownCenter
   m_TagString: Untagged
@@ -637,7 +637,7 @@ MonoBehaviour:
   modeCompositeVisual: {fileID: 0}
   modeCompositeVisualMode: 0
   extraModeCompositeVisuals: []
---- !u!114 &2809992759896597176
+--- !u!114 &3520474796036308300
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

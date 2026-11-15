@@ -81,6 +81,9 @@ namespace RTS.AI
             return sb.Length > 0 ? sb.ToString() : "match";
         }
 
+        /// <summary>Karar kayıtları ve gateway oturumu için temizlenmiş maç kimliği (oda kodu veya "offline").</summary>
+        public static string CurrentMatchId() => MatchId();
+
         private static string MatchId()
         {
             if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && PhotonNetwork.CurrentRoom != null)

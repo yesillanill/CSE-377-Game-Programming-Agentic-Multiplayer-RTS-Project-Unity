@@ -29,6 +29,9 @@ public class RoomListItem : MonoBehaviour
     /// <summary>Gösterilen oyun modunun İngilizce adı (çeviri anahtarı).</summary>
     private string modeKey;
 
+    /// <summary>Odanın "aiExec" lobi özelliği (yoksa Kapalı). Mod yazısının yanında küçük gösterge olarak yazılır.</summary>
+    private bool aiExecEnabled;
+
     private void Awake()
     {
         AutoBindIfNeeded();
@@ -51,7 +54,10 @@ public class RoomListItem : MonoBehaviour
     {
         if (modeText != null && !string.IsNullOrEmpty(modeKey))
         {
-            Loc.SetText(modeText, Loc.T(modeKey));
+            string muted = ColorUtility.ToHtmlStringRGB(RTS.UI.UITheme.TextMuted);
+            string aiState = Loc.T(aiExecEnabled ? "On" : "Off");
+            modeText.richText = true;
+            Loc.SetText(modeText, $"{Loc.T(modeKey)}  <size=78%><color=#{muted}>· {Loc.F("AI apply: {0}", aiState)}</color></size>");
         }
 
         if (joinButton != null)
@@ -109,6 +115,7 @@ public class RoomListItem : MonoBehaviour
         }
 
         // Oyun modunu ekrana yaz (boş/null ise geriye dönük uyumluluk için Medieval); dil değişince yenilenir
+        aiExecEnabled = false; // varsayılan: Kapalı (lobi özelliği yoksa)
         modeKey = string.IsNullOrWhiteSpace(modeDisplayName)
             ? GameModeRegistry.GetDisplayName(GameMode.Medieval)
             : modeDisplayName;
@@ -135,6 +142,13 @@ public class RoomListItem : MonoBehaviour
             // Eğer oda dolmuşsa butonu tıklanamaz yap (güvenlik kontrolü)
             joinButton.interactable = players < max;
         }
+    }
+
+    /// <summary>Lobi listesindeki odanın AI plan uygulama ayarını gösterir (LobbyManager.UpdateRoomListView çağırır).</summary>
+    public void SetAiExecution(bool enabled)
+    {
+        aiExecEnabled = enabled;
+        RefreshLocalizedTexts();
     }
 
     private void AutoBindIfNeeded()

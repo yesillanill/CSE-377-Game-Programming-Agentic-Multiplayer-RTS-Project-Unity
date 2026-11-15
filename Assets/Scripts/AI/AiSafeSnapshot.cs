@@ -128,12 +128,14 @@ namespace RTS.AI
     [Serializable]
     public class AiAction
     {
-        public string action_type;   // TRAIN_UNIT | BUILD | MOVE_GROUP | RESEARCH
-        public string unit_type;
+        public string action_type;   // TRAIN_UNIT | BUILD | MOVE_GROUP | RESEARCH | ATTACK | GATHER
+        public string unit_type;     // TRAIN_UNIT: eğitilecek tür; MOVE_GROUP / ATTACK: hangi birimler (boş = tüm savaşçılar)
         public string building_type;
         public string tech_line;     // weapon | armor | wall (sıradaki kademe)
-        public int count;
-        public string target_zone;
+        public int count;            // TRAIN_UNIT: adet; ATTACK: saldıracak birim sayısı; GATHER: işçi sayısı (1-20)
+        public string target_zone;   // MOVE_GROUP / ATTACK: 3x3 bölge adı
+        public string target_type;   // ATTACK: görünür düşman birim / bina türü (boş = bölgedeki herhangi bir görünür hedef)
+        public string resource_type; // GATHER: Wood | Food | Gold
         public string reason;
     }
 
@@ -147,13 +149,5 @@ namespace RTS.AI
         public string status;
         public int duration_ms;
         public int result_count;
-    }
-
-    [Serializable]
-    public class AiPlanDecision
-    {
-        public string request_id;
-        public string decision;      // APPROVED | REJECTED
-        public string[] results = Array.Empty<string>();
     }
 }

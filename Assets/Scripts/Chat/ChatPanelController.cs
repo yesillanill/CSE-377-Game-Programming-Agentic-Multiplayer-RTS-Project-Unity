@@ -56,11 +56,24 @@ namespace RTS.Chat
         [SerializeField] private PlayerChatService chatService;
         [SerializeField] private AiGatewayLauncher launcher;
 
+        [Header("Görünüm")]
+        [Tooltip("HUD panel rengi (sekme butonlarının zemini). Boşsa Resources/HudStyle yüklenir.")]
+        [SerializeField] private HudStyle hudStyle;
+
+        [Header("AI Komutan kuralları")]
+        [Tooltip("Plan başına en fazla aksiyon (gateway şeması maxItems ile uyumlu; varsayılan 8).")]
+        [SerializeField, Range(1, 8)] private int maxPlanActions = AiPlanSchema.DefaultMaxActions;
+
         private Tab activeTab = Tab.Ai;
         private int playerUnread;
         private int aiUnread;
         private int lastSubmitFrame = -1;
         private ChatMessageView pendingAiMessage;
+        private HudTabButtonVisual playerTabVisual;
+        private HudTabButtonVisual aiTabVisual;
+        private readonly AiQuestionGate questionGate = new AiQuestionGate();
+        private string lastEvidence = string.Empty;
+        private readonly GameCommandsAiGateway commandGateway = new GameCommandsAiGateway();
         private readonly Dictionary<Tab, Queue<GameObject>> history = new Dictionary<Tab, Queue<GameObject>>
         {
             { Tab.Player, new Queue<GameObject>() },
@@ -110,6 +123,12 @@ namespace RTS.Chat
                 return;
             }
 
+            if (hudStyle == null) hudStyle = HudStyle.Load();
+            playerTabVisual = playerTabButton.GetComponent<HudTabButtonVisual>();
+            aiTabVisual = aiTabButton.GetComponent<HudTabButtonVisual>();
+            AiPlanSchema.MaxActions = maxPlanActions;
+            AiPlanDecisionLog.Recorded += ForwardDecisionToGateway;
+
             playerTabButton.onClick.AddListener(() => SwitchTab(Tab.Player));
             aiTabButton.onClick.AddListener(() => SwitchTab(Tab.Ai));
             sendButton.onClick.AddListener(Submit);
@@ -138,6 +157,7 @@ namespace RTS.Chat
         {
             if (chatService != null) chatService.OnMessage -= HandlePlayerMessage;
             Loc.LanguageChanged -= RefreshStaticTexts;
+            AiPlanDecisionLog.Recorded -= ForwardDecisionToGateway;
             if (launcher != null) launcher.StateChanged -= HandleLauncherState;
         }
 
@@ -222,7 +242,7 @@ namespace RTS.Chat
 
         private void RefreshStaticTexts()
         {
-            Loc.SetText(sendLabel, Loc.T("Send"));
+            RefreshSendButton();
             if (input.placeholder is TMP_Text ph)
             {
                 ph.text = activeTab == Tab.Ai
@@ -230,12 +250,26 @@ namespace RTS.Chat
                     : Loc.T("Message your opponent... (Enter)");
             }
 
-            // İkon sekmeler: aktif olanın zemini vurgu rengi, diğeri açık gri (ikonlar koyu lacivert)
-            if (playerTabBackground != null)
-                playerTabBackground.color = activeTab == Tab.Player ? ChatPanelStyler.ActiveTabColor : ChatPanelStyler.InactiveTabColor;
-            if (aiTabBackground != null)
-                aiTabBackground.color = activeTab == Tab.Ai ? ChatPanelStyler.ActiveTabColor : ChatPanelStyler.InactiveTabColor;
+            // İkon sekmeler: aktif sekme HUD renginin biraz açık tonu + tam opak ikon; pasif sekme ikonu %60 opak.
+            // Çizgi / kenarlık / sarı renk kullanılmaz (HudTabButtonVisual).
+            if (playerTabVisual != null) playerTabVisual.SetActiveTab(activeTab == Tab.Player);
+            else if (playerTabBackground != null) playerTabBackground.color = activeTab == Tab.Player ? hudStyle.Active : hudStyle.panelColor;
+            if (aiTabVisual != null) aiTabVisual.SetActiveTab(activeTab == Tab.Ai);
+            else if (aiTabBackground != null) aiTabBackground.color = activeTab == Tab.Ai ? hudStyle.Active : hudStyle.panelColor;
             RefreshBadges();
+        }
+
+        // ------------------------------------------------------------------------------------- gönder butonu
+
+        /// <summary>
+        /// Süre tabanlı bekleme yoktur: AI sekmesinde Gönder yalnızca cevap beklenirken pasiftir (AiQuestionGate);
+        /// cevap / hata gelince hemen yeniden aktif olur. Oyuncu sekmesinde her zaman aktiftir.
+        /// </summary>
+        private void RefreshSendButton()
+        {
+            if (sendButton == null) return;
+            sendButton.interactable = activeTab != Tab.Ai || !questionGate.IsWaitingForAnswer;
+            Loc.SetText(sendLabel, Loc.T("Send"));
         }
 
         private void RefreshBadges()
@@ -340,7 +374,7 @@ namespace RTS.Chat
 
             if (question.StartsWith("/"))
             {
-                RunDebugCommand(question.Trim().ToLowerInvariant());
+                RunDebugCommand(question.Trim().ToLowerInvariant()); // yerel demo komutları (LLM çağrısı yok)
                 return;
             }
             if (gateway == null)
@@ -359,7 +393,7 @@ namespace RTS.Chat
                 AddSystem(Tab.Ai, Loc.T("Trying to start the AI Commander again..."));
                 return;
             }
-            if (gateway.IsBusy)
+            if (gateway.IsBusy || !questionGate.TryBegin())
             {
                 AddSystem(Tab.Ai, Loc.T("The AI Commander is still answering the previous question."));
                 return;
@@ -367,11 +401,14 @@ namespace RTS.Chat
 
             AiSafeSnapshot snapshot = AiSnapshotBuilder.Build();
             pendingAiMessage = AddMessage(Tab.Ai, Loc.T("AI Commander"), UITheme.Cyan, Loc.T("Thinking..."), null, UITheme.TextMuted);
+            RefreshSendButton(); // cevap beklenirken pasif
             gateway.Ask(question, snapshot, HandleAiResponse, HandleAiError);
         }
 
         private void HandleAiError(string error)
         {
+            questionGate.Complete();
+            RefreshSendButton();
             string text = Loc.T(error);
             if (pendingAiMessage != null) pendingAiMessage.Set(Loc.T("AI Commander"), UITheme.Danger, text);
             else AddSystem(Tab.Ai, text);
@@ -383,7 +420,10 @@ namespace RTS.Chat
 
         private void HandleAiResponse(AiAskResponse r)
         {
+            questionGate.Complete();
+            RefreshSendButton();
             string meta = BuildMeta(r);
+            lastEvidence = BuildEvidence(r);
             if (pendingAiMessage != null) pendingAiMessage.Set(Loc.T("AI Commander"), UITheme.Cyan, r.answer, meta);
             else AddMessage(Tab.Ai, Loc.T("AI Commander"), UITheme.Cyan, r.answer, meta);
             pendingAiMessage = null;
@@ -411,6 +451,16 @@ namespace RTS.Chat
             return string.Join("  |  ", parts);
         }
 
+        /// <summary>"Neden?" paneli: planın özeti, güveni ve dayandığı araçlar / bilgi kaynakları (LLM çağrısı yapılmaz).</summary>
+        private static string BuildEvidence(AiAskResponse r)
+        {
+            List<string> lines = new List<string>();
+            if (r.plan != null && !string.IsNullOrEmpty(r.plan.summary)) lines.Add(r.plan.summary);
+            if (r.tools_used != null && r.tools_used.Length > 0) lines.Add(Loc.T("Tools") + ": " + string.Join(", ", r.tools_used));
+            if (r.sources != null && r.sources.Length > 0) lines.Add(Loc.T("Sources") + ": " + string.Join(", ", r.sources));
+            return string.Join("\n", lines);
+        }
+
         /// <summary>Plan Unity'de şemaya göre yeniden süzülür; şemaya uymayan aksiyon kartta hiç gösterilmez.</summary>
         private void ShowPlan(string requestId, AiActionPlan plan, string[] warnings, bool limited)
         {
@@ -432,33 +482,48 @@ namespace RTS.Chat
                 }
             }
 
+            // Oda ayarı maç başında kilitlenmiştir (AiRoomSettings.LockForMatch); kart ve oturum aynı değeri kullanır
+            bool executionAllowed = AiRoomSettings.ExecutionAllowed;
+            AiPlanSession session = new AiPlanSession(requestId, valid, AiSnapshotBuilder.CurrentMatchId());
+
             AiPlanCardView card = Instantiate(planCardPrefab, aiLog.content);
             card.gameObject.SetActive(true);
             Track(Tab.Ai, card.gameObject);
-            card.Show(valid, validWarnings, plan.confidence, limited,
-                () => ApprovePlan(requestId, card, valid),
-                () => RejectPlan(requestId, card, valid));
+            card.Show(valid, validWarnings, plan.confidence, limited, executionAllowed, lastEvidence,
+                () => ApplySelected(session, card),
+                () => RejectPlan(session, card));
+            if (!executionAllowed) session.MarkAdviceOnly(); // danışma modu: plan kaydedilir ve kapanır
             ScrollToBottom(aiLog);
         }
 
-        private void ApprovePlan(string requestId, AiPlanCardView card, List<AiAction> actions)
+        /// <summary>
+        /// "Seçilenleri Uygula": yalnızca işaretli maddeler, sırayla, GÜNCEL duruma karşı yeniden doğrulanıp
+        /// GameCommands üzerinden uygulanır (AiPlanSession). aiExec kapalıysa oturum hiçbir şey uygulamaz.
+        /// </summary>
+        private void ApplySelected(AiPlanSession session, AiPlanCardView card)
         {
-            // Onay anında güncel durumla yeniden doğrulama + normal komut yolu (GameCommands → GameActionValidator)
-            List<AiPlanExecutor.ActionResult> results = AiPlanExecutor.Execute(actions);
-            card.ShowResult(true, results);
-            List<string> lines = new List<string>();
-            foreach (AiPlanExecutor.ActionResult res in results) lines.Add((res.Ok ? "OK: " : "REJECTED: ") + res.Message);
-            Debug.Log($"[AI Plan] {requestId} APPROVED -> {string.Join(" | ", lines)}");
-            gateway?.SendPlanDecision(new AiPlanDecision { request_id = requestId, decision = "APPROVED", results = lines.ToArray() });
+            List<AiPlanItemResult> results = session.Apply(card.GetSelection(), AiRoomSettings.ExecutionAllowed, commandGateway);
+            if (results == null)
+            {
+                AddSystem(Tab.Ai, Loc.T("In this room AI plans are shown as suggestions only."), UITheme.Warning);
+                card.ShowResults(false, null);
+                return;
+            }
+            card.ShowResults(true, results);
             ScrollToBottom(aiLog);
         }
 
-        private void RejectPlan(string requestId, AiPlanCardView card, List<AiAction> actions)
+        private void RejectPlan(AiPlanSession session, AiPlanCardView card)
         {
-            card.ShowResult(false, null);
-            Debug.Log($"[AI Plan] {requestId} REJECTED by player ({actions.Count} actions, no game state change).");
-            gateway?.SendPlanDecision(new AiPlanDecision { request_id = requestId, decision = "REJECTED" });
+            session.Reject(AiRoomSettings.ExecutionAllowed); // oyun durumu değişmez, yalnızca kayıt
+            card.ShowResults(false, null);
             ScrollToBottom(aiLog);
+        }
+
+        /// <summary>Plan karar kaydını gateway'in denetim günlüğüne de gönderir (değerlendirme metrikleri için).</summary>
+        private void ForwardDecisionToGateway(AiPlanDecisionRecord record)
+        {
+            if (gateway != null && record != null && !record.request_id.StartsWith("local")) gateway.SendPlanDecision(record);
         }
 
         // ------------------------------------------------------------------------------------- demo komutları
@@ -500,9 +565,41 @@ namespace RTS.Chat
                 AddSystem(Tab.Ai, Loc.T("Schema-invalid test plan injected locally (no AI)."));
                 ShowPlan("local-test-schema", plan, null, false);
             }
+            else if (cmd == "/test-attack")
+            {
+                // Sis altındaki bir bölgeye ATTACK (doğrulayıcı "Hedef görünür değil" demeli) + görünür bir düşmana ATTACK +
+                // GATHER. Görünür hedef seçimi yalnızca güvenli snapshot'taki (fog-filtreli) bilgiden yapılır.
+                AiSafeSnapshot snap = AiSnapshotBuilder.Build();
+                HashSet<string> seen = new HashSet<string>();
+                foreach (AiEnemyGroup e in snap.visible_enemies) seen.Add(e.region);
+                foreach (AiEnemyGroup e in snap.visible_enemy_buildings) seen.Add(e.region);
+                string hiddenZone = "NorthEast";
+                for (int i = AiPlanSchema.Zones.Length - 1; i >= 0; i--)
+                {
+                    string z = AiPlanSchema.Zones[i];
+                    if (!seen.Contains(z) && z != snap.base_region) { hiddenZone = z; break; }
+                }
+
+                List<AiAction> actions = new List<AiAction>
+                {
+                    new AiAction { action_type = "ATTACK", target_zone = hiddenZone, target_type = "TownCenter", count = 2,
+                                   reason = "Replayed test: the target is under fog of war." },
+                };
+                if (snap.visible_enemies.Length > 0)
+                {
+                    AiEnemyGroup v = snap.visible_enemies[0];
+                    actions.Add(new AiAction { action_type = "ATTACK", target_zone = v.region, target_type = v.type, count = 1,
+                                               reason = "Replayed test: a currently visible enemy." });
+                }
+                actions.Add(new AiAction { action_type = "GATHER", resource_type = "Wood", count = 1,
+                                           reason = "Replayed test: one idle worker to wood." });
+
+                AddSystem(Tab.Ai, Loc.T("Test plan with ATTACK and GATHER injected locally (no AI)."));
+                ShowPlan("local-test-attack", new AiActionPlan { summary = "Replayed ATTACK / GATHER plan", confidence = 0.5f, actions = actions.ToArray() }, null, false);
+            }
             else
             {
-                AddSystem(Tab.Ai, Loc.T("Commands: /test-invalid, /test-schema"));
+                AddSystem(Tab.Ai, Loc.T("Commands: /test-invalid, /test-schema, /test-attack"));
             }
         }
     }

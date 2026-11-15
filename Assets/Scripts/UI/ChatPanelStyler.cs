@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -27,9 +28,20 @@ namespace RTS.UI
         public static Sprite PlayerTabIcon;
         public static Sprite AiTabIcon;
 
-        /// <summary>Pasif sekme zemini (ikonlar koyu lacivert olduğu için zemin açık renktir); aktif sekme vurgu rengidir.</summary>
-        public static Color InactiveTabColor => UITheme.TextSecondary;
-        public static Color ActiveTabColor => UITheme.Accent;
+        /// <summary>
+        /// Sekme butonlarının renk kaynağı (Assets/Resources/HudStyle.asset). Editör aracı Build'den önce atar;
+        /// boşsa HudStyle.Load() kullanılır. Renkler sabit kodlanmaz.
+        /// </summary>
+        public static HudStyle TabHudStyle;
+
+        /// <summary>Son çalıştırmada sekme butonlarından kaldırılan çizgi / kenarlık kaynakları (Console raporu için).</summary>
+        public static readonly List<string> LastTabCleanup = new List<string>();
+
+        /// <summary>Butonun yanında / çevresinde çizgi oluşturabilecek eski çocuk objeler (kaldırılır).</summary>
+        private static readonly string[] LineChildNames =
+        {
+            "Frame", "Border", "Line", "Divider", "Underline", "Indicator", "Highlight", "ActiveBar", "Label", "Shine", "Selected", "Outline"
+        };
 
         public static RectTransform Build(RectTransform bottomPanel, TMP_FontAsset font)
         {
@@ -93,40 +105,62 @@ namespace RTS.UI
         }
 
         /// <summary>
-        /// Kare ikon sekmesi: açık renkli yuvarlak zemin (aktifken vurgu rengi) + kullanıcı ikonu +
-        /// sağ üstte okunmamış mesaj rozeti. Zemin rengini oyunda ChatPanelController değiştirir.
+        /// Kare ikon sekmesi (AI / Oyuncu sohbeti geçişi): HUD renginde düz yuvarlak zemin + ayrı çocuk Image'da beyaz ikon +
+        /// sağ üstte okunmamış mesaj rozeti. Çizgi, kenarlık, Outline/Shadow veya sarı renk YOKTUR; aktif sekme yalnızca
+        /// zeminin biraz açık tonu ve tam opak ikonla belli olur (HudTabButtonVisual). Button.transition = None ve
+        /// Navigation = None: renkler doğrudan HudStyle'dan gelir, tıklamadan sonra seçim vurgusu kalmaz.
         /// </summary>
         private static void BuildIconTab(RectTransform rail, string name, Sprite icon, float y, TMP_FontAsset font)
         {
+            HudStyle style = TabHudStyle != null ? TabHudStyle : HudStyle.Load();
             RectTransform tab = UIStyler.EnsureRect(rail, name);
             UIStyler.Place(tab, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, y), new Vector2(TabButtonSize, TabButtonSize));
 
+            // ---- çizgi / kenarlık kaynaklarını temizle
+            foreach (string childName in LineChildNames)
+            {
+                if (tab.Find(childName) != null)
+                {
+                    UIStyler.RemoveChild(tab, childName);
+                    LastTabCleanup.Add($"{name}/{childName} (child object)");
+                }
+            }
+            foreach (Shadow fx in tab.GetComponentsInChildren<Shadow>(true)) // Outline, Shadow'dan türer
+            {
+                LastTabCleanup.Add($"{name}: {fx.GetType().Name} on '{fx.gameObject.name}'");
+                Object.DestroyImmediate(fx);
+            }
+            UIHoverFx hover = tab.GetComponent<UIHoverFx>();
+            if (hover != null)
+            {
+                LastTabCleanup.Add($"{name}: UIHoverFx (border hover tint)");
+                Object.DestroyImmediate(hover);
+            }
+
+            // ---- zemin: düz, kenarsız yuvarlak sprite; renk HUD panel rengi (beyaz değil)
             Image bg = UIStyler.GetOrAdd<Image>(tab.gameObject);
             UIStyler.SetSprite(bg, UITheme.Rounded(UIStyler.RadiusMedium));
-            bg.color = InactiveTabColor;
+            bg.color = style.panelColor;
             bg.raycastTarget = true;
 
             Button b = UIStyler.GetOrAdd<Button>(tab.gameObject);
             b.targetGraphic = bg;
-            b.transition = Selectable.Transition.ColorTint;
-            ColorBlock cb = ColorBlock.defaultColorBlock;
-            cb.normalColor = Color.white;
-            cb.highlightedColor = new Color(0.9f, 0.9f, 0.9f, 1f);
-            cb.pressedColor = new Color(0.75f, 0.75f, 0.75f, 1f);
-            cb.selectedColor = Color.white;
-            cb.fadeDuration = 0.08f;
-            b.colors = cb;
+            b.transition = Selectable.Transition.None;
+            b.colors = style.ToColorBlock();
+            Navigation nav = b.navigation;
+            nav.mode = Navigation.Mode.None;
+            b.navigation = nav;
 
-            Image border = UIStyler.EnsureImage(tab, "Frame", UITheme.RoundedOutline(UIStyler.RadiusMedium, 1.5f), UITheme.WithAlpha(Color.white, 0.35f));
-            UIStyler.Stretch(border.rectTransform);
-
+            // ---- ikon: ayrı çocuk Image, beyaz, oran korunur, tıklamayı engellemez
             Image iconImg = UIStyler.EnsureImage(tab, "Icon", icon, Color.white);
             iconImg.preserveAspect = true;
+            iconImg.raycastTarget = false;
             iconImg.enabled = icon != null;
-            UIStyler.Stretch(iconImg.rectTransform, 9f, 9f, 9f, 9f);
+            UIStyler.Stretch(iconImg.rectTransform, 12f, 12f, 12f, 12f);
+            iconImg.transform.SetAsFirstSibling();
 
-            // Seçili sekme yalnızca zemin rengiyle (altın) belirtilir; önceki sürümdeki yan çubuk kaldırılır
-            UIStyler.RemoveChild(tab, "ActiveBar");
+            HudTabButtonVisual visual = UIStyler.GetOrAdd<HudTabButtonVisual>(tab.gameObject);
+            visual.Configure(bg, iconImg, style);
 
             Image badge = UIStyler.EnsureImage(tab, "UnreadBadge", UITheme.Rounded(9), UITheme.Danger);
             UIStyler.Place(badge.rectTransform, new Vector2(1f, 1f), new Vector2(0.5f, 0.5f), new Vector2(-4f, -4f), new Vector2(20f, 18f));
@@ -263,7 +297,13 @@ namespace RTS.UI
             t.lineSpacing = 2f;
         }
 
-        /// <summary>Onay bekleyen plan kartı: başlık, aksiyonlar, güven, Onayla / Reddet ve sonuç satırı.</summary>
+        public const string PlanRowTemplateName = "RowTemplate";
+
+        /// <summary>
+        /// Plan kartı (prefab): başlık, madde satırları (her satırda işaret kutucuğu + özet / maliyet / gerekçe),
+        /// "Tümünü seç / Temizle", danışma notu, güven, "Seçilenleri Uygula / Reddet / Neden?", gerekçe paneli ve sonuç.
+        /// Satırlar oyunda RowTemplate'ten kopyalanır (madde sayısı plana göre değişir).
+        /// </summary>
         public static void StylePlanCardTemplate(GameObject go, TMP_FontAsset font)
         {
             if (go == null) return;
@@ -287,32 +327,97 @@ namespace RTS.UI
             vlg.childForceExpandWidth = true;
             vlg.childForceExpandHeight = false;
 
-            CardText(root, "Title", "AI Plan - waiting for your approval", 14f, UITheme.Accent, FontStyles.Bold, font);
-            CardText(root, "Body", "[1] Train 3 Spearman", 14f, UITheme.TextPrimary, FontStyles.Normal, font);
-            CardText(root, "Footer", "Confidence: 80%", 12f, UITheme.TextMuted, FontStyles.Italic, font);
+            // Eski sürümün tek metinli gövdesi ve "Onayla" butonu kaldırılır
+            UIStyler.RemoveChild(root, "Body");
 
-            RectTransform buttons = UIStyler.EnsureRect(root, "Buttons");
-            HorizontalLayoutGroup hlg = UIStyler.GetOrAdd<HorizontalLayoutGroup>(buttons.gameObject);
+            int order = 1;
+            CardText(root, "Title", "AI Plan - select the items to apply", 14f, UITheme.Accent, FontStyles.Bold, font).transform.SetSiblingIndex(order++);
+
+            // ---- madde satırları
+            RectTransform rows = UIStyler.EnsureRect(root, "Rows");
+            rows.SetSiblingIndex(order++);
+            VerticalLayoutGroup rowsLayout = UIStyler.GetOrAdd<VerticalLayoutGroup>(rows.gameObject);
+            rowsLayout.spacing = 4f;
+            rowsLayout.childAlignment = TextAnchor.UpperLeft;
+            rowsLayout.childControlWidth = true;
+            rowsLayout.childControlHeight = true;
+            rowsLayout.childForceExpandWidth = true;
+            rowsLayout.childForceExpandHeight = false;
+
+            RectTransform row = UIStyler.EnsureRect(rows, PlanRowTemplateName);
+            HorizontalLayoutGroup rowLayout = UIStyler.GetOrAdd<HorizontalLayoutGroup>(row.gameObject);
+            rowLayout.spacing = 8f;
+            rowLayout.childAlignment = TextAnchor.UpperLeft;
+            rowLayout.childControlWidth = true;
+            rowLayout.childControlHeight = true;
+            rowLayout.childForceExpandWidth = false;
+            rowLayout.childForceExpandHeight = false;
+
+            Toggle check = UIStyler.EnsureCheckbox(row, "Check", 20f);
+            LayoutElement checkLe = UIStyler.GetOrAdd<LayoutElement>(check.gameObject);
+            checkLe.minWidth = checkLe.preferredWidth = 20f;
+            checkLe.minHeight = checkLe.preferredHeight = 20f;
+            check.isOn = false;
+            check.transform.SetAsFirstSibling();
+
+            TextMeshProUGUI rowText = CardText(row, "Text", "[1] Train 4 Spearman  (240F 80G)", 14f, UITheme.TextPrimary, FontStyles.Normal, font);
+            LayoutElement textLe = UIStyler.GetOrAdd<LayoutElement>(rowText.gameObject);
+            textLe.flexibleWidth = 1f;
+            rowText.transform.SetAsLastSibling();
+            row.gameObject.SetActive(false);
+
+            // ---- tümünü seç / temizle
+            RectTransform select = ButtonRow(root, "SelectRow", 24f);
+            select.SetSiblingIndex(order++);
+            SizedButton(select, "SelectAllButton", "Select all", UIButtonStyle.Ghost, 12f, 100f, font);
+            SizedButton(select, "ClearButton", "Clear", UIButtonStyle.Ghost, 12f, 80f, font);
+
+            CardText(root, "AdviceNote", "In this room AI plans are shown as suggestions only.", 13f, UITheme.Warning, FontStyles.Italic, font)
+                .transform.SetSiblingIndex(order++);
+            CardText(root, "Footer", "Confidence: 80%", 12f, UITheme.TextMuted, FontStyles.Italic, font).transform.SetSiblingIndex(order++);
+
+            // ---- karar butonları
+            RectTransform buttons = ButtonRow(root, "Buttons", 32f);
+            buttons.SetSiblingIndex(order++);
+            UIStyler.RemoveChild(buttons, "ApproveButton");
+            SizedButton(buttons, "ApplyButton", "Apply Selected", UIButtonStyle.Success, 14f, 170f, font).transform.SetSiblingIndex(0);
+            SizedButton(buttons, "RejectButton", "Reject", UIButtonStyle.Danger, 14f, 100f, font).transform.SetSiblingIndex(1);
+            SizedButton(buttons, "WhyButton", "Why?", UIButtonStyle.Secondary, 14f, 80f, font).transform.SetSiblingIndex(2);
+
+            TextMeshProUGUI why = CardText(root, "WhyText", string.Empty, 12f, UITheme.TextSecondary, FontStyles.Normal, font);
+            why.transform.SetSiblingIndex(order++);
+            why.gameObject.SetActive(false);
+
+            TextMeshProUGUI result = CardText(root, "Result", string.Empty, 13f, UITheme.TextPrimary, FontStyles.Normal, font);
+            result.gameObject.SetActive(false);
+            result.transform.SetAsLastSibling();
+        }
+
+        private static RectTransform ButtonRow(Transform root, string name, float height)
+        {
+            RectTransform r = UIStyler.EnsureRect(root, name);
+            HorizontalLayoutGroup hlg = UIStyler.GetOrAdd<HorizontalLayoutGroup>(r.gameObject);
             hlg.spacing = 8f;
             hlg.childAlignment = TextAnchor.MiddleLeft;
             hlg.childControlWidth = true;
             hlg.childControlHeight = true;
             hlg.childForceExpandWidth = false;
             hlg.childForceExpandHeight = true;
-            LayoutElement rowLe = UIStyler.GetOrAdd<LayoutElement>(buttons.gameObject);
-            rowLe.preferredHeight = 32f;
-            rowLe.minHeight = 32f;
+            LayoutElement le = UIStyler.GetOrAdd<LayoutElement>(r.gameObject);
+            le.preferredHeight = height;
+            le.minHeight = height;
+            return r;
+        }
 
-            Button approve = BuildButton(buttons, "ApproveButton", "Approve", UIButtonStyle.Success, 14f, font);
-            LayoutElement ale = UIStyler.GetOrAdd<LayoutElement>(approve.gameObject);
-            ale.preferredWidth = 130f;
-            Button reject = BuildButton(buttons, "RejectButton", "Reject", UIButtonStyle.Danger, 14f, font);
-            LayoutElement rle = UIStyler.GetOrAdd<LayoutElement>(reject.gameObject);
-            rle.preferredWidth = 110f;
-
-            TextMeshProUGUI result = CardText(root, "Result", string.Empty, 13f, UITheme.TextPrimary, FontStyles.Normal, font);
-            result.gameObject.SetActive(false);
-            result.transform.SetAsLastSibling();
+        private static Button SizedButton(Transform parent, string name, string label, UIButtonStyle style, float fontSize, float width, TMP_FontAsset font)
+        {
+            Button b = BuildButton(parent, name, label, style, fontSize, font);
+            LayoutElement le = UIStyler.GetOrAdd<LayoutElement>(b.gameObject);
+            le.preferredWidth = width;
+            Navigation nav = b.navigation;
+            nav.mode = Navigation.Mode.None;
+            b.navigation = nav;
+            return b;
         }
 
         private static TextMeshProUGUI CardText(Transform root, string name, string text, float size, Color color, FontStyles style, TMP_FontAsset font)

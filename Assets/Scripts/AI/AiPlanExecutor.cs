@@ -9,7 +9,7 @@ using UnityEngine;
 namespace RTS.AI
 {
     /// <summary>
-    /// Oyuncunun ONAYLADIĞI bir AI planını yürütür (Tutorial 5, adım 5-6).
+    /// Oyuncunun ONAYLADIĞI (ve aiExec açık odada seçtiği) AI plan maddelerini yürütür (Tutorial 5, adım 5-6).
     /// Her aksiyon, oyuncunun butonla verdiği komutlarla AYNI yoldan geçer: GameCommands → GameActionValidator →
     /// (çevrimiçiyse) Photon. Onay anında güncel durum yeniden doğrulanır; plan oluşturulduktan sonra kaynaklar
     /// harcanmışsa veya bina yıkılmışsa aksiyon reddedilir. Ret edilen planda bu sınıf hiç çağrılmaz.
@@ -22,29 +22,25 @@ namespace RTS.AI
             public string Message; // İngilizce; arayüzde Loc.T ile çevrilir
         }
 
-        public static List<ActionResult> Execute(IList<AiAction> actions)
+        /// <summary>
+        /// Tek bir plan maddesini oyuncunun komut yolundan uygular (AiPlanSession sıralı doğrulamadan sonra çağırır).
+        /// GameCommands her komutta GameActionValidator'ı güncel duruma karşı yeniden çalıştırır.
+        /// </summary>
+        public static ActionResult ExecuteOne(AiAction a)
         {
-            List<ActionResult> results = new List<ActionResult>();
-            if (actions == null) return results;
-            for (int i = 0; i < actions.Count; i++)
-            {
-                AiAction a = actions[i];
-                string schemaError = AiPlanSchema.ValidateAction(a);
-                if (schemaError != null)
-                {
-                    results.Add(Fail(schemaError));
-                    continue;
-                }
+            string schemaError = AiPlanSchema.ValidateAction(a);
+            if (schemaError != null) return Fail(schemaError);
 
-                switch (a.action_type)
-                {
-                    case "TRAIN_UNIT": results.Add(Train(AiPlanSchema.ToUnitType(a.unit_type), a.count)); break;
-                    case "BUILD": results.Add(Build(AiPlanSchema.ToBuildingType(a.building_type))); break;
-                    case "RESEARCH": results.Add(Research(a.tech_line)); break;
-                    case "MOVE_GROUP": results.Add(MoveGroup(a.target_zone, a.unit_type)); break;
-                }
+            switch (a.action_type)
+            {
+                case "TRAIN_UNIT": return Train(AiPlanSchema.ToUnitType(a.unit_type), a.count);
+                case "BUILD": return Build(AiPlanSchema.ToBuildingType(a.building_type));
+                case "RESEARCH": return Research(a.tech_line);
+                case "MOVE_GROUP": return MoveGroup(a.target_zone, a.unit_type);
+                case "ATTACK": return Attack(a.target_zone, a.target_type, a.unit_type, a.count);
+                case "GATHER": return Gather(a.resource_type, a.count);
+                default: return Fail($"Unknown action type '{a.action_type}'.");
             }
-            return results;
         }
 
         private static ActionResult Ok(string msg) => new ActionResult { Ok = true, Message = msg };
@@ -231,6 +227,130 @@ namespace RTS.AI
 
             ValidationResult r = GameCommands.RequestMove(group, world);
             return r.Ok ? Ok($"Moving {group.Count} units to {zone}.") : Fail(r.Reason);
+        }
+
+        // ------------------------------------------------------------------------------------------ ATTACK
+        /// <summary>
+        /// Görünür hedefe saldırı: hedef VisibilityService'in ŞU AN görünür dediği düşman birim / binalardan seçilir
+        /// (sis altındaki hiçbir şey aday olamaz); hedefe en yakın savaşçılar GameCommands.RequestAttack ile gönderilir.
+        /// </summary>
+        private static ActionResult Attack(string zone, string targetType, string unitTypeName, int count)
+        {
+            ISelectable target = FindVisibleTarget(zone, targetType);
+            if (target == null) return Fail("Target is not visible.");
+
+            UnitType filter = string.IsNullOrEmpty(unitTypeName) ? UnitType.None : AiPlanSchema.ToUnitType(unitTypeName);
+            List<Unit> army = CombatUnits(filter);
+            if (army.Count < count) return Fail($"Not enough combat units (have {army.Count}, need {count}).");
+
+            Vector2 targetPos = target.WorldPosition;
+            army.Sort((x, y) => ((Vector2)x.transform.position - targetPos).sqrMagnitude
+                .CompareTo(((Vector2)y.transform.position - targetPos).sqrMagnitude));
+            army.RemoveRange(count, army.Count - count);
+
+            ValidationResult r = GameCommands.RequestAttack(army, target);
+            return r.Ok ? Ok($"{army.Count} units attacking {target.DisplayName} in {zone}.") : Fail(r.Reason);
+        }
+
+        /// <summary>Yerel oyuncunun kullanılabilir savaşçıları (işçi, binadaki ve kule görevindeki birimler hariç).</summary>
+        public static List<Unit> CombatUnits(UnitType filter)
+        {
+            List<Unit> list = new List<Unit>();
+            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(ResourceManager.LocalPlayerActorNumber);
+            for (int i = 0; i < units.Count; i++)
+            {
+                Unit u = units[i];
+                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || u.Data == null) continue;
+                if (!AiPlanSchema.IsCombatUnit(u.Data.unitType) || u.Data.canGatherAndBuild) continue;
+                if (filter != UnitType.None && u.Data.unitType != filter) continue;
+                if (DefenseTower.FindTowerAssignedTo(u) != null) continue;
+                list.Add(u);
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// Bölgedeki, türü eşleşen ve VisibilityService'e göre şu an görünür düşman birim / bina (bölge merkezine en yakın).
+        /// targetType boşsa önce birimler, sonra binalar aranır. Görünür değilse null.
+        /// </summary>
+        public static ISelectable FindVisibleTarget(string zone, string targetType)
+        {
+            RTS.Fog.VisibilityService vis = RTS.Fog.VisibilityService.Instance;
+            if (vis == null || string.IsNullOrEmpty(zone)) return null;
+            int localId = ResourceManager.LocalPlayerActorNumber;
+            Vector2Int center = ZoneCenterCell(zone);
+            ISelectable best = null;
+            float bestDist = float.MaxValue;
+
+            void Consider(ISelectable s, string typeName)
+            {
+                if (s == null || !s.IsAlive || s.OwnerId == localId) return;
+                if (!string.IsNullOrEmpty(targetType) && typeName != targetType) return;
+                if (AiSnapshotBuilder.RegionOf(s.GridCell) != zone) return;
+                float d = (s.GridCell - center).sqrMagnitude;
+                if (d < bestDist) { bestDist = d; best = s; }
+            }
+
+            foreach (Unit u in vis.GetVisibleEnemyUnits(localId))
+                Consider(u, u != null && u.Data != null ? u.Data.unitType.ToString() : string.Empty);
+            if (best == null || !string.IsNullOrEmpty(targetType))
+            {
+                foreach (Building b in vis.GetVisibleEnemyBuildings(localId))
+                    Consider(b, b != null && b.Data != null ? b.Data.buildingType.ToString() : string.Empty);
+            }
+            return best;
+        }
+
+        // ------------------------------------------------------------------------------------------ GATHER
+        /// <summary>Boştaki işçileri, o türden keşfedilmiş en yakın kaynak düğümüne GameCommands.RequestGather ile gönderir.</summary>
+        private static ActionResult Gather(string resourceName, int count)
+        {
+            if (!AiPlanSchema.TryToResourceType(resourceName, out ResourceType type)) return Fail($"Unknown resource type '{resourceName}'.");
+            List<Unit> idle = IdleWorkers();
+            if (idle.Count < count) return Fail($"Not enough idle workers (have {idle.Count}, need {count}).");
+            idle.RemoveRange(count, idle.Count - count);
+
+            Vector2 centroid = Vector2.zero;
+            foreach (Unit u in idle) centroid += (Vector2)u.transform.position;
+            centroid /= Mathf.Max(1, idle.Count);
+
+            ResourceNode node = FindExploredNode(type, centroid);
+            if (node == null) return Fail($"No explored {type} source found.");
+
+            ValidationResult r = GameCommands.RequestGather(idle, node);
+            return r.Ok ? Ok($"{idle.Count} workers gathering {type}.") : Fail(r.Reason);
+        }
+
+        /// <summary>Yerel oyuncunun boştaki işçileri (yangın söndüren / binadakiler hariç).</summary>
+        public static List<Unit> IdleWorkers()
+        {
+            List<Unit> list = new List<Unit>();
+            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(ResourceManager.LocalPlayerActorNumber);
+            for (int i = 0; i < units.Count; i++)
+            {
+                Unit u = units[i];
+                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || u.Data == null) continue;
+                bool isWorker = u.Data.canGatherAndBuild || u.Data.unitType == UnitType.Worker;
+                if (!isWorker || u.State != UnitState.Idle || WorkerGatherer.IsUnitFirefighting(u)) continue;
+                list.Add(u);
+            }
+            return list;
+        }
+
+        /// <summary>Keşfedilmiş (Explored / Visible) ve tükenmemiş en yakın kaynak düğümü; yoksa null.</summary>
+        public static ResourceNode FindExploredNode(ResourceType type, Vector2 near)
+        {
+            if (ResourceSpawner.Instance == null || ResourceSpawner.Instance.ActiveNodes == null) return null;
+            ResourceNode best = null;
+            float bestDist = float.MaxValue;
+            foreach (KeyValuePair<int, ResourceNode> kvp in ResourceSpawner.Instance.ActiveNodes)
+            {
+                ResourceNode n = kvp.Value;
+                if (n == null || n.ResourceType != type || n.IsDepleted || !n.IsRevealed) continue;
+                float d = ((Vector2)n.transform.position - near).sqrMagnitude;
+                if (d < bestDist) { bestDist = d; best = n; }
+            }
+            return best;
         }
 
         /// <summary>VisibilityService.ComputeRegionName'in tersi: 3x3 bölgenin merkez hücresi.</summary>

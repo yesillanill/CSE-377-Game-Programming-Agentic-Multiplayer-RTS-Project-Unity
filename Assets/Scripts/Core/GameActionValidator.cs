@@ -394,6 +394,125 @@ namespace RTS.Core
         }
 
         /// <summary>
+        /// Yer seçilmeden önce bina inşasının ön doğrulaması (AI planı): bina türü bilinmeli ve kaynak yetmeli.
+        /// Yerleşim kuralları (harita sınırı, yürünebilirlik, keşif) yer bulunduğunda <see cref="ValidateBuild"/> ile ayrıca kontrol edilir.
+        /// </summary>
+        public static ValidationResult ValidateBuildCost(PlayerState state, BuildingType buildingType)
+        {
+            if (state == null)
+                return ValidationResult.Fail("Player state not found.");
+
+            if (buildingType == BuildingType.None || !state.KnownBuildings.TryGetValue(buildingType, out BuildingSpec spec))
+                return ValidationResult.Fail($"Unknown building type: {buildingType}");
+
+            if (state.Wood < spec.WoodCost || state.Food < spec.FoodCost || state.Gold < spec.GoldCost)
+                return ValidationResult.Fail($"Not enough resources to build! Required: {spec.WoodCost} Wood, {spec.FoodCost} Food, {spec.GoldCost} Gold.");
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// Araştırma binası seçilmeden yapılan ön doğrulama (AI planı): teknolojiyi araştırabilecek TAMAMLANMIŞ bir bina
+        /// olmalı; ardından <see cref="ValidateResearch"/> kuralları (önkoşul, kaynak, eşzamanlı araştırma) uygulanır.
+        /// </summary>
+        public static ValidationResult ValidateResearchAnywhere(PlayerState state, TechType techType, bool isAlreadyResearching)
+        {
+            if (state == null)
+                return ValidationResult.Fail("Player state not found.");
+
+            if (techType == TechType.None || !state.KnownTechs.TryGetValue(techType, out TechSpec spec))
+                return ValidationResult.Fail($"Unknown technology: {techType}");
+
+            BuildingType researcher = BuildingType.None;
+            if (spec.AllowedBuildings != null)
+            {
+                for (int i = 0; i < spec.AllowedBuildings.Length; i++)
+                {
+                    if (state.CompletedBuildings.Contains(spec.AllowedBuildings[i]))
+                    {
+                        researcher = spec.AllowedBuildings[i];
+                        break;
+                    }
+                }
+            }
+
+            if (researcher == BuildingType.None)
+            {
+                BuildingType needed = spec.AllowedBuildings != null && spec.AllowedBuildings.Length > 0
+                    ? spec.AllowedBuildings[0]
+                    : BuildingType.Blacksmith;
+                return ValidationResult.Fail($"Required building ({BuildingName(needed)}) is missing or not completed.");
+            }
+
+            return ValidateResearch(state, techType, researcher, isAlreadyResearching);
+        }
+
+        /// <summary>
+        /// AI planındaki ATTACK maddesinin doğrulaması (dünya bilgisi çağıran tarafından verilir):
+        /// - Sayı 1-20 aralığında olmalı
+        /// - Saldıran tür savaşçı olmalı (işçi saldırı planına dahil edilemez)
+        /// - Hedef VisibilityService'e göre ŞU AN görünür olmalı (fog-of-war güvenliği; sis altındaki hedefe saldırı önerilemez)
+        /// - Oyuncunun yeterli sayıda savaşçı birimi olmalı
+        /// - Ardından mevcut <see cref="ValidateAttack"/> kuralları (sahiplik, hedef canlı / düşman, hücre görünürlüğü)
+        /// </summary>
+        public static ValidationResult ValidateAttackOrder(
+            PlayerState state,
+            int requestedCount,
+            bool attackerTypeIsCombat,
+            int availableCombatUnits,
+            bool targetVisible,
+            int targetOwnerId,
+            Vector2Int targetCell,
+            bool targetAlive = true)
+        {
+            if (state == null)
+                return ValidationResult.Fail("Player state not found.");
+
+            if (requestedCount < MinTrainCount || requestedCount > MaxTrainCount)
+                return ValidationResult.Fail($"Invalid unit count ({requestedCount}). Must be between {MinTrainCount} and {MaxTrainCount}.");
+
+            if (!attackerTypeIsCombat)
+                return ValidationResult.Fail("Only combat units can attack.");
+
+            if (!targetVisible)
+                return ValidationResult.Fail("Target is not visible.");
+
+            if (availableCombatUnits < requestedCount)
+                return ValidationResult.Fail($"Not enough combat units (have {availableCombatUnits}, need {requestedCount}).");
+
+            return ValidateAttack(state, requestedCount, true, targetOwnerId, targetCell, targetAlive);
+        }
+
+        /// <summary>
+        /// AI planındaki GATHER maddesinin doğrulaması:
+        /// - Sayı 1-20 aralığında olmalı
+        /// - O türde keşfedilmiş (Explored / Visible) ve tükenmemiş bir kaynak düğümü olmalı
+        /// - Yeterli sayıda BOŞTA işçi olmalı (çalışan işçiler AI planıyla işinden alınmaz)
+        /// - Ardından mevcut <see cref="ValidateGather"/> kuralları
+        /// </summary>
+        public static ValidationResult ValidateGatherOrder(
+            PlayerState state,
+            ResourceType resourceType,
+            int requestedWorkers,
+            int idleWorkers,
+            bool exploredSourceExists)
+        {
+            if (state == null)
+                return ValidationResult.Fail("Player state not found.");
+
+            if (requestedWorkers < MinTrainCount || requestedWorkers > MaxTrainCount)
+                return ValidationResult.Fail($"Invalid unit count ({requestedWorkers}). Must be between {MinTrainCount} and {MaxTrainCount}.");
+
+            if (!exploredSourceExists)
+                return ValidationResult.Fail($"No explored {resourceType} source found.");
+
+            if (idleWorkers < requestedWorkers)
+                return ValidationResult.Fail($"Not enough idle workers (have {idleWorkers}, need {requestedWorkers}).");
+
+            return ValidateGather(state, requestedWorkers, true, true);
+        }
+
+        /// <summary>
         /// Kaynak toplama (GATHER) isteğini doğrular.
         /// </summary>
         public static ValidationResult ValidateGather(

@@ -51,6 +51,12 @@ namespace RTS.UI
         public const string RoomCodeBadgeName = "RoomCodeBadge";
         public const string RoomCodeTextName = "RoomCodeText";
 
+        // Bekleme odası: "AI planlarını uygulamaya izin ver" (oda özelliği aiExec, yalnızca oda sahibi değiştirir)
+        public const string AiExecRowName = "AiExecRow";
+        public const string AiExecToggleName = "AiExecToggle";
+        public const string AiExecLabelName = "AiExecLabel";
+        public const string AiExecHintName = "AiExecHint";
+
         /// <summary>Oda gizlilik açılır listesinin İngilizce seçenek anahtarları (0: Public, 1: Private).</summary>
         public static readonly string[] VisibilityOptionKeys = { "Public", "Private" };
 
@@ -683,9 +689,22 @@ namespace RTS.UI
             CreatePlayerSlot(card, "Player1Slot", 230f, TeamColorHelper.Player1Blue, FindText(panel, "Player1Text"));
             CreatePlayerSlot(card, "Player2Slot", 312f, TeamColorHelper.Player2Red, FindText(panel, "Player2Text"));
 
+            // AI plan uygulama ayarı: oyuncu slotlarının altında; host değiştirir, diğer oyuncu salt okunur görür
+            RectTransform aiRow = UIStyler.EnsureRect(card, AiExecRowName);
+            UIStyler.PlaceTop(aiRow, 396f, new Vector2(640f, 32f));
+            Toggle aiToggle = UIStyler.EnsureCheckbox(aiRow, AiExecToggleName, 22f);
+            UIStyler.Place((RectTransform)aiToggle.transform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(4f, 0f), new Vector2(22f, 22f));
+            aiToggle.isOn = false;
+            TextMeshProUGUI aiLabel = UIStyler.EnsureText(aiRow, AiExecLabelName, "Allow applying AI plans", 17f, UITheme.TextPrimary,
+                FontStyles.Bold, TextAlignmentOptions.MidlineLeft, font);
+            UIStyler.Place(aiLabel.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(38f, 0f), new Vector2(330f, 30f));
+            TextMeshProUGUI aiHint = UIStyler.EnsureText(aiRow, AiExecHintName, "Only the room host can change this.", 13f, UITheme.TextMuted,
+                FontStyles.Italic, TextAlignmentOptions.MidlineRight, font);
+            UIStyler.Place(aiHint.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), Vector2.zero, new Vector2(270f, 30f));
+
             // Butonlar yatay sırada; Başlat butonu sadece host'ta görünür, Ayrıl tek kalırsa ortalanır
             RectTransform row = UIStyler.EnsureRect(card, "ButtonRow");
-            UIStyler.PlaceTop(row, 428f, new Vector2(640f, 60f));
+            UIStyler.PlaceTop(row, 444f, new Vector2(640f, 60f));
             HorizontalLayoutGroup hlg = UIStyler.GetOrAdd<HorizontalLayoutGroup>(row.gameObject);
             hlg.spacing = 16f;
             hlg.childAlignment = TextAnchor.MiddleCenter;

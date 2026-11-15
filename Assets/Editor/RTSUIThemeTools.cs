@@ -103,9 +103,14 @@ namespace RTS.EditorTools
                 Sprite wood = medieval != null ? medieval.woodHudIcon : null;
                 Sprite food = medieval != null ? medieval.foodHudIcon : null;
                 Sprite gold = medieval != null ? medieval.goldHudIcon : null;
-                StyleScene(MainMenuScenePath, "Canvas", root => MainMenuStyler.Apply(root, wood, food, gold));
+                StyleScene(MainMenuScenePath, "Canvas", root =>
+                {
+                    MainMenuStyler.Apply(root, wood, food, gold);
+                    RTSChatSetupTools.WireMainMenuScene(root); // bekleme odası AI ayarı toggle'ı → LobbyManager
+                });
                 StyleScene(GameScenePath, "HUD_Canvas", root =>
                 {
+                    RTSChatSetupTools.PrepareGameScene(root); // HUD rengi (HudStyle) + sekme ikonları
                     HUDStyler.Apply(root);
                     RTSChatSetupTools.WireGameScene(root);
                 });
