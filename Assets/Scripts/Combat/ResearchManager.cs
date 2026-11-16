@@ -34,6 +34,20 @@ namespace RTS.Combat
         private int refundGold;
 
         /// <summary>
+        /// Yerel oyuncu dışındaki takımların (VsAI botu) süren araştırmaları. Yerel araştırma yukarıdaki alanlarda
+        /// eskisi gibi tutulur (HUD ilerleme çubuğu yalnızca onu gösterir).
+        /// </summary>
+        private sealed class TeamResearch
+        {
+            public TechType Tech;
+            public float Timer;
+            public RTS.Buildings.Building Building;
+            public int RefundWood, RefundFood, RefundGold;
+        }
+
+        private readonly Dictionary<int, TeamResearch> otherTeamResearch = new Dictionary<int, TeamResearch>();
+
+        /// <summary>
         /// Araştırmayı yürüten bina yıkıldığı için araştırma iptal edildiğinde tetiklenir.
         /// </summary>
         public event Action<TechType> OnResearchCancelled;
@@ -62,6 +76,8 @@ namespace RTS.Combat
 
         private void Update()
         {
+            TickOtherTeams(Time.deltaTime);
+
             if (!isResearching)
                 return;
 
@@ -109,6 +125,56 @@ namespace RTS.Combat
 
             OnResearchProgressChanged?.Invoke(activeTech, 0f);
             return true;
+        }
+
+        /// <summary>Takımın sürmekte olan bir araştırması var mı? (Yerel oyuncu: eski IsResearching.)</summary>
+        public bool IsResearchingFor(int team)
+        {
+            if (team == ResourceManager.LocalPlayerActorNumber) return isResearching;
+            return otherTeamResearch.ContainsKey(team);
+        }
+
+        /// <summary>
+        /// Takım adına araştırma başlatır. Yerel oyuncu için eski <see cref="StartResearch"/> çağrılır;
+        /// diğer takımlar (VsAI botu) için ayrı bir sayaç tutulur, bitince UnlockTech(team, ...) çağrılır.
+        /// </summary>
+        public bool StartResearchForTeam(int team, TechType techType, RTS.Buildings.Building researcherBuilding,
+            int spentWood, int spentFood, int spentGold)
+        {
+            if (team == ResourceManager.LocalPlayerActorNumber)
+                return StartResearch(techType, researcherBuilding, spentWood, spentFood, spentGold);
+            if (otherTeamResearch.ContainsKey(team) || HasTech(team, techType))
+                return false;
+            otherTeamResearch[team] = new TeamResearch
+            {
+                Tech = techType, Timer = GetResearchDuration(techType), Building = researcherBuilding,
+                RefundWood = spentWood, RefundFood = spentFood, RefundGold = spentGold
+            };
+            return true;
+        }
+
+        private void TickOtherTeams(float dt)
+        {
+            if (otherTeamResearch.Count == 0) return;
+            List<int> teams = new List<int>(otherTeamResearch.Keys);
+            foreach (int team in teams)
+            {
+                TeamResearch r = otherTeamResearch[team];
+                if (r.Building == null || !r.Building.IsAlive)
+                {
+                    // Bina yıkıldı: araştırma iptal, harcanan kaynak o takıma iade
+                    if (ResourceManager.Instance != null)
+                        ResourceManager.Instance.ForTeam(team).Add(r.RefundWood, r.RefundFood, r.RefundGold);
+                    otherTeamResearch.Remove(team);
+                    continue;
+                }
+                r.Timer -= dt;
+                if (r.Timer <= 0f)
+                {
+                    otherTeamResearch.Remove(team);
+                    UnlockTech(team, r.Tech);
+                }
+            }
         }
 
         /// <summary>Süren araştırmayı iptal eder; istenirse harcanan kaynakları iade eder.</summary>

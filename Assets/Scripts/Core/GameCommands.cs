@@ -15,13 +15,74 @@ namespace RTS.Core
     /// maden işçisi ve savunma kulesi askeri komutları.
     /// UI ve girdi sistemleri doğrudan birim/bina metotlarını çağırmaz, yalnızca bu sınıfı kullanır.
     /// Her istek önce GameActionValidator ile doğrulanır; reddedilirse loglanır ve HUD'a olay fırlatılır (FAZ 4).
+    ///
+    /// Takım (VsAI): komutlar varsayılan olarak yerel oyuncu adına verilir (çok oyunculu davranış değişmez).
+    /// VsAI botu komutlarını <c>using (GameCommands.ActAs(TeamContext.BotTeam)) { ... }</c> kapsamında verir; bu kapsamda
+    /// sahiplik kontrolleri, PlayerState (kaynak, nüfus, sis) ve harcama botun takımına göre yapılır. Bot da insanla
+    /// AYNI doğrulayıcıdan (GameActionValidator) geçer. Bot retleri HUD'a değil <see cref="OnTeamActionRejected"/>'a gider.
     /// </summary>
     public static class GameCommands
     {
         /// <summary>
-        /// Bir komut doğrulamadan geçemediğinde HUD'da kısa uyarı göstermek için tetiklenir.
+        /// Bir komut doğrulamadan geçemediğinde HUD'da kısa uyarı göstermek için tetiklenir (yalnızca yerel oyuncu).
         /// </summary>
         public static event Action<string> OnActionRejected;
+
+        /// <summary>Yerel olmayan takım (VsAI botu) adına verilen bir komut reddedildiğinde: (takım, neden).</summary>
+        public static event Action<int, string> OnTeamActionRejected;
+
+        // ActAs kapsamında komutu veren takım (0 = yerel oyuncu)
+        private static int actingTeamOverride = 0;
+
+        /// <summary>Şu an komutu veren takım (varsayılan: yerel oyuncu).</summary>
+        public static int ActingTeam => actingTeamOverride > 0 ? actingTeamOverride : ResourceManager.LocalPlayerActorNumber;
+
+        private static bool IsActingLocal => actingTeamOverride <= 0 || actingTeamOverride == ResourceManager.LocalPlayerActorNumber;
+
+        /// <summary>
+        /// Komutları başka bir takım adına vermek için kapsam açar (yalnızca VsAI bot takımı veya yerel oyuncu).
+        /// Kapsam kapanınca önceki takım geri yüklenir. Ana iş parçacığında, senkron kullanılır.
+        /// </summary>
+        public static IDisposable ActAs(int team)
+        {
+            if (team != ResourceManager.LocalPlayerActorNumber && !TeamContext.IsBotTeam(team))
+                throw new InvalidOperationException($"GameCommands.ActAs({team}): only the local player or the VsAI bot team can issue commands.");
+            int previous = actingTeamOverride;
+            actingTeamOverride = team;
+            return new ActingScope(previous);
+        }
+
+        private sealed class ActingScope : IDisposable
+        {
+            private readonly int previous;
+            private bool disposed;
+            public ActingScope(int previous) { this.previous = previous; }
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+                actingTeamOverride = previous;
+            }
+        }
+
+        /// <summary>Birim komutu veren takıma mı ait? Yerel oyuncu için eski IsMine kontrolü aynen kullanılır.</summary>
+        private static bool Owns(Unit u)
+        {
+            if (u == null) return false;
+            return IsActingLocal ? u.IsMine : u.OwnerId == ActingTeam;
+        }
+
+        private static bool Owns(Building b)
+        {
+            if (b == null) return false;
+            return IsActingLocal ? b.IsMine : b.OwnerId == ActingTeam;
+        }
+
+        private static bool OwnsBuilding(Building b) => Owns(b);
+
+        /// <summary>Komutu veren takımın ekonomisi (yerel oyuncu: eski ResourceManager API'si ile aynı nesne).</summary>
+        private static TeamEconomy ActingEconomy =>
+            ResourceManager.Instance != null ? ResourceManager.Instance.ForTeam(ActingTeam) : null;
 
         public static bool CommandsLocked { get; set; } = false;
 
@@ -37,6 +98,12 @@ namespace RTS.Core
 
         private static ValidationResult Reject(string reason)
         {
+            if (!IsActingLocal)
+            {
+                // Bot retleri oyuncunun HUD'ına düşmez; bot karar logu (BotDecisionLog) bunları kaydeder
+                OnTeamActionRejected?.Invoke(ActingTeam, reason);
+                return ValidationResult.Fail(reason);
+            }
             Debug.LogWarning($"[GameCommands] Command Rejected: {reason}");
             OnActionRejected?.Invoke(reason);
             return ValidationResult.Fail(reason);
@@ -85,9 +152,9 @@ namespace RTS.Core
         {
             if (ResourceManager.Instance != null)
             {
-                return ResourceManager.Instance.BuildLocalPlayerState(extraQueuedPop);
+                return ResourceManager.Instance.BuildPlayerState(ActingTeam, extraQueuedPop);
             }
-            return PlayerState.CreateWithDefaultCatalog(1);
+            return PlayerState.CreateWithDefaultCatalog(ActingTeam);
         }
 
         /// <summary>
@@ -105,7 +172,7 @@ namespace RTS.Core
             bool allOwned = true;
             for (int i = 0; i < units.Count; i++)
             {
-                if (units[i] == null || !units[i].IsMine)
+                if (!Owns(units[i]))
                 {
                     allOwned = false;
                     break;
@@ -165,7 +232,7 @@ namespace RTS.Core
             bool allOwned = true;
             for (int i = 0; i < attackers.Count; i++)
             {
-                if (attackers[i] == null || !attackers[i].IsMine)
+                if (!Owns(attackers[i]))
                 {
                     allOwned = false;
                     break;
@@ -250,7 +317,7 @@ namespace RTS.Core
             {
                 Unit u = workers[i];
                 if (u == null) continue;
-                if (!u.IsMine)
+                if (!Owns(u))
                 {
                     allOwned = false;
                     break;
@@ -310,7 +377,7 @@ namespace RTS.Core
             Vector2Int footprint = bData != null ? bData.footprint : state.KnownBuildings[buildingType].Footprint;
 
             // Görünür düşman birimlerinin üzerine bina kurulamaz (kendi birimlerimiz bina doğunca dışarı yürütülür)
-            if (HasVisibleEnemyUnitInArea(originCell, footprint))
+            if (HasVisibleEnemyUnitInArea(originCell, footprint, ActingTeam))
             {
                 return Fail("Enemy units are in the way.");
             }
@@ -321,7 +388,7 @@ namespace RTS.Core
                 return Fail("Cannot build on farmland.");
             }
 
-            if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(woodCost, foodCost, goldCost))
+            if (ActingEconomy != null && !ActingEconomy.Spend(woodCost, foodCost, goldCost))
             {
                 return Fail("Not enough resources to build.");
             }
@@ -335,7 +402,7 @@ namespace RTS.Core
                 ? bData.resourcePrefabPath
                 : $"Buildings/{buildingType}";
 
-            int localOwnerId = ResourceManager.LocalPlayerActorNumber;
+            int localOwnerId = ActingTeam; // bina komutu veren takıma ait olur (yerel oyuncu veya VsAI botu)
             GameObject buildingGo = null;
 
             if (PhotonNetwork.InRoom)
@@ -384,17 +451,18 @@ namespace RTS.Core
             if (farms == null)
                 return silent ? ValidationResult.Fail("Farming unavailable.") : Reject("Farming is not available.");
 
-            if (!farms.CanPlaceFarmAt(cell, out string reason))
+            // Aynı kurallar her takım için: sınır, engel, mevcut tarla, takımın KENDİ keşif durumu
+            if (!farms.CanPlaceFarmAt(ActingTeam, cell, out string reason))
                 return silent ? ValidationResult.Fail(reason) : Reject(reason);
 
             int woodCost = RTS.Farming.FarmManager.PlotWoodCost;
-            if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(woodCost, 0, 0))
+            if (ActingEconomy != null && !ActingEconomy.Spend(woodCost, 0, 0))
             {
                 const string msg = "Not enough wood for a farm.";
                 return silent ? ValidationResult.Fail(msg) : Reject(msg);
             }
 
-            farms.PlaceLocalPlayerFarm(cell);
+            farms.PlaceFarmFor(ActingTeam, cell);
             return ValidationResult.Success();
         }
 
@@ -410,7 +478,7 @@ namespace RTS.Core
                 return Reject("No Worker selected to farm.");
             if (plot == null || RTS.Farming.FarmManager.Instance == null)
                 return Reject("Invalid farm.");
-            if (!plot.IsMine)
+            if (IsActingLocal ? !plot.IsMine : plot.OwnerId != ActingTeam)
                 return Reject("You can only work on your own farms.");
             if (FilterOutFirefighters(ref workers)) return ValidationResult.Fail(FirefightingBusyMessage);
 
@@ -419,7 +487,7 @@ namespace RTS.Core
             for (int i = 0; i < workers.Count; i++)
             {
                 Unit u = workers[i];
-                if (u == null || !u.IsAlive || !u.IsMine) continue;
+                if (u == null || !u.IsAlive || !Owns(u)) continue;
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
                 if (wg == null) continue;
 
@@ -510,7 +578,7 @@ namespace RTS.Core
             for (int i = 0; i < workers.Count; i++)
             {
                 Unit u = workers[i];
-                if (u != null && u.IsAlive && u.IsMine && u.GetComponent<WorkerGatherer>() != chosen) others.Add(u);
+                if (u != null && u.IsAlive && Owns(u) && u.GetComponent<WorkerGatherer>() != chosen) others.Add(u);
             }
             if (others.Count > 0)
             {
@@ -553,7 +621,7 @@ namespace RTS.Core
             if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
             if (mine == null || mine.Building == null)
                 return Reject("Invalid mine.");
-            if (!mine.IsMine)
+            if (!OwnsBuilding(mine.Building))
                 return Reject("You can only manage your own mines.");
             if (!mine.HasWorker || mine.AssignedWorker == null)
                 return Reject($"There is no worker in this {MineRules.DisplayName}.");
@@ -568,7 +636,7 @@ namespace RTS.Core
         {
             if (mine == null || mine.Building == null || !mine.Building.IsAlive)
                 return Reject("Invalid mine.");
-            if (!mine.IsMine)
+            if (!OwnsBuilding(mine.Building))
                 return Reject("You can only work in your own mines.");
             if (!mine.Building.IsConstructed)
                 return Reject($"The {MineRules.DisplayName} is not finished yet.");
@@ -593,7 +661,7 @@ namespace RTS.Core
             for (int i = 0; i < units.Count && chosen == null; i++)
             {
                 Unit u = units[i];
-                if (u != null && u.IsAlive && u.IsMine && tower.AssignedUnit == u) chosen = u;
+                if (u != null && u.IsAlive && Owns(u) && tower.AssignedUnit == u) chosen = u;
             }
 
             if (chosen == null)
@@ -606,7 +674,7 @@ namespace RTS.Core
                 for (int i = 0; i < units.Count; i++)
                 {
                     Unit u = units[i];
-                    if (u == null || !u.IsAlive || !u.IsMine || u.Data == null) continue;
+                    if (u == null || !u.IsAlive || !Owns(u) || u.Data == null) continue;
                     if (!DefenseTowerRules.CanGarrison(u.Data.unitType)) continue;
                     float dSq = ((Vector2)u.transform.position - towerPos).sqrMagnitude;
                     if (dSq < bestDistSq)
@@ -630,7 +698,7 @@ namespace RTS.Core
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
-                if (u != null && u.IsAlive && u.IsMine && u != chosen) others.Add(u);
+                if (u != null && u.IsAlive && Owns(u) && u != chosen) others.Add(u);
             }
             if (others.Count > 0)
             {
@@ -674,7 +742,7 @@ namespace RTS.Core
             if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
             if (tower == null || tower.Building == null)
                 return Reject("Invalid tower.");
-            if (!tower.IsMine)
+            if (!OwnsBuilding(tower.Building))
                 return Reject("You can only manage your own towers.");
             if (!tower.HasSoldier || tower.AssignedUnit == null)
                 return Reject($"There is no soldier in this {DefenseTowerRules.DisplayName}.");
@@ -689,7 +757,7 @@ namespace RTS.Core
         {
             if (tower == null || tower.Building == null || !tower.Building.IsAlive)
                 return Reject("Invalid tower.");
-            if (!tower.IsMine)
+            if (!OwnsBuilding(tower.Building))
                 return Reject("You can only manage your own towers.");
             if (!tower.Building.IsConstructed)
                 return Reject($"The {DefenseTowerRules.DisplayName} is not finished yet.");
@@ -698,7 +766,7 @@ namespace RTS.Core
 
         private static WorkerGatherer GetOwnWorkerGatherer(Unit u)
         {
-            if (u == null || !u.IsAlive || !u.IsMine) return null;
+            if (u == null || !u.IsAlive || !Owns(u)) return null;
             WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
             return wg != null && !wg.IsFirefighting ? wg : null;
         }
@@ -719,7 +787,7 @@ namespace RTS.Core
                     for (int dy = 0; dy < fp.y; dy++)
                     {
                         Vector2Int c = new Vector2Int(bl.x + dx, bl.y + dy);
-                        if (RTS.Fog.VisibilityService.Instance.IsCellVisible(c))
+                        if (RTS.Fog.VisibilityService.Instance.IsCellVisible(ActingTeam, c))
                             return c;
                     }
                 }
@@ -732,10 +800,16 @@ namespace RTS.Core
         /// </summary>
         public static bool HasVisibleEnemyUnitInArea(Vector2Int originCell, Vector2Int footprint)
         {
+            return HasVisibleEnemyUnitInArea(originCell, footprint, ResourceManager.LocalPlayerActorNumber);
+        }
+
+        /// <summary>Verilen takımın GÖRDÜĞÜ bir düşman birimi footprint alanında mı?</summary>
+        public static bool HasVisibleEnemyUnitInArea(Vector2Int originCell, Vector2Int footprint, int viewerTeam)
+        {
             if (RTS.Fog.VisibilityService.Instance == null)
                 return false;
 
-            List<Unit> enemies = RTS.Fog.VisibilityService.Instance.GetVisibleEnemyUnits(ResourceManager.LocalPlayerActorNumber);
+            List<Unit> enemies = RTS.Fog.VisibilityService.Instance.GetVisibleEnemyUnits(viewerTeam);
             for (int i = 0; i < enemies.Count; i++)
             {
                 Unit e = enemies[i];
@@ -758,7 +832,7 @@ namespace RTS.Core
             if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
             if (unfinishedBuilding == null || !unfinishedBuilding.IsAlive)
                 return Reject("Invalid building.");
-            if (!unfinishedBuilding.IsMine)
+            if (!Owns(unfinishedBuilding))
                 return Reject("You can only construct your own buildings.");
             if (unfinishedBuilding.IsConstructed)
                 return Reject("This building is already constructed.");
@@ -768,7 +842,7 @@ namespace RTS.Core
             for (int i = 0; i < workers.Count; i++)
             {
                 Unit u = workers[i];
-                if (u == null || !u.IsAlive || !u.IsMine) continue;
+                if (u == null || !u.IsAlive || !Owns(u)) continue;
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
                 if (wg != null)
                 {
@@ -792,6 +866,8 @@ namespace RTS.Core
             if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
             if (producerBuilding == null)
                 return Reject("No building selected for training.");
+            if (!IsActingLocal && !Owns(producerBuilding))
+                return Reject("This building does not belong to you.");
 
             if (producerBuilding.TrainingQueue.Count + count > Building.MaxTrainingQueueSize)
             {
@@ -820,7 +896,7 @@ namespace RTS.Core
             int totalFood = spec.FoodCost * count;
             int totalGold = spec.GoldCost * count;
 
-            if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(totalWood, totalFood, totalGold))
+            if (ActingEconomy != null && !ActingEconomy.Spend(totalWood, totalFood, totalGold))
             {
                 return Reject("Not enough resources!");
             }
@@ -842,12 +918,12 @@ namespace RTS.Core
             if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
             if (researcherBuilding == null)
                 return Reject("No building selected for research.");
-            if (!researcherBuilding.IsMine || !researcherBuilding.IsConstructed)
+            if (!Owns(researcherBuilding) || !researcherBuilding.IsConstructed)
                 return Reject("Building must belong to you and be completed.");
 
             PlayerState state = GetCurrentPlayerState();
             BuildingType bType = researcherBuilding.Data != null ? researcherBuilding.Data.buildingType : BuildingType.None;
-            bool alreadyResearching = ResearchManager.Instance != null && ResearchManager.Instance.IsResearching;
+            bool alreadyResearching = ResearchManager.Instance != null && ResearchManager.Instance.IsResearchingFor(ActingTeam);
 
             ValidationResult validation = GameActionValidator.ValidateResearch(
                 state,
@@ -859,14 +935,14 @@ namespace RTS.Core
                 return Reject(validation.Reason);
 
             TechSpec spec = state.KnownTechs[techType];
-            if (ResourceManager.Instance != null && !ResourceManager.Instance.Spend(spec.WoodCost, spec.FoodCost, spec.GoldCost))
+            if (ActingEconomy != null && !ActingEconomy.Spend(spec.WoodCost, spec.FoodCost, spec.GoldCost))
             {
                 return Reject("Not enough resources for research!");
             }
 
             if (ResearchManager.Instance != null)
             {
-                ResearchManager.Instance.StartResearch(techType, researcherBuilding, spec.WoodCost, spec.FoodCost, spec.GoldCost);
+                ResearchManager.Instance.StartResearchForTeam(ActingTeam, techType, researcherBuilding, spec.WoodCost, spec.FoodCost, spec.GoldCost);
             }
 
             return ValidationResult.Success();

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using RTS.Buildings;
 using RTS.Core;
@@ -27,6 +28,12 @@ namespace RTS.Disasters
     /// diğeri de başlar ve iki popup alt alta gösterilir.
     /// Kayıplar popup'ta 0'dan başlayıp gerçekleştikçe artar; toplam kayıp felaket bitmeden bilinemez.
     /// Kural 4 gereği her client yalnızca KENDİ binalarını / birimlerini / kaynaklarını etkiler; yangın görseli RPC ile rakibe de yayılır.
+    ///
+    /// Takım tabanlı (TeamId): felaket durumu takım başına tutulur (<see cref="TeamState"/>). Çok oyunculu modda yalnızca
+    /// yerel oyuncunun takımı vardır (davranış ve senkronizasyon aynen). VsAI'da bot takımı (TeamContext.BotTeam) için
+    /// AYNI kurallarla, AYNI olasılık ve zamanlamayla ikinci bir durum çalışır: bot binaları yanar, birimleri salgından ölür,
+    /// kayıp botun ekonomisinden düşer, botun işçileri (oyun mekaniği gereği) yangına koşar. Popup'lar yalnızca yerel takım için.
+    /// Hedef seçimi: takımın kendi (HasAuthority) bina / birimleri. Rastgelelik: her client'ın yerel UnityEngine.Random'ı (değişmedi).
     /// </summary>
     public class DisasterManager : MonoBehaviour
     {
@@ -64,37 +71,96 @@ namespace RTS.Disasters
 
         private static readonly ResourceType[] LossTypes = { ResourceType.Wood, ResourceType.Food, ResourceType.Gold };
 
+        /// <summary>Bir takımın felaket durumu (zamanlayıcı, yangın, salgın). Yerel takım popup gösterir, bot takımı göstermez.</summary>
+        private sealed class TeamState
+        {
+            public int Team;
+            public bool IsLocal;
+            public float NextDisasterTimer;
+
+            // Eşzamanlı (ikinci) felaket planı
+            public bool OverlapPending;
+            public DisasterType OverlapType;
+            public float OverlapTimer;
+
+            // Yangın durumu
+            public bool FireActive;
+            public Building FireBuilding;
+            public float FireRemainingWork;
+            public readonly int[] FireLossPlanned = new int[3];   // Yangın sonunda ulaşılacak toplam kayıp (oyuncuya gösterilmez)
+            public readonly int[] FireLossApplied = new int[3];   // Şu ana kadar silinmesi planlanan kısım
+            public readonly int[] FireLossActual = new int[3];    // Gerçekten silinen (popup'ta gösterilen)
+
+            // Salgın durumu
+            public bool PlagueActive;
+            public readonly List<Unit> PlagueVictims = new List<Unit>();
+            public readonly List<float> PlagueDeathTimes = new List<float>();
+            public readonly List<Unit> PlagueTintedUnits = new List<Unit>();
+            public int PlagueDeathsDone;
+            public int PlagueActualDeaths;
+            public float PlagueElapsed;
+
+            public bool HasActive => FireActive || PlagueActive;
+            public bool IsActive(DisasterType type) => type == DisasterType.Fire ? FireActive : PlagueActive;
+        }
+
+        /// <summary>Felaket başladı: (takım, tür, hedef hücre, ayrıntı = yanan binanın türü). Bot ve AI Komutan kendi takımını dinler.</summary>
+        public static event Action<int, DisasterType, Vector2Int, string> DisasterStarted;
+
+        /// <summary>Felaket bitti: (takım, tür, binayı kaybettik mi / ölen birim sayısı, ayrıntı).</summary>
+        public static event Action<int, DisasterType, int, string> DisasterEnded;
+
         private bool matchStarted;
-        private float nextDisasterTimer;
+        private readonly List<TeamState> teams = new List<TeamState>();
+        private TeamState local;
 
-        // Eşzamanlı (ikinci) felaket planı
-        private bool overlapPending;
-        private DisasterType overlapType;
-        private float overlapTimer;
+        private TeamState Local
+        {
+            get
+            {
+                if (local == null)
+                {
+                    local = new TeamState { Team = ResourceManager.LocalPlayerActorNumber, IsLocal = true };
+                    teams.Insert(0, local);
+                }
+                return local;
+            }
+        }
 
-        // Yangın durumu
-        private bool fireActive;
-        private Building fireBuilding;
-        private float fireRemainingWork;
-        private readonly int[] fireLossPlanned = new int[3];   // Yangın sonunda ulaşılacak toplam kayıp (oyuncuya gösterilmez)
-        private readonly int[] fireLossApplied = new int[3];   // Şu ana kadar silinmesi planlanan kısım
-        private readonly int[] fireLossActual = new int[3];    // Gerçekten silinen (popup'ta gösterilen)
-
-        // Salgın durumu
-        private bool plagueActive;
-        private readonly List<Unit> plagueVictims = new List<Unit>();
-        private readonly List<float> plagueDeathTimes = new List<float>();
-        private readonly List<Unit> plagueTintedUnits = new List<Unit>();
-        private int plagueDeathsDone;
-        private int plagueActualDeaths;
-        private float plagueElapsed;
-
-        public bool HasActiveDisaster => fireActive || plagueActive;
-        public bool IsFireActive => fireActive;
-        public bool IsPlagueActive => plagueActive;
+        public bool HasActiveDisaster => Local.HasActive;
+        public bool IsFireActive => Local.FireActive;
+        public bool IsPlagueActive => Local.PlagueActive;
         public Sprite PlagueIcon => plagueIcon;
 
-        public bool IsActive(DisasterType type) => type == DisasterType.Fire ? fireActive : plagueActive;
+        public bool IsActive(DisasterType type) => Local.IsActive(type);
+
+        /// <summary>Takımın şu an yanan binası (yoksa null). Bot karşı önlem için kullanır (yalnızca kendi takımı).</summary>
+        public Building GetBurningBuilding(int team)
+        {
+            TeamState s = Find(team);
+            return s != null && s.FireActive ? s.FireBuilding : null;
+        }
+
+        public bool IsPlagueActiveFor(int team)
+        {
+            TeamState s = Find(team);
+            return s != null && s.PlagueActive;
+        }
+
+        private TeamState Find(int team)
+        {
+            for (int i = 0; i < teams.Count; i++) if (teams[i].Team == team) return teams[i];
+            return null;
+        }
+
+        /// <summary>VsAI: bot takımı için aynı kurallarla felaket durumu ekler (idempotent).</summary>
+        public void RegisterTeam(int team)
+        {
+            if (Find(team) != null || team == Local.Team) return;
+            TeamState s = new TeamState { Team = team, IsLocal = false };
+            if (matchStarted) s.NextDisasterTimer = RandomRange(firstDisasterDelayRange);
+            teams.Add(s);
+        }
 
         private void Awake()
         {
@@ -120,7 +186,10 @@ namespace RTS.Disasters
         {
             if (matchStarted) return;
             matchStarted = true;
-            nextDisasterTimer = RandomRange(firstDisasterDelayRange);
+            for (int i = 0; i < teams.Count; i++) teams[i].NextDisasterTimer = RandomRange(firstDisasterDelayRange);
+            Local.NextDisasterTimer = RandomRange(firstDisasterDelayRange);
+            // VsAI: bot takımı da aynı kurallarla felaketlere maruz kalır
+            if (TeamContext.IsVsAI) RegisterTeam(TeamContext.BotTeam);
         }
 
         private void Update()
@@ -129,62 +198,96 @@ namespace RTS.Disasters
 
             if (MatchManager.Instance != null && MatchManager.Instance.IsMatchEnded)
             {
-                if (HasActiveDisaster || overlapPending) AbortAllDisasters();
+                AbortAllDisasters();
                 return;
             }
 
             float dt = Time.deltaTime;
+            TickDebugKeys();
+            for (int i = 0; i < teams.Count; i++) TickTeam(teams[i], dt);
+        }
 
-            if (fireActive) TickFire(dt);
-            if (plagueActive) TickPlague(dt);
+        private void TickTeam(TeamState s, float dt)
+        {
+            if (s.FireActive) TickFire(s, dt);
+            if (s.PlagueActive) TickPlague(s, dt);
 
-            if (overlapPending)
+            if (s.OverlapPending)
             {
                 // İkinci felaket yalnızca ilki hâlâ sürüyorsa başlar ("aynı anda")
-                if (!HasActiveDisaster)
+                if (!s.HasActive)
                 {
-                    overlapPending = false;
+                    s.OverlapPending = false;
                 }
                 else
                 {
-                    overlapTimer -= dt;
-                    if (overlapTimer <= 0f)
+                    s.OverlapTimer -= dt;
+                    if (s.OverlapTimer <= 0f)
                     {
-                        overlapPending = false;
-                        if (!IsActive(overlapType)) TryStart(overlapType);
+                        s.OverlapPending = false;
+                        if (!s.IsActive(s.OverlapType)) TryStart(s, s.OverlapType);
                     }
                 }
             }
 
-            if (HasActiveDisaster) return;
+            if (s.HasActive) return;
 
-            nextDisasterTimer -= dt;
-            if (nextDisasterTimer > 0f) return;
+            s.NextDisasterTimer -= dt;
+            if (s.NextDisasterTimer > 0f) return;
 
-            DisasterType first = Random.value < 0.5f ? DisasterType.Fire : DisasterType.Plague;
+            DisasterType first = UnityEngine.Random.value < 0.5f ? DisasterType.Fire : DisasterType.Plague;
             DisasterType second = Other(first);
-            DisasterType? started = TryStart(first) ? first : (TryStart(second) ? second : (DisasterType?)null);
+            DisasterType? started = TryStart(s, first) ? first : (TryStart(s, second) ? second : (DisasterType?)null);
 
             if (!started.HasValue)
             {
                 // Uygun hedef yok (ör. tamamlanmış bina veya yeterli birim yok): kısa süre sonra tekrar dene
-                nextDisasterTimer = retryDelayWhenNoTarget;
+                s.NextDisasterTimer = retryDelayWhenNoTarget;
                 return;
             }
 
             // Çok nadiren diğer felaket de birkaç saniye sonra başlar
-            if (Random.value < simultaneousDisasterChance)
+            if (UnityEngine.Random.value < simultaneousDisasterChance)
             {
-                overlapPending = true;
-                overlapType = Other(started.Value);
-                overlapTimer = RandomRange(simultaneousStartDelayRange);
+                s.OverlapPending = true;
+                s.OverlapType = Other(started.Value);
+                s.OverlapTimer = RandomRange(simultaneousStartDelayRange);
             }
         }
 
-        private bool TryStart(DisasterType type)
+        private bool TryStart(TeamState s, DisasterType type)
         {
-            if (IsActive(type)) return false;
-            return type == DisasterType.Fire ? TryStartFire() : TryStartPlague();
+            if (s.IsActive(type)) return false;
+            return type == DisasterType.Fire ? TryStartFire(s) : TryStartPlague(s);
+        }
+
+        /// <summary>Test / debug: belirli bir takım için felaketi hemen başlatmayı dener (hedef yoksa false).</summary>
+        public bool StartNow(int team, DisasterType type)
+        {
+            if (!matchStarted) matchStarted = true;
+            if (Find(team) == null)
+            {
+                if (team == Local.Team) { /* yerel durum zaten var */ }
+                else if (TeamContext.IsBotTeam(team)) RegisterTeam(team);
+                else return false;
+            }
+            return TryStart(Find(team), type);
+        }
+
+        /// <summary>
+        /// Debug kısayolu (yalnızca Editor / Development build): F8 = yerel yangın, F9 = yerel salgın,
+        /// Shift+F8 / Shift+F9 = VsAI botunda yangın / salgın.
+        /// </summary>
+        private void TickDebugKeys()
+        {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            UnityEngine.InputSystem.Keyboard kb = UnityEngine.InputSystem.Keyboard.current;
+            if (kb == null) return;
+            bool shift = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+            int team = shift && TeamContext.IsVsAI ? TeamContext.BotTeam : Local.Team;
+            if (kb.f8Key.wasPressedThisFrame) Debug.Log($"[DisasterManager] DEBUG fire for team {team}: {StartNow(team, DisasterType.Fire)}");
+            if (kb.f9Key.wasPressedThisFrame) Debug.Log($"[DisasterManager] DEBUG plague for team {team}: {StartNow(team, DisasterType.Plague)}");
+#endif
         }
 
         private static DisasterType Other(DisasterType type)
@@ -195,76 +298,100 @@ namespace RTS.Disasters
         [ContextMenu("Debug/Start Fire Now")]
         public void DebugStartFireNow()
         {
-            TryStart(DisasterType.Fire);
+            TryStart(Local, DisasterType.Fire);
         }
 
         [ContextMenu("Debug/Start Plague Now")]
         public void DebugStartPlagueNow()
         {
-            TryStart(DisasterType.Plague);
+            TryStart(Local, DisasterType.Plague);
         }
 
         [ContextMenu("Debug/Start Fire And Plague Now")]
         public void DebugStartBothNow()
         {
-            TryStart(DisasterType.Fire);
-            TryStart(DisasterType.Plague);
+            TryStart(Local, DisasterType.Fire);
+            TryStart(Local, DisasterType.Plague);
         }
+
+        [ContextMenu("Debug/VsAI Bot: Start Fire Now")]
+        public void DebugStartBotFireNow() => StartNow(TeamContext.BotTeam, DisasterType.Fire);
+
+        [ContextMenu("Debug/VsAI Bot: Start Plague Now")]
+        public void DebugStartBotPlagueNow() => StartNow(TeamContext.BotTeam, DisasterType.Plague);
 
         // =====================================================================
         // Yangın
         // =====================================================================
 
-        private bool TryStartFire()
+        /// <summary>Takımın yangına aday binaları: kendi (bu client'ın simüle ettiği), tamamlanmış, yanmayan, duvar olmayan.</summary>
+        public static List<Building> FireCandidates(int team)
         {
-            int localId = ResourceManager.LocalPlayerActorNumber;
-            IReadOnlyList<Building> own = Building.GetBuildingsByOwner(localId);
+            IReadOnlyList<Building> own = Building.GetBuildingsByOwner(team);
             List<Building> candidates = new List<Building>(own.Count);
             for (int i = 0; i < own.Count; i++)
             {
                 Building b = own[i];
                 // Duvarlar yangına aday değildir (çok sayıda 1x1 duvar varken yangın hep duvarlara denk gelirdi)
-                if (b != null && b.IsAlive && b.IsMine && b.IsConstructed && !b.IsOnFire &&
+                if (b != null && b.IsAlive && b.HasAuthority && b.IsConstructed && !b.IsOnFire &&
                     (b.Data == null || b.Data.buildingType != BuildingType.Wall))
                     candidates.Add(b);
             }
+            return candidates;
+        }
+
+        private static TeamEconomy EconomyOf(TeamState s)
+        {
+            ResourceManager rm = ResourceManager.Instance;
+            if (rm == null) return null;
+            return s.IsLocal ? rm.Local : rm.ForTeam(s.Team);
+        }
+
+        private bool TryStartFire(TeamState s)
+        {
+            List<Building> candidates = FireCandidates(s.Team);
             if (candidates.Count == 0) return false;
 
-            fireBuilding = candidates[Random.Range(0, candidates.Count)];
-            fireRemainingWork = Mathf.Max(1f, fireExtinguishDuration);
+            s.FireBuilding = candidates[UnityEngine.Random.Range(0, candidates.Count)];
+            s.FireRemainingWork = Mathf.Max(1f, fireExtinguishDuration);
 
             // Toplam kayıp yangın başında belirlenir ama hemen silinmez: yangın ilerledikçe azar azar silinir
-            ResourceManager rm = ResourceManager.Instance;
+            TeamEconomy eco = EconomyOf(s);
             for (int i = 0; i < LossTypes.Length; i++)
             {
-                int current = rm != null ? rm.GetAmount(LossTypes[i]) : 0;
-                fireLossPlanned[i] = Mathf.RoundToInt(current * Mathf.Clamp01(fireResourceLossRatio));
-                fireLossApplied[i] = 0;
-                fireLossActual[i] = 0;
+                int current = eco != null ? eco.GetAmount(LossTypes[i]) : 0;
+                s.FireLossPlanned[i] = Mathf.RoundToInt(current * Mathf.Clamp01(fireResourceLossRatio));
+                s.FireLossApplied[i] = 0;
+                s.FireLossActual[i] = 0;
             }
 
-            fireActive = true;
-            fireBuilding.SetOnFire(true);
-            DispatchWorkersToFire(fireBuilding);
+            s.FireActive = true;
+            s.FireBuilding.SetOnFire(true);
+            DispatchWorkersToFire(s.Team, s.FireBuilding);
 
-            DisasterPopup popup = DisasterPopup.GetOrCreate(DisasterType.Fire);
-            if (popup != null)
+            if (s.IsLocal)
             {
-                popup.ShowEvent(BuildFireTitle(false), BuildFireStatus(), 0f);
+                DisasterPopup popup = DisasterPopup.GetOrCreate(DisasterType.Fire);
+                if (popup != null)
+                {
+                    popup.ShowEvent(BuildFireTitle(s, false), BuildFireStatus(s), 0f);
+                }
             }
 
-            Debug.Log($"[DisasterManager] Fire at {fireBuilding.DisplayName}!");
+            Debug.Log($"[DisasterManager] Fire at {s.FireBuilding.DisplayName} (team {s.Team})!");
+            DisasterStarted?.Invoke(s.Team, DisasterType.Fire, s.FireBuilding.GridCell,
+                s.FireBuilding.Data != null ? s.FireBuilding.Data.buildingType.ToString() : "Building");
             return true;
         }
 
-        /// <summary>Yerel oyuncunun tüm işçileri o anki işlerini bırakıp yanan binaya koşar.</summary>
-        private static void DispatchWorkersToFire(Building burning)
+        /// <summary>Takımın tüm işçileri o anki işlerini bırakıp yanan binaya koşar (oyun mekaniği; bot için de aynı).</summary>
+        private static void DispatchWorkersToFire(int team, Building burning)
         {
-            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(ResourceManager.LocalPlayerActorNumber);
+            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(team);
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
-                if (u == null || !u.IsAlive || !u.IsMine) continue;
+                if (u == null || !u.IsAlive || !u.HasAuthority) continue;
 
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
                 if (wg != null)
@@ -274,83 +401,90 @@ namespace RTS.Disasters
             }
         }
 
-        private void TickFire(float dt)
+        private void TickFire(TeamState s, float dt)
         {
-            if (fireBuilding == null || !fireBuilding.IsAlive)
+            if (s.FireBuilding == null || !s.FireBuilding.IsAlive)
             {
-                ApplyFireLossUpTo(1f);
-                EndFire("The burning building was lost.");
+                string lostType = s.FireBuilding != null && s.FireBuilding.Data != null ? s.FireBuilding.Data.buildingType.ToString() : "Building";
+                ApplyFireLossUpTo(s, 1f);
+                EndFire(s, "The burning building was lost.", 1, lostType);
                 return;
             }
 
-            float rate = fireBuilding.IsBeingExtinguished ? 1f : unattendedBurnOutRate;
-            fireRemainingWork -= dt * rate;
+            float rate = s.FireBuilding.IsBeingExtinguished ? 1f : unattendedBurnOutRate;
+            s.FireRemainingWork -= dt * rate;
 
-            float progress = 1f - Mathf.Max(0f, fireRemainingWork) / Mathf.Max(1f, fireExtinguishDuration);
-            ApplyFireLossUpTo(progress);
+            float progress = 1f - Mathf.Max(0f, s.FireRemainingWork) / Mathf.Max(1f, fireExtinguishDuration);
+            ApplyFireLossUpTo(s, progress);
 
-            if (fireRemainingWork <= 0f)
+            if (s.FireRemainingWork <= 0f)
             {
-                fireBuilding.SetOnFire(false);
-                EndFire("Fire extinguished!");
+                string type = s.FireBuilding.Data != null ? s.FireBuilding.Data.buildingType.ToString() : "Building";
+                s.FireBuilding.SetOnFire(false);
+                EndFire(s, "Fire extinguished!", 0, type);
                 return;
             }
 
+            if (!s.IsLocal) return;
             DisasterPopup popup = DisasterPopup.Get(DisasterType.Fire);
             if (popup != null)
             {
-                popup.UpdateEvent(BuildFireTitle(false), BuildFireStatus(), progress);
+                popup.UpdateEvent(BuildFireTitle(s, false), BuildFireStatus(s), progress);
             }
         }
 
-        /// <summary>Yangın ilerlemesine (0-1) göre planlanan kaybın o ana kadarki kısmını kaynaklardan siler.</summary>
-        private void ApplyFireLossUpTo(float progress01)
+        /// <summary>Yangın ilerlemesine (0-1) göre planlanan kaybın o ana kadarki kısmını takımın kaynaklarından siler.</summary>
+        private void ApplyFireLossUpTo(TeamState s, float progress01)
         {
-            ResourceManager rm = ResourceManager.Instance;
+            TeamEconomy eco = EconomyOf(s);
             float p = Mathf.Clamp01(progress01);
 
             for (int i = 0; i < LossTypes.Length; i++)
             {
-                int target = p >= 1f ? fireLossPlanned[i] : Mathf.FloorToInt(fireLossPlanned[i] * p);
-                int delta = target - fireLossApplied[i];
+                int target = p >= 1f ? s.FireLossPlanned[i] : Mathf.FloorToInt(s.FireLossPlanned[i] * p);
+                int delta = target - s.FireLossApplied[i];
                 if (delta <= 0) continue;
 
-                fireLossApplied[i] = target;
-                if (rm != null)
+                s.FireLossApplied[i] = target;
+                if (eco != null)
                 {
-                    fireLossActual[i] += rm.RemoveUpTo(LossTypes[i], delta);
+                    s.FireLossActual[i] += eco.RemoveUpTo(LossTypes[i], delta);
                 }
             }
         }
 
-        private void EndFire(string endStatus)
+        private void EndFire(TeamState s, string endStatus, int buildingLost, string buildingType)
         {
             // Toplam kayıp yalnızca felaket bittikten sonra gösterilir
-            int lostWood = fireLossActual[0], lostFood = fireLossActual[1], lostGold = fireLossActual[2];
+            int lostWood = s.FireLossActual[0], lostFood = s.FireLossActual[1], lostGold = s.FireLossActual[2];
             string finalTitle = BuildFireTitle(true, lostWood, lostFood, lostGold);
-            ClearFireState();
+            ClearFireState(s);
 
-            DisasterPopup popup = DisasterPopup.Get(DisasterType.Fire);
-            if (popup != null)
+            if (s.IsLocal)
             {
-                // Bitiş durumu İngilizce anahtarla tutulur; popup açıkken dil değişirse yeniden çevrilir
-                popup.EndEvent(finalTitle, Loc.T(endStatus), popupCloseDelayAfterEnd,
-                    () => BuildFireTitle(true, lostWood, lostFood, lostGold),
-                    () => Loc.T(endStatus));
+                DisasterPopup popup = DisasterPopup.Get(DisasterType.Fire);
+                if (popup != null)
+                {
+                    // Bitiş durumu İngilizce anahtarla tutulur; popup açıkken dil değişirse yeniden çevrilir
+                    popup.EndEvent(finalTitle, Loc.T(endStatus), popupCloseDelayAfterEnd,
+                        () => BuildFireTitle(true, lostWood, lostFood, lostGold),
+                        () => Loc.T(endStatus));
+                }
             }
 
-            OnDisasterEnded();
+            DisasterEnded?.Invoke(s.Team, DisasterType.Fire, buildingLost, buildingType);
+            OnDisasterEnded(s);
         }
 
-        private void ClearFireState()
+        private static void ClearFireState(TeamState s)
         {
-            fireBuilding = null;
-            fireActive = false;
+            s.FireBuilding = null;
+            s.FireActive = false;
         }
 
-        private string BuildFireTitle(bool ended)
+        private string BuildFireTitle(TeamState s, bool ended)
         {
-            return BuildFireTitle(ended, fireLossActual[0], fireLossActual[1], fireLossActual[2]);
+            return BuildFireTitle(ended, s.FireLossActual[0], s.FireLossActual[1], s.FireLossActual[2]);
         }
 
         private static string BuildFireTitle(bool ended, int wood, int food, int gold)
@@ -359,11 +493,11 @@ namespace RTS.Disasters
             return ended ? Loc.F("The fire is out. Loss: {0}", loss) : Loc.F("There is a fire! Loss: {0}", loss);
         }
 
-        private string BuildFireStatus()
+        private string BuildFireStatus(TeamState s)
         {
-            int secondsLeft = Mathf.CeilToInt(Mathf.Max(0f, fireRemainingWork));
-            string where = Loc.T(fireBuilding != null ? fireBuilding.DisplayName : "Building");
-            bool working = fireBuilding != null && fireBuilding.IsBeingExtinguished;
+            int secondsLeft = Mathf.CeilToInt(Mathf.Max(0f, s.FireRemainingWork));
+            string where = Loc.T(s.FireBuilding != null ? s.FireBuilding.DisplayName : "Building");
+            bool working = s.FireBuilding != null && s.FireBuilding.IsBeingExtinguished;
             return working
                 ? Loc.F("{0}  ·  Extinguishing: {1} left", where, FormatTime(secondsLeft))
                 : Loc.F("{0}  ·  Workers on the way ({1} to put it out)", where, FormatTime(secondsLeft));
@@ -373,141 +507,151 @@ namespace RTS.Disasters
         // Salgın
         // =====================================================================
 
-        private bool TryStartPlague()
+        private bool TryStartPlague(TeamState s)
         {
-            List<Unit> alive = GetLivingLocalUnits();
+            List<Unit> alive = GetLivingUnits(s.Team);
             // Oyuncunun tüm ordusunu silmemek için en az bir birim hayatta kalır
             if (alive.Count < 2) return false;
 
             int minDeaths = Mathf.Max(1, plagueMinDeaths);
             int maxDeaths = Mathf.Max(minDeaths, plagueMaxDeaths);
-            int deaths = Mathf.Min(Random.Range(minDeaths, maxDeaths + 1), alive.Count - 1);
+            int deaths = Mathf.Min(UnityEngine.Random.Range(minDeaths, maxDeaths + 1), alive.Count - 1);
 
-            plagueVictims.Clear();
-            plagueDeathTimes.Clear();
-            plagueTintedUnits.Clear();
-            plagueDeathsDone = 0;
-            plagueActualDeaths = 0;
-            plagueElapsed = 0f;
+            s.PlagueVictims.Clear();
+            s.PlagueDeathTimes.Clear();
+            s.PlagueTintedUnits.Clear();
+            s.PlagueDeathsDone = 0;
+            s.PlagueActualDeaths = 0;
+            s.PlagueElapsed = 0f;
 
             // Kimin öleceği belli olmasın diye tüm birimler salgın rengine boyanır
             for (int i = 0; i < alive.Count; i++)
             {
                 alive[i].SetPlagueTint(true);
-                plagueTintedUnits.Add(alive[i]);
+                s.PlagueTintedUnits.Add(alive[i]);
             }
 
             // Rastgele kurbanlar (Fisher-Yates)
             for (int i = alive.Count - 1; i > 0; i--)
             {
-                int j = Random.Range(0, i + 1);
+                int j = UnityEngine.Random.Range(0, i + 1);
                 (alive[i], alive[j]) = (alive[j], alive[i]);
             }
 
             float duration = Mathf.Max(3f, plagueDuration);
             for (int i = 0; i < deaths; i++)
             {
-                plagueVictims.Add(alive[i]);
-                plagueDeathTimes.Add(Random.Range(duration * 0.15f, duration * 0.9f));
+                s.PlagueVictims.Add(alive[i]);
+                s.PlagueDeathTimes.Add(UnityEngine.Random.Range(duration * 0.15f, duration * 0.9f));
             }
-            plagueDeathTimes.Sort();
+            s.PlagueDeathTimes.Sort();
 
-            plagueActive = true;
+            s.PlagueActive = true;
 
-            DisasterPopup popup = DisasterPopup.GetOrCreate(DisasterType.Plague);
-            if (popup != null)
+            if (s.IsLocal)
             {
-                popup.ShowEvent(BuildPlagueTitle(false), BuildPlagueStatus(), 0f);
+                DisasterPopup popup = DisasterPopup.GetOrCreate(DisasterType.Plague);
+                if (popup != null)
+                {
+                    popup.ShowEvent(BuildPlagueTitle(s, false), BuildPlagueStatus(s), 0f);
+                }
             }
 
-            Debug.Log("[DisasterManager] Plague started!");
+            Debug.Log($"[DisasterManager] Plague started (team {s.Team})!");
+            Vector2Int center = alive.Count > 0 ? alive[0].GridCell : Vector2Int.zero;
+            DisasterStarted?.Invoke(s.Team, DisasterType.Plague, center, string.Empty);
             return true;
         }
 
-        private void TickPlague(float dt)
+        private void TickPlague(TeamState s, float dt)
         {
             float duration = Mathf.Max(3f, plagueDuration);
-            plagueElapsed += dt;
+            s.PlagueElapsed += dt;
 
-            while (plagueDeathsDone < plagueDeathTimes.Count && plagueElapsed >= plagueDeathTimes[plagueDeathsDone])
+            while (s.PlagueDeathsDone < s.PlagueDeathTimes.Count && s.PlagueElapsed >= s.PlagueDeathTimes[s.PlagueDeathsDone])
             {
-                KillPlagueVictim(plagueDeathsDone);
-                plagueDeathsDone++;
+                KillPlagueVictim(s, s.PlagueDeathsDone);
+                s.PlagueDeathsDone++;
             }
 
-            if (plagueElapsed >= duration)
+            if (s.PlagueElapsed >= duration)
             {
                 // Güvenlik: zamanı gelmemiş ölüm kalmadığından emin ol
-                while (plagueDeathsDone < plagueDeathTimes.Count)
+                while (s.PlagueDeathsDone < s.PlagueDeathTimes.Count)
                 {
-                    KillPlagueVictim(plagueDeathsDone);
-                    plagueDeathsDone++;
+                    KillPlagueVictim(s, s.PlagueDeathsDone);
+                    s.PlagueDeathsDone++;
                 }
-                EndPlague("The plague is over.");
+                EndPlague(s, "The plague is over.");
                 return;
             }
 
+            if (!s.IsLocal) return;
             DisasterPopup popup = DisasterPopup.Get(DisasterType.Plague);
             if (popup != null)
             {
-                popup.UpdateEvent(BuildPlagueTitle(false), BuildPlagueStatus(), plagueElapsed / duration);
+                popup.UpdateEvent(BuildPlagueTitle(s, false), BuildPlagueStatus(s), s.PlagueElapsed / duration);
             }
         }
 
-        private void KillPlagueVictim(int index)
+        private void KillPlagueVictim(TeamState s, int index)
         {
-            Unit victim = index < plagueVictims.Count ? plagueVictims[index] : null;
+            Unit victim = index < s.PlagueVictims.Count ? s.PlagueVictims[index] : null;
 
             // Kurban bu arada başka sebepten öldüyse yerine rastgele başka bir birim seçilir
             if (victim == null || !victim.IsAlive)
             {
-                List<Unit> alive = GetLivingLocalUnits();
-                alive.RemoveAll(u => plagueVictims.Contains(u));
-                victim = alive.Count > 1 ? alive[Random.Range(0, alive.Count)] : null;
-                if (index < plagueVictims.Count) plagueVictims[index] = victim;
+                List<Unit> alive = GetLivingUnits(s.Team);
+                alive.RemoveAll(u => s.PlagueVictims.Contains(u));
+                victim = alive.Count > 1 ? alive[UnityEngine.Random.Range(0, alive.Count)] : null;
+                if (index < s.PlagueVictims.Count) s.PlagueVictims[index] = victim;
             }
 
             if (victim != null && victim.IsAlive)
             {
-                Debug.Log($"[DisasterManager] {victim.DisplayName} died of the plague.");
+                Debug.Log($"[DisasterManager] {victim.DisplayName} died of the plague (team {s.Team}).");
                 victim.KillByDisaster();
-                plagueActualDeaths++;
+                s.PlagueActualDeaths++;
             }
         }
 
-        private void EndPlague(string endStatus)
+        private void EndPlague(TeamState s, string endStatus)
         {
             // Toplam kayıp yalnızca felaket bittikten sonra gösterilir
-            int deaths = plagueActualDeaths;
+            int deaths = s.PlagueActualDeaths;
             string finalTitle = BuildPlagueTitle(true, deaths);
-            ClearPlagueState();
+            ClearPlagueState(s);
 
-            DisasterPopup popup = DisasterPopup.Get(DisasterType.Plague);
-            if (popup != null)
+            if (s.IsLocal)
             {
-                popup.EndEvent(finalTitle, Loc.T(endStatus), popupCloseDelayAfterEnd,
-                    () => BuildPlagueTitle(true, deaths),
-                    () => Loc.T(endStatus));
+                DisasterPopup popup = DisasterPopup.Get(DisasterType.Plague);
+                if (popup != null)
+                {
+                    popup.EndEvent(finalTitle, Loc.T(endStatus), popupCloseDelayAfterEnd,
+                        () => BuildPlagueTitle(true, deaths),
+                        () => Loc.T(endStatus));
+                }
             }
 
-            OnDisasterEnded();
+            DisasterEnded?.Invoke(s.Team, DisasterType.Plague, deaths, string.Empty);
+            OnDisasterEnded(s);
         }
 
-        private void ClearPlagueState()
+        private static void ClearPlagueState(TeamState s)
         {
-            for (int i = 0; i < plagueTintedUnits.Count; i++)
+            for (int i = 0; i < s.PlagueTintedUnits.Count; i++)
             {
-                if (plagueTintedUnits[i] != null) plagueTintedUnits[i].SetPlagueTint(false);
+                if (s.PlagueTintedUnits[i] != null) s.PlagueTintedUnits[i].SetPlagueTint(false);
             }
-            plagueTintedUnits.Clear();
-            plagueVictims.Clear();
-            plagueDeathTimes.Clear();
-            plagueActive = false;
+            s.PlagueTintedUnits.Clear();
+            s.PlagueVictims.Clear();
+            s.PlagueDeathTimes.Clear();
+            s.PlagueActive = false;
         }
 
-        private string BuildPlagueTitle(bool ended)
+        private string BuildPlagueTitle(TeamState s, bool ended)
         {
-            return BuildPlagueTitle(ended, plagueActualDeaths);
+            return BuildPlagueTitle(ended, s.PlagueActualDeaths);
         }
 
         private static string BuildPlagueTitle(bool ended, int deaths)
@@ -516,21 +660,22 @@ namespace RTS.Disasters
             return ended ? Loc.F("The plague is over. Loss: {0}", loss) : Loc.F("There is a plague! Loss: {0}", loss);
         }
 
-        private string BuildPlagueStatus()
+        private string BuildPlagueStatus(TeamState s)
         {
             float duration = Mathf.Max(3f, plagueDuration);
-            int secondsLeft = Mathf.CeilToInt(Mathf.Max(0f, duration - plagueElapsed));
+            int secondsLeft = Mathf.CeilToInt(Mathf.Max(0f, duration - s.PlagueElapsed));
             return Loc.F("Time left: {0}", FormatTime(secondsLeft));
         }
 
-        private static List<Unit> GetLivingLocalUnits()
+        /// <summary>Takımın salgına aday birimleri: kendi (bu client'ın simüle ettiği) yaşayan birimleri.</summary>
+        public static List<Unit> GetLivingUnits(int team)
         {
-            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(ResourceManager.LocalPlayerActorNumber);
+            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(team);
             List<Unit> alive = new List<Unit>(units.Count);
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
-                if (u != null && u.IsAlive && u.IsMine) alive.Add(u);
+                if (u != null && u.IsAlive && u.HasAuthority) alive.Add(u);
             }
             return alive;
         }
@@ -540,23 +685,30 @@ namespace RTS.Disasters
         // =====================================================================
 
         /// <summary>Bir felaket bittiğinde: hepsi bittiyse bir sonraki felaketin zamanı kurulur.</summary>
-        private void OnDisasterEnded()
+        private void OnDisasterEnded(TeamState s)
         {
-            if (HasActiveDisaster) return;
+            if (s.HasActive) return;
 
-            overlapPending = false;
+            s.OverlapPending = false;
             // Bir sonraki felaket, popup kapandıktan sonra rastgele bir sürede gelir
-            nextDisasterTimer = popupCloseDelayAfterEnd + RandomRange(disasterIntervalRange);
+            s.NextDisasterTimer = popupCloseDelayAfterEnd + RandomRange(disasterIntervalRange);
         }
 
         /// <summary>Maç bittiğinde: yangını söndür, salgın renklerini temizle, popup'ları kapat.</summary>
         private void AbortAllDisasters()
         {
-            if (fireBuilding != null && fireBuilding.IsOnFire) fireBuilding.SetOnFire(false);
-            ClearFireState();
-            ClearPlagueState();
-            overlapPending = false;
-            DisasterPopup.ForceHideAll();
+            bool any = false;
+            for (int i = 0; i < teams.Count; i++)
+            {
+                TeamState s = teams[i];
+                if (!s.HasActive && !s.OverlapPending) continue;
+                any = true;
+                if (s.FireBuilding != null && s.FireBuilding.IsOnFire) s.FireBuilding.SetOnFire(false);
+                ClearFireState(s);
+                ClearPlagueState(s);
+                s.OverlapPending = false;
+            }
+            if (any) DisasterPopup.ForceHideAll();
         }
 
         private static string FormatResourceLoss(int wood, int food, int gold)
@@ -586,7 +738,7 @@ namespace RTS.Disasters
         {
             float min = Mathf.Max(1f, Mathf.Min(range.x, range.y));
             float max = Mathf.Max(min, Mathf.Max(range.x, range.y));
-            return Random.Range(min, max);
+            return UnityEngine.Random.Range(min, max);
         }
     }
 }

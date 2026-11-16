@@ -47,6 +47,20 @@ namespace RTS.AI
             Unit.OnUnitDied += HandleUnitDied;
             Building.OnBuildingDestroyed += HandleBuildingDestroyed;
             Building.OnBuildingCompleted += HandleBuildingCompleted;
+            RTS.Disasters.DisasterManager.DisasterStarted += HandleDisasterStarted;
+        }
+
+        /// <summary>
+        /// Felaket (yangın / salgın) YALNIZCA yerel oyuncunun kendi takımına aitse kaydedilir (Commander snapshot'ı:
+        /// recent_events "DISASTER"). VsAI'da botun felaketleri insanın snapshot'ına girmez.
+        /// </summary>
+        private void HandleDisasterStarted(int team, RTS.Disasters.DisasterType type, Vector2Int cell, string detail)
+        {
+            if (team != ResourceManager.LocalPlayerActorNumber) return;
+            string what = type == RTS.Disasters.DisasterType.Fire
+                ? (string.IsNullOrEmpty(detail) ? "Fire" : "Fire at " + detail)
+                : "Plague";
+            Record("DISASTER", what, cell);
         }
 
         private void Start()
@@ -61,6 +75,7 @@ namespace RTS.AI
             Unit.OnUnitDied -= HandleUnitDied;
             Building.OnBuildingDestroyed -= HandleBuildingDestroyed;
             Building.OnBuildingCompleted -= HandleBuildingCompleted;
+            RTS.Disasters.DisasterManager.DisasterStarted -= HandleDisasterStarted;
             if (ResearchManager.Instance != null) ResearchManager.Instance.OnTechResearched -= HandleTechResearched;
             if (VisibilityService.Instance != null) VisibilityService.Instance.OnVisibilityUpdated -= HandleVisibilityUpdated;
 

@@ -100,6 +100,8 @@ namespace RTS.Buildings
 
         public Building Building => building;
         public bool IsMine => building != null && building.IsMine;
+        /// <summary>Bu client kuleyi simüle eder mi (garnizon, ateş)? Çok oyunculu: IsMine; VsAI: bot kuleleri de.</summary>
+        public bool HasAuthority => building != null && building.HasAuthority;
         public int OwnerId => building != null ? building.OwnerId : -1;
 
         /// <summary>Kule kurulmuş ve ayakta mı? (İnşa halindeki kuleye asker atanamaz.)</summary>
@@ -183,7 +185,7 @@ namespace RTS.Buildings
             bool wasInside = soldierInside;
             assignedUnit = null;
             soldierInside = false;
-            if (soldier != null && soldier.IsAlive && soldier.IsMine)
+            if (soldier != null && soldier.IsAlive && soldier.HasAuthority)
             {
                 if (wasInside)
                 {
@@ -201,7 +203,7 @@ namespace RTS.Buildings
         {
             float dt = Time.deltaTime;
 
-            if (IsMine)
+            if (HasAuthority)
             {
                 TickGarrisonOwner(dt);
                 TickCombatOwner(dt);
@@ -219,12 +221,12 @@ namespace RTS.Buildings
         public bool CanAcceptSoldier(Unit soldier, out string reason)
         {
             reason = null;
-            if (soldier == null || !soldier.IsAlive || !soldier.IsMine || soldier.Data == null)
+            if (soldier == null || !soldier.IsAlive || !soldier.HasAuthority || soldier.Data == null)
             {
                 reason = "Invalid soldier.";
                 return false;
             }
-            if (!IsMine)
+            if (!HasAuthority)
             {
                 reason = "You can only manage your own towers.";
                 return false;
@@ -283,7 +285,7 @@ namespace RTS.Buildings
         /// <summary>Oyuncu "Remove Soldier" dedi: asker kuleden iner (veya yoldaysa durur) ve kulenin yanında boşta bekler.</summary>
         public bool RemoveSoldier()
         {
-            if (!IsMine) return false;
+            if (!HasAuthority) return false;
             ValidateAssignedUnit();
 
             Unit soldier = assignedUnit;
@@ -503,7 +505,8 @@ namespace RTS.Buildings
             if (target == null || !target.IsAlive || target.IsHiddenInBuilding || target.OwnerId == OwnerId)
                 return false;
 
-            if (VisibilityService.Instance != null && !VisibilityService.Instance.IsCellVisible(target.GridCell))
+            // Hedef kulenin SAHİBİNE görünür olmalı (çok oyunculu: yerel ızgara; VsAI botu: kendi ızgarası)
+            if (VisibilityService.Instance != null && !VisibilityService.Instance.IsCellVisible(OwnerId, target.GridCell))
                 return false;
 
             float r = range + 0.25f;
@@ -864,7 +867,7 @@ namespace RTS.Buildings
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
-                if (u == null || !u.IsAlive || !u.IsMine || u.IsHiddenInBuilding || u.Data == null) continue;
+                if (u == null || !u.IsAlive || !u.HasAuthority || u.IsHiddenInBuilding || u.Data == null) continue;
                 if (!DefenseTowerRules.CanGarrison(u.Data.unitType)) continue;
                 if (FindTowerAssignedTo(u) != null) continue;
 

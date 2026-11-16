@@ -63,6 +63,12 @@ namespace RTS.Units
             }
         }
 
+        /// <summary>
+        /// Bu client birimi simüle eder mi (hareket, savaş, toplama, nüfus)? Çok oyunculu: IsMine ile aynı.
+        /// VsAI: insan birimleri + bot takımının birimleri (hepsi bu makinede çalışır). Seçim / UI hâlâ IsMine kullanır.
+        /// </summary>
+        public bool HasAuthority => TeamContext.HasAuthority(ownerId, IsMine);
+
         public string DisplayName
         {
             get
@@ -307,10 +313,11 @@ namespace RTS.Units
                 ownerId = ResourceManager.LocalPlayerActorNumber;
             }
 
-            if (IsMine && !populationRegistered && ResourceManager.Instance != null)
+            if (HasAuthority && !populationRegistered && ResourceManager.Instance != null)
             {
                 int pop = unitData != null ? unitData.populationCost : 1;
-                ResourceManager.Instance.AddPopulation(pop);
+                // Nüfus sahibin takım ekonomisine yazılır (yerel birim → yerel ekonomi, bot birimi → bot ekonomisi)
+                ResourceManager.Instance.EconomyFor(ownerId, IsMine).AddPopulation(pop);
                 populationRegistered = true;
             }
         }
@@ -343,10 +350,10 @@ namespace RTS.Units
                 RTS.Fog.VisibilityService.Instance.UnregisterUnit(this);
             }
 
-            if (IsMine && populationRegistered && ResourceManager.Instance != null)
+            if (HasAuthority && populationRegistered && ResourceManager.Instance != null)
             {
                 int pop = unitData != null ? unitData.populationCost : 1;
-                ResourceManager.Instance.AddPopulation(-pop);
+                ResourceManager.Instance.EconomyFor(ownerId, IsMine).AddPopulation(-pop);
                 populationRegistered = false;
             }
         }
@@ -511,7 +518,7 @@ namespace RTS.Units
         /// </summary>
         public void KillByDisaster()
         {
-            if (!IsMine || !IsAlive) return;
+            if (!HasAuthority || !IsAlive) return;
 
             if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null)
             {

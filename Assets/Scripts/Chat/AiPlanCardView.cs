@@ -260,6 +260,7 @@ namespace RTS.Chat
 
         public static string BuildingName(string buildingType)
         {
+            if (buildingType == AiPlanSchema.FarmBuildingId) return Loc.T(RTS.Farming.FarmManager.FarmDisplayName);
             BuildingType t = AiPlanSchema.ToBuildingType(buildingType);
             ThemeData theme = GameModeController.CurrentTheme;
             string fallback = t == BuildingType.DefenseTower ? DefenseTowerRules.GetDefaultDisplayName(GameModeController.CurrentModeType) : buildingType;
@@ -323,6 +324,10 @@ namespace RTS.Chat
                 UnitData d = rm.GetUnitData(AiPlanSchema.ToUnitType(a.unit_type));
                 if (d == null) return string.Empty;
                 w = d.woodCost * a.count; f = d.foodCost * a.count; g = d.goldCost * a.count;
+            }
+            else if (a.action_type == "BUILD" && a.building_type == AiPlanSchema.FarmBuildingId)
+            {
+                w = RTS.Farming.FarmManager.PlotWoodCost;
             }
             else if (a.action_type == "BUILD" && rm != null)
             {

@@ -210,7 +210,7 @@ namespace RTS.Units
 
         private void Update()
         {
-            if (unit == null || !unit.IsAlive || !unit.IsMine)
+            if (unit == null || !unit.IsAlive || !unit.HasAuthority)
                 return;
 
             // Yangın söndüren işçi yangın bitene kadar başka işe geçemez: durum dışarıdan değiştirildiyse geri al
@@ -339,7 +339,7 @@ namespace RTS.Units
             foreach (KeyValuePair<int, ResourceNode> kvp in ResourceSpawner.Instance.ActiveNodes)
             {
                 ResourceNode node = kvp.Value;
-                if (node == null || node.IsDepleted || !node.IsRevealed)
+                if (node == null || node.IsDepleted || !IsNodeExploredForOwner(node))
                     continue;
 
                 float dSq = ((Vector2)node.transform.position - myPos).sqrMagnitude;
@@ -362,7 +362,7 @@ namespace RTS.Units
         /// </summary>
         public void StartGathering(ResourceNode node)
         {
-            if (unit == null || !unit.IsMine || node == null || node.IsDepleted || IsFirefighting)
+            if (unit == null || !unit.HasAuthority || node == null || node.IsDepleted || IsFirefighting)
                 return;
 
             hasReceivedMoveOrGatherCommand = true;
@@ -432,7 +432,7 @@ namespace RTS.Units
         /// </summary>
         public void StartBuilding(Building building)
         {
-            if (unit == null || !unit.IsMine || building == null || !building.IsAlive || building.IsConstructed || IsFirefighting)
+            if (unit == null || !unit.HasAuthority || building == null || !building.IsAlive || building.IsConstructed || IsFirefighting)
                 return;
 
             hasReceivedMoveOrGatherCommand = true;
@@ -474,7 +474,7 @@ namespace RTS.Units
         /// </summary>
         public bool StartMineWork(Mine mine)
         {
-            if (unit == null || !unit.IsMine || !unit.IsAlive || mine == null || IsFirefighting)
+            if (unit == null || !unit.HasAuthority || !unit.IsAlive || mine == null || IsFirefighting)
                 return false;
             if (mine.OwnerId != unit.OwnerId || !mine.CanAcceptWorker(this))
                 return false;
@@ -716,7 +716,7 @@ namespace RTS.Units
         /// </summary>
         public void StartFarmWork(FarmPlot plot)
         {
-            if (unit == null || !unit.IsMine || !unit.IsAlive || plot == null || plot.OwnerId != unit.OwnerId || IsFirefighting)
+            if (unit == null || !unit.HasAuthority || !unit.IsAlive || plot == null || plot.OwnerId != unit.OwnerId || IsFirefighting)
                 return;
 
             ResetVisualScale();
@@ -852,7 +852,7 @@ namespace RTS.Units
             {
                 // Ekim 1x besin harcar; besin yetmiyorsa tarla boş kalır
                 if (ResourceManager.Instance == null ||
-                    ResourceManager.Instance.Spend(0, FarmManager.SeedFoodCost, 0))
+                    ResourceManager.Instance.EconomyFor(unit.OwnerId, unit.IsMine).Spend(0, FarmManager.SeedFoodCost, 0))
                 {
                     FarmManager.Instance.PlantPlot(plot);
                 }
@@ -871,7 +871,7 @@ namespace RTS.Units
         /// </summary>
         public void StartFirefighting(Building burningBuilding)
         {
-            if (unit == null || !unit.IsMine || !unit.IsAlive || burningBuilding == null ||
+            if (unit == null || !unit.HasAuthority || !unit.IsAlive || burningBuilding == null ||
                 !burningBuilding.IsAlive || !burningBuilding.IsOnFire)
                 return;
 
@@ -1048,12 +1048,28 @@ namespace RTS.Units
                 ResourceType type = (ResourceType)i;
                 if (ResourceManager.Instance != null)
                 {
-                    ResourceManager.Instance.Add(type, amount);
+                    // Kaynak, işçinin takım ekonomisine yatar (VsAI botu kendi ekonomisini doldurur)
+                    ResourceManager.Instance.EconomyFor(unit.OwnerId, unit.IsMine).Add(type, amount);
                 }
-                RTS.Stats.PlayerStatsTracker.NotifyResourceGathered(type, amount);
-                SpawnFloatingGatherText(amount, type, popupIndex++);
+                if (unit.IsMine)
+                {
+                    // İstatistik ve "+10" yazısı yalnızca yerel oyuncunun kendi toplaması için
+                    RTS.Stats.PlayerStatsTracker.NotifyResourceGathered(type, amount);
+                    SpawnFloatingGatherText(amount, type, popupIndex++);
+                }
             }
             OnGatherStateChanged?.Invoke(this);
+        }
+
+        /// <summary>
+        /// Kaynak düğümü işçinin takımı için keşfedilmiş mi? Yerel oyuncu: düğümün kendi sis durumu (eski davranış).
+        /// VsAI botu: botun KENDİ sis ızgarası (insanın keşfettiği kaynaklar bota açılmaz).
+        /// </summary>
+        private bool IsNodeExploredForOwner(ResourceNode node)
+        {
+            if (node == null) return false;
+            if (unit == null || unit.IsMine || RTS.Fog.VisibilityService.Instance == null) return node.IsRevealed;
+            return RTS.Fog.VisibilityService.Instance.GetCellFogState(unit.OwnerId, node.GridCell) != FogState.Hidden;
         }
 
         private void TickMovingToNode()
@@ -1342,7 +1358,7 @@ namespace RTS.Units
         private bool TryContinueToNearbyWall(Building finished)
         {
             if (finished == null || finished.Data == null || finished.Data.buildingType != BuildingType.Wall) return false;
-            if (unit == null || !unit.IsAlive || !unit.IsMine) return false;
+            if (unit == null || !unit.IsAlive || !unit.HasAuthority) return false;
 
             IReadOnlyList<Building> own = Building.GetBuildingsByOwner(unit.OwnerId);
             Vector2 from = transform.position;
@@ -1410,7 +1426,7 @@ namespace RTS.Units
             if (ResourceSpawner.Instance != null)
             {
                 ResourceNode replacement = ResourceSpawner.Instance.FindNearestNode(activeResourceType, lastNodePosition, 6.5f);
-                if (replacement != null && replacement.IsRevealed)
+                if (replacement != null && IsNodeExploredForOwner(replacement))
                 {
                     StartGathering(replacement);
                     return;

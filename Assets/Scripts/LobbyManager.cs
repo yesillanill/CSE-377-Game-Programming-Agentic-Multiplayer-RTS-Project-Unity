@@ -90,6 +90,21 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     [SerializeField] private TMP_Text aiExecLabel;
     [SerializeField] private TMP_Text aiExecHint;
 
+    [Header("AI'a Karşı Oyna (VsAI; boş bırakılırsa isimle otomatik bulunur)")]
+    [Tooltip("VsAI alanındaki mod açılır listesi (Medieval / Sci-Fi)")]
+    [SerializeField] private TMP_Dropdown vsAiModeDropdown;
+    [SerializeField] private Button vsAiStartButton;
+
+    /// <summary>
+    /// AI servis durumu satırı ("AI hazır (GPU)", "AI başlatılamadı - log: ...", "bot basit modda" uyarısı). Ayrı bir açıklama
+    /// satırı yoktur: lobinin mevcut StatusText'inde, gösterilen bir hata yokken görünür.
+    /// </summary>
+    private string aiStatusLine;
+    private Color aiStatusColor = Color.white;
+
+    /// <summary>VsAI başlatılıyor: Photon bağlantısı kesilip offline oda kurulana kadar seçilen mod burada tutulur.</summary>
+    private GameMode? vsAiPendingMode;
+
     /// <summary>Oda kodunun hane sayısı. Photon oda adı (Room.Name) doğrudan bu koddur.</summary>
     public const int RoomCodeLength = 4;
 
@@ -145,6 +160,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     public override void OnDisable()
     {
         Loc.LanguageChanged -= HandleLanguageChanged;
+        if (AiServiceLauncher.Instance != null) AiServiceLauncher.Instance.StateChanged -= HandleAiServiceState;
         base.OnDisable();
     }
 
@@ -160,6 +176,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         {
             noRoomsText.text = Loc.T(NoRoomsMessage);
         }
+
+        RefreshVsAiStatus();
 
         if (PhotonNetwork.InRoom)
         {
@@ -231,6 +249,18 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             joinByCodeButton.onClick.AddListener(OnJoinByCodeClicked);
         }
 
+        if (vsAiStartButton != null)
+        {
+            vsAiStartButton.onClick.RemoveListener(OnVsAiStartClicked);
+            vsAiStartButton.onClick.AddListener(OnVsAiStartClicked);
+        }
+
+        // AI servis durumu (AiServiceLauncher MainMenu'de hazır; yoksa oluşturulur). Çok oyunculu akış bundan bağımsızdır.
+        AiServiceLauncher launcher = AiServiceLauncher.EnsureInstance();
+        launcher.StateChanged -= HandleAiServiceState;
+        launcher.StateChanged += HandleAiServiceState;
+        RefreshVsAiStatus();
+
         if (roomCodeInput != null)
         {
             roomCodeInput.characterValidation = TMP_InputField.CharacterValidation.Digit;
@@ -252,9 +282,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     {
         bool lobbyMissing = lobbyPanel != null &&
             (FindDeepChild(lobbyPanel.transform, MainMenuStyler.VisibilityDropdownName) == null ||
-             FindDeepChild(lobbyPanel.transform, MainMenuStyler.JoinCodeGroupName) == null);
+             FindDeepChild(lobbyPanel.transform, MainMenuStyler.JoinCodeGroupName) == null ||
+             FindDeepChild(lobbyPanel.transform, MainMenuStyler.VsAiGroupName) == null);
         bool roomMissing = roomPanel != null &&
-            FindDeepChild(roomPanel.transform, MainMenuStyler.RoomCodeTextName) == null;
+            (FindDeepChild(roomPanel.transform, MainMenuStyler.RoomCodeTextName) == null ||
+             FindDeepChild(roomPanel.transform, MainMenuStyler.ModeBadgeName) != null ||
+             FindDeepChild(roomPanel.transform, MainMenuStyler.RoomCodeBadgeName) != null);
 
         if (!lobbyMissing && !roomMissing) return;
 
@@ -301,6 +334,20 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         {
             Transform t = FindDeepChild(roomPanel.transform, MainMenuStyler.RoomCodeTextName);
             if (t != null) roomCodeText = t.GetComponent<TMP_Text>();
+        }
+
+        if (lobbyPanel != null)
+        {
+            if (vsAiModeDropdown == null)
+            {
+                Transform t = FindDeepChild(lobbyPanel.transform, MainMenuStyler.VsAiModeDropdownName);
+                if (t != null) vsAiModeDropdown = t.GetComponent<TMP_Dropdown>();
+            }
+            if (vsAiStartButton == null)
+            {
+                Transform t = FindDeepChild(lobbyPanel.transform, MainMenuStyler.VsAiStartButtonName);
+                if (t != null) vsAiStartButton = t.GetComponent<Button>();
+            }
         }
     }
 
@@ -392,16 +439,18 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         if (roomPanel != null)
         {
-            // Stil aracı mod metnini "ModeBadge" rozetinin içine taşır; kurulum aracı tekrar çalıştırıldığında
-            // panelin köküne ikinci bir "RoomModeText" eklenmiş olabilir. Görünen rozet metnini kullan,
-            // kopyaları gizle (aksi halde kopya oda adının üstüne biner ve rozet hep varsayılan modu gösterir).
+            // Stil aracı mod metnini oda kartına ("RoomCard", oda adının altı; eski sürümlerde "ModeBadge" rozeti) taşır;
+            // kurulum aracı tekrar çalıştırıldığında panelin köküne ikinci bir "RoomModeText" eklenmiş olabilir.
+            // Stillendirilmiş metni kullan, kopyaları gizle (aksi halde kopya oda adının üstüne biner).
             TMP_Text badgeText = null;
             List<TMP_Text> candidates = new List<TMP_Text>();
             foreach (TMP_Text t in roomPanel.GetComponentsInChildren<TMP_Text>(true))
             {
-                if (t == null || t.name != "RoomModeText") continue;
+                if (t == null || t.name != MainMenuStyler.RoomModeTextName) continue;
                 candidates.Add(t);
-                if (badgeText == null && t.transform.parent != null && t.transform.parent.name == "ModeBadge")
+                Transform parent = t.transform.parent;
+                if (badgeText == null && parent != null &&
+                    (parent.name == "RoomCard" || parent.name == MainMenuStyler.ModeBadgeName))
                 {
                     badgeText = t;
                 }
@@ -462,6 +511,21 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             // Mod adları (Medieval / Sci-Fi) İngilizce anahtar olarak tutulur ve etkin dilde gösterilir
             LocalizedDropdown.SetOptions(modeDropdown, optionLabels, defaultIndex);
         }
+
+        // VsAI alanı aynı listeyi (GameModeRegistry) ve aynı sırayı kullanır
+        if (vsAiModeDropdown != null)
+        {
+            LocalizedDropdown.SetOptions(vsAiModeDropdown, optionLabels, defaultIndex);
+        }
+    }
+
+    /// <summary>VsAI alanında seçilen oyun modu.</summary>
+    public GameMode GetSelectedVsAiMode()
+    {
+        if (dropdownModes.Count == 0) PopulateModeDropdown();
+        if (vsAiModeDropdown != null && vsAiModeDropdown.value >= 0 && vsAiModeDropdown.value < dropdownModes.Count)
+            return dropdownModes[vsAiModeDropdown.value];
+        return GameMode.Medieval;
     }
 
     public GameMode GetSelectedGameMode()
@@ -515,6 +579,148 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         };
     }
 
+    /// <summary>
+    /// VsAI offline odasının özellikleri: mode = seçilen mod, aiExec = true (sabit, değiştirilemez), matchType = "VsAI".
+    /// </summary>
+    public static RoomOptions BuildVsAiRoomOptions(GameMode selectedMode)
+    {
+        return new RoomOptions
+        {
+            MaxPlayers = 1,
+            IsOpen = false,
+            IsVisible = false,
+            CustomRoomProperties = new Hashtable
+            {
+                { GameModeRegistry.RoomModePropertyKey, GameModeRegistry.ToPropertyValue(selectedMode) },
+                { AiRoomSettings.ExecPropertyKey, true },
+                { TeamContext.MatchTypePropertyKey, TeamContext.MatchTypeVsAI },
+            }
+        };
+    }
+
+    #endregion
+
+    #region AI'a Karşı Oyna (VsAI)
+
+    private void HandleAiServiceState(AiServiceState _)
+    {
+        RefreshVsAiStatus();
+    }
+
+    /// <summary>
+    /// Lobi AI durum göstergesi ve "Başlat" butonu:
+    ///  Starting → "Preparing AI...", buton pasif | Ready → "AI ready (GPU/CPU)" | Degraded → "AI partially ready"
+    ///  Failed → "AI could not start - log: ..." (buton açık; bot basit modda oynar uyarısı). Laya yükleniyorken buton pasif.
+    /// </summary>
+    private void RefreshVsAiStatus()
+    {
+        AiServiceLauncher s = AiServiceLauncher.Instance;
+        AiServiceState state = s != null ? s.State : AiServiceState.Starting;
+        string status;
+        Color color;
+        bool canStart;
+        bool simpleModeWarning = false;
+        switch (state)
+        {
+            case AiServiceState.Ready:
+                status = s.Device == "cuda" ? Loc.T("AI ready (GPU)") : Loc.T("AI ready (CPU)");
+                color = UITheme.Success;
+                canStart = true;
+                break;
+            case AiServiceState.Degraded:
+                status = Loc.T("AI partially ready");
+                color = UITheme.Warning;
+                canStart = s.LayaStatus != "loading";
+                simpleModeWarning = s.LayaStatus != "ready";
+                break;
+            case AiServiceState.Failed:
+                status = Loc.F("AI could not start - log: {0}", s != null ? s.LogPath : "-");
+                color = UITheme.Danger;
+                canStart = true; // yine başlatılabilir: bot kural katmanıyla (basit mod) oynar
+                simpleModeWarning = true;
+                break;
+            default:
+                status = Loc.T("Preparing AI...");
+                color = UITheme.TextMuted;
+                canStart = false;
+                break;
+        }
+
+        // Durum + (gerekirse) "bot basit modda" uyarısı lobinin StatusText'inde (ayrı açıklama satırı yok)
+        aiStatusLine = simpleModeWarning
+            ? $"{status}  ·  {Loc.T("The AI service is not available: the bot will play in simple mode.")}"
+            : status;
+        aiStatusColor = color;
+        ShowAiStatusIfNoError();
+        if (vsAiStartButton != null) vsAiStartButton.interactable = canStart && vsAiPendingMode == null;
+    }
+
+    /// <summary>StatusText'te bir hata gösterilmiyorsa AI durum satırını gösterir (hata her zaman önceliklidir).</summary>
+    private void ShowAiStatusIfNoError()
+    {
+        if (statusText == null || !string.IsNullOrEmpty(lastStatusMessage)) return;
+        bool lobbyVisible = lobbyPanel != null && lobbyPanel.activeInHierarchy;
+        Loc.SetText(statusText, lobbyVisible && !string.IsNullOrEmpty(aiStatusLine) ? aiStatusLine : string.Empty);
+        statusText.color = aiStatusColor;
+    }
+
+    /// <summary>
+    /// "AI'a Karşı Oyna > Başlat": Photon bağlantısı varsa kesilir, PhotonNetwork.OfflineMode = true yapılır, offline oda
+    /// (mode, aiExec = true, matchType = VsAI) kurulur ve Game sahnesi yüklenir. Maç bitince "Ana Menü" offline modu kapatır
+    /// (MatchManager.OnLeftRoom) ve normal lobi akışına dönülür.
+    /// </summary>
+    public void OnVsAiStartClicked()
+    {
+        if (vsAiPendingMode != null) return;
+        ClearStatus();
+        SyncPlayerNickName();
+        vsAiPendingMode = GetSelectedVsAiMode();
+        if (vsAiStartButton != null) vsAiStartButton.interactable = false;
+
+        AiServiceLauncher s = AiServiceLauncher.Instance;
+        if (s != null && !s.LayaUsable)
+        {
+            Debug.LogWarning("[LobbyManager] VsAI: AI servisi hazır değil; bot basit modda (kural katmanı) oynayacak.");
+        }
+
+        if (PhotonNetwork.IsConnected && !PhotonNetwork.OfflineMode)
+        {
+            // OfflineMode bağlıyken açılamaz: önce bağlantıyı kes, OnDisconnected'ta offline odaya geç
+            PhotonNetwork.Disconnect();
+            return;
+        }
+        BeginOfflineVsAiRoom();
+    }
+
+    private void BeginOfflineVsAiRoom()
+    {
+        if (vsAiPendingMode == null) return;
+        if (PhotonNetwork.OfflineMode)
+        {
+            CreateVsAiRoom(); // zaten offline (ör. önceki VsAI'dan dönüş sırasında)
+            return;
+        }
+        // Setter OnConnectedToMaster'ı eşzamanlı tetikler → oda orada kurulur
+        PhotonNetwork.OfflineMode = true;
+    }
+
+    private void CreateVsAiRoom()
+    {
+        if (vsAiPendingMode == null || PhotonNetwork.InRoom) return;
+        if (!PhotonNetwork.CreateRoom("VsAI_" + UnityEngine.Random.Range(1000, 9999), BuildVsAiRoomOptions(vsAiPendingMode.Value)))
+        {
+            FailVsAi("Could not start the game against the AI.");
+        }
+    }
+
+    private void FailVsAi(string message)
+    {
+        vsAiPendingMode = null;
+        if (PhotonNetwork.OfflineMode && !PhotonNetwork.InRoom) PhotonNetwork.OfflineMode = false;
+        SetErrorStatus(message);
+        RefreshVsAiStatus();
+    }
+
     #endregion
 
     #region UI ve Panel Yönetimi
@@ -553,6 +759,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         {
             statusText.text = string.Empty;
         }
+        ShowAiStatusIfNoError(); // lobi açıksa AI durum satırı geri gelir
     }
 
     /// <summary>
@@ -833,6 +1040,11 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     public override void OnConnectedToMaster()
     {
         ClearStatus();
+        if (vsAiPendingMode != null && PhotonNetwork.OfflineMode)
+        {
+            CreateVsAiRoom(); // VsAI: offline "master"a bağlanıldı → offline odayı kur (lobiye girilmez)
+            return;
+        }
         PhotonNetwork.JoinLobby();
     }
 
@@ -887,6 +1099,14 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     public override void OnJoinedRoom()
     {
+        if (vsAiPendingMode != null && PhotonNetwork.OfflineMode)
+        {
+            // VsAI offline odası hazır → Game sahnesi (bekleme odası paneli gösterilmez)
+            string scene = Application.CanStreamedLevelBeLoaded("Game") ? "Game" : "MedievelScene";
+            PhotonNetwork.LoadLevel(scene);
+            return;
+        }
+
         pendingCreation = null;
         lastJoinAttemptCode = null;
         ClearStatus();
@@ -946,6 +1166,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     public override void OnCreateRoomFailed(short returnCode, string message)
     {
+        if (vsAiPendingMode != null)
+        {
+            FailVsAi($"Create Room Failed: {message} ({returnCode})");
+            return;
+        }
+
         // Üretilen kod başka bir odada kullanılıyorsa yeni bir kodla tekrar dene
         if (returnCode == ErrorCode.GameIdAlreadyExists &&
             pendingCreation != null &&
@@ -987,6 +1213,15 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     {
         pendingCreation = null;
         lastJoinAttemptCode = null;
+
+        // VsAI başlatılırken bilinçli olarak bağlantı kesildi → offline odaya geç
+        if (vsAiPendingMode != null && !PhotonNetwork.OfflineMode)
+        {
+            cachedRoomList.Clear();
+            ClearRoomListUI();
+            BeginOfflineVsAiRoom();
+            return;
+        }
 
         if (cause != DisconnectCause.DisconnectByClientLogic && cause != DisconnectCause.None)
         {

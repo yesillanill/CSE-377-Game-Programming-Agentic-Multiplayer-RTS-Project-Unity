@@ -289,7 +289,7 @@ GameObject:
   - component: {fileID: 296183840626611100}
   - component: {fileID: 7461566215606857432}
   - component: {fileID: 4880277476626931482}
-  - component: {fileID: 1095391281302880267}
+  - component: {fileID: 7026700930402148745}
   m_Layer: 7
   m_Name: House
   m_TagString: Untagged
@@ -465,7 +465,7 @@ MonoBehaviour:
   modeCompositeVisual: {fileID: 0}
   modeCompositeVisualMode: 0
   extraModeCompositeVisuals: []
---- !u!114 &1095391281302880267
+--- !u!114 &7026700930402148745
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

@@ -493,6 +493,19 @@ namespace RTS.Localization
             { "Unknown target zone '{0}'.", "Bilinmeyen hedef bölge '{0}'." },
             { "Invalid unit count ({0}). Must be between {1} and {2}.", "Geçersiz birim sayısı ({0}). {1} ile {2} arasında olmalı." },
             { "Plan has more than {0} actions.", "Planda {0} taneden fazla aksiyon var." },
+
+            // AI'a Karşı Oyna (VsAI) lobi alanı ve AI servis durumu (AiServiceLauncher)
+            { "Play vs AI", "AI'a Karşı Oyna" },
+            { "Start", "Başlat" },
+            { "Preparing AI...", "AI hazırlanıyor..." },
+            { "AI ready (GPU)", "AI hazır (GPU)" },
+            { "AI ready (CPU)", "AI hazır (CPU)" },
+            { "AI partially ready", "AI kısmen hazır" },
+            { "AI could not start - log: {0}", "AI başlatılamadı - log: {0}" },
+            { "The AI service is not available: the bot will play in simple mode.", "AI servisi kullanılamıyor: bot basit modda oynayacak." },
+            { "Could not start the game against the AI.", "AI'a karşı oyun başlatılamadı." },
+            { "AI service is unavailable.", "AI servisi kullanılamıyor." },
+            { "Farming is only available to the local player.", "Tarım yalnızca yerel oyuncuya açıktır." },
         };
     }
 }

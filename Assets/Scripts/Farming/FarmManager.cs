@@ -171,6 +171,12 @@ namespace RTS.Farming
         /// </summary>
         public bool CanPlaceFarmAt(Vector2Int cell, out string reason)
         {
+            return CanPlaceFarmAt(ResourceManager.LocalPlayerActorNumber, cell, out reason);
+        }
+
+        /// <summary>Takım için: keşif kontrolü o takımın KENDİ sis ızgarasından yapılır (VsAI botu insanın keşfini kullanamaz).</summary>
+        public bool CanPlaceFarmAt(int team, Vector2Int cell, out string reason)
+        {
             reason = null;
             GridManager grid = GridManager.Instance;
 
@@ -193,7 +199,7 @@ namespace RTS.Farming
             }
 
             RTS.Fog.VisibilityService vs = RTS.Fog.VisibilityService.Instance;
-            if (vs != null && vs.GetCellFogState(cell) == FogState.Hidden)
+            if (vs != null && vs.GetCellFogState(team, cell) == FogState.Hidden)
             {
                 reason = "Cannot place a farm in unexplored area.";
                 return false;
@@ -211,7 +217,12 @@ namespace RTS.Farming
         /// </summary>
         public void PlaceLocalPlayerFarm(Vector2Int cell)
         {
-            int owner = ResourceManager.LocalPlayerActorNumber;
+            PlaceFarmFor(ResourceManager.LocalPlayerActorNumber, cell);
+        }
+
+        /// <summary>Takımın tarlasını oluşturur (VsAI botu GameCommands.ActAs kapsamında bunu kullanır).</summary>
+        public void PlaceFarmFor(int owner, Vector2Int cell)
+        {
             if (IsNetworked)
             {
                 photonView.RPC(nameof(RPC_FarmPlace), RpcTarget.All, owner, cell.x, cell.y);
@@ -250,14 +261,14 @@ namespace RTS.Farming
         /// <summary>Tarlaya buğday eker (besin maliyeti çağıran tarafından düşülmüş olmalıdır).</summary>
         public void PlantPlot(FarmPlot plot)
         {
-            if (plot == null || !plot.IsMine || plot.IsPlanted) return;
+            if (plot == null || !plot.HasAuthority || plot.IsPlanted) return;
             BroadcastPlotState(plot.Cell, true, NetworkTime);
         }
 
         /// <summary>Olgun buğdayı biçer; tarla boşalır. Başarılıysa true döner (verim çağıran işçiye eklenir).</summary>
         public bool HarvestPlot(FarmPlot plot)
         {
-            if (plot == null || !plot.IsMine || !plot.IsRipe) return false;
+            if (plot == null || !plot.HasAuthority || !plot.IsRipe) return false;
             BroadcastPlotState(plot.Cell, false, 0d);
             return true;
         }
@@ -293,8 +304,9 @@ namespace RTS.Farming
         {
             if (plots.Count == 0) return null;
 
+            // Tohum, tarla sahibinin takım ekonomisinden ödenir (yerel oyuncu için eski davranışla aynı)
             bool canAffordSeed = ResourceManager.Instance == null ||
-                                 ResourceManager.Instance.CanAfford(0, SeedFoodCost, 0);
+                                 ResourceManager.Instance.ForTeam(ownerId).CanAfford(0, SeedFoodCost, 0);
 
             FarmPlot bestRipe = null;
             float bestRipeDist = maxDistance * maxDistance;
@@ -335,7 +347,7 @@ namespace RTS.Farming
             if (plot == null) return false;
             if (plot.IsRipe) return true;
             if (!plot.IsEmpty) return false;
-            return ResourceManager.Instance == null || ResourceManager.Instance.CanAfford(0, SeedFoodCost, 0);
+            return ResourceManager.Instance == null || ResourceManager.Instance.ForTeam(plot.OwnerId).CanAfford(0, SeedFoodCost, 0);
         }
 
         // =====================================================================

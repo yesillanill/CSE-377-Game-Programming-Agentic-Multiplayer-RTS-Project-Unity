@@ -82,6 +82,19 @@ namespace RTS.Chat
 
         public Tab ActiveTab => activeTab;
 
+        /// <summary>VsAI maçı: rakip insan olmadığı için yalnızca AI Komutan sohbeti var (sekme seçimi gizli).</summary>
+        public bool IsAiOnly => aiOnly;
+        private bool aiOnly;
+
+        /// <summary>
+        /// Bu maç VsAI mı? TeamContext maç kurulunca kilitlenir; panel daha önce başlarsa offline odanın "matchType"
+        /// özelliğine bakılır (VsAI yalnızca offline odada geçerlidir).
+        /// </summary>
+        private static bool IsVsAiMatch =>
+            RTS.Core.TeamContext.IsVsAI ||
+            (Photon.Pun.PhotonNetwork.OfflineMode && Photon.Pun.PhotonNetwork.InRoom && Photon.Pun.PhotonNetwork.CurrentRoom != null &&
+             RTS.Core.TeamContext.ReadIsVsAI(Photon.Pun.PhotonNetwork.CurrentRoom.CustomProperties));
+
         // ------------------------------------------------------------------------------------- kurulum
 
         /// <summary>Editör aracı (RTSChatSetupTools) sahneye kurduğu objeleri buraya bağlar.</summary>
@@ -142,9 +155,16 @@ namespace RTS.Chat
             ClearLog(aiLog);
             SwitchTab(Tab.Ai);
             AddSystem(Tab.Ai, Loc.T("Ask the AI Commander about your economy, army, visible enemies or the game rules. Plans are only executed after you approve them."));
-            AddSystem(Tab.Player, PlayerChatService.HasOpponentConnection
-                ? Loc.T("Messages are sent to your opponent.")
-                : Loc.T("No opponent is connected."));
+            if (IsVsAiMatch)
+            {
+                ApplyAiOnlyMode();
+            }
+            else
+            {
+                AddSystem(Tab.Player, PlayerChatService.HasOpponentConnection
+                    ? Loc.T("Messages are sent to your opponent.")
+                    : Loc.T("No opponent is connected."));
+            }
 
             // Başlatıcı bu nesneden önce durum değiştirmiş olabilir (Start sırası garanti değil)
             if (launcher != null && launcher.Current != AiGatewayLauncher.State.Idle)
@@ -199,8 +219,31 @@ namespace RTS.Chat
             for (int i = log.content.childCount - 1; i >= 0; i--) Destroy(log.content.GetChild(i).gameObject);
         }
 
+        /// <summary>
+        /// VsAI: Rakip / AI sekme seçim şeridi gizlenir, panel şeridin boşalttığı alana doğru genişler ve sohbet kalıcı olarak
+        /// AI Komutan sekmesinde kalır (Tab tuşu ve oyuncu mesajları devre dışı). Çok oyunculu modda hiçbir şey değişmez.
+        /// </summary>
+        private void ApplyAiOnlyMode()
+        {
+            if (aiOnly) return;
+            aiOnly = true;
+            Transform rail = playerTabButton != null ? playerTabButton.transform.parent : null;
+            if (rail != null && rail != transform) rail.gameObject.SetActive(false);
+            else
+            {
+                if (playerTabButton != null) playerTabButton.gameObject.SetActive(false);
+                if (aiTabButton != null) aiTabButton.gameObject.SetActive(false);
+            }
+            if (transform is RectTransform panel)
+                panel.offsetMin = new Vector2(ChatPanelStyler.TabRailX, panel.offsetMin.y);
+            SwitchTab(Tab.Ai);
+        }
+
         private void Update()
         {
+            // Maç türü panel başladıktan sonra kilitlenmiş olabilir (sahne doğrudan açılınca offline oda sonradan kurulur)
+            if (!aiOnly && IsVsAiMatch) ApplyAiOnlyMode();
+
             Keyboard kb = Keyboard.current;
             if (kb == null) return;
 
@@ -214,7 +257,7 @@ namespace RTS.Chat
                 input.DeactivateInputField();
                 EventSystem.current.SetSelectedGameObject(null);
             }
-            else if (!UIInputGuard.IsTyping && kb.tabKey.wasPressedThisFrame)
+            else if (!aiOnly && !UIInputGuard.IsTyping && kb.tabKey.wasPressedThisFrame)
             {
                 SwitchTab(activeTab == Tab.Ai ? Tab.Player : Tab.Ai);
             }
@@ -230,6 +273,7 @@ namespace RTS.Chat
 
         public void SwitchTab(Tab tab)
         {
+            if (aiOnly) tab = Tab.Ai; // VsAI: yalnızca AI Komutan
             activeTab = tab;
             playerLog.gameObject.SetActive(tab == Tab.Player);
             aiLog.gameObject.SetActive(tab == Tab.Ai);
@@ -485,6 +529,8 @@ namespace RTS.Chat
             // Oda ayarı maç başında kilitlenmiştir (AiRoomSettings.LockForMatch); kart ve oturum aynı değeri kullanır
             bool executionAllowed = AiRoomSettings.ExecutionAllowed;
             AiPlanSession session = new AiPlanSession(requestId, valid, AiSnapshotBuilder.CurrentMatchId());
+            // Tek belirsiz seçim (hedef türü boş ATTACK) Laya'ya ŞİMDİ, arka planda sorulur; Uygula hiçbir zaman beklemez
+            if (executionAllowed) AiPlanTargetResolver.Prefetch(valid);
 
             AiPlanCardView card = Instantiate(planCardPrefab, aiLog.content);
             card.gameObject.SetActive(true);

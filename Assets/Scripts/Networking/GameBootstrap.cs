@@ -37,6 +37,10 @@ namespace RTS.Networking
                  "Online odada bu değer yok sayılır; değer odanın 'aiExec' özelliğinden okunur.")]
         [SerializeField] private bool offlineTestAiExecution = false;
 
+        [Tooltip("Sahne doğrudan açıldığında (lobi olmadan) VsAI modunda başlat: bot rakip + aiExec açık. Normal akışta " +
+                 "VsAI lobideki 'AI'a Karşı Oyna' alanından gelir (oda özelliği matchType=VsAI).")]
+        [SerializeField] private bool offlineTestVsAI = false;
+
         private bool matchInitialized = false;
 
         /// <summary>
@@ -63,6 +67,8 @@ namespace RTS.Networking
             PlayerSlots.Reset();
             // Yeni maç sahnesi: AI plan uygulama ayarı maç kurulunca (LockAiExecutionSetting) yeniden okunup kilitlenir
             RTS.AI.AiRoomSettings.ResetForNewMatch();
+            // Maç türü (normal / VsAI) da maç kurulurken oda özelliğinden yeniden okunur
+            TeamContext.ResetForNewMatch();
 
             if (modeController == null) modeController = FindAnyObjectByType<GameModeController>();
             if (modeController == null) modeController = gameObject.AddComponent<GameModeController>();
@@ -77,11 +83,13 @@ namespace RTS.Networking
             {
                 Debug.Log("[GameBootstrap] Photon bağlantısı yok -> OfflineMode etkinleştiriliyor (Kural 11).");
                 PhotonNetwork.OfflineMode = true;
+                Hashtable testProps = new Hashtable { { RTS.AI.AiRoomSettings.ExecPropertyKey, offlineTestAiExecution } };
+                if (offlineTestVsAI) testProps[TeamContext.MatchTypePropertyKey] = TeamContext.MatchTypeVsAI;
                 PhotonNetwork.CreateRoom("OfflineTestRoom", new RoomOptions
                 {
                     MaxPlayers = 2,
                     // Offline testte AI plan uygulama ayarı Inspector'daki test alanından gelir
-                    CustomRoomProperties = new Hashtable { { RTS.AI.AiRoomSettings.ExecPropertyKey, offlineTestAiExecution } }
+                    CustomRoomProperties = testProps
                 });
                 return;
             }
@@ -123,10 +131,23 @@ namespace RTS.Networking
         /// </summary>
         private void LockAiExecutionSetting()
         {
-            bool allowed = PhotonNetwork.OfflineMode
-                ? offlineTestAiExecution
-                : RTS.AI.AiRoomSettings.ReadFromRoom(PhotonNetwork.CurrentRoom != null ? PhotonNetwork.CurrentRoom.CustomProperties : null);
-            RTS.AI.AiRoomSettings.LockForMatch(allowed);
+            Hashtable props = PhotonNetwork.CurrentRoom != null ? PhotonNetwork.CurrentRoom.CustomProperties : null;
+
+            // Maç türü: VsAI yalnızca offline odada geçerlidir (TeamContext.LockForMatch çevrimiçi odada reddeder)
+            TeamContext.LockForMatch(TeamContext.ReadIsVsAI(props), PhotonNetwork.OfflineMode);
+
+            RTS.AI.AiRoomSettings.LockForMatch(ResolveAiExecution(TeamContext.IsVsAI, PhotonNetwork.OfflineMode, offlineTestAiExecution, props));
+        }
+
+        /// <summary>
+        /// Maçın aiExec değeri (saf; NUnit ile test edilir): VsAI → her zaman true (oda özelliğinden bağımsız, değiştirilemez);
+        /// offline test → Inspector değeri veya oda özelliği; çevrimiçi → yalnızca oda özelliği (çok oyunculu davranış aynı).
+        /// </summary>
+        public static bool ResolveAiExecution(bool isVsAi, bool offline, bool offlineTestFlag, Hashtable roomProps)
+        {
+            if (isVsAi) return true;
+            if (offline) return offlineTestFlag || RTS.AI.AiRoomSettings.ReadFromRoom(roomProps);
+            return RTS.AI.AiRoomSettings.ReadFromRoom(roomProps);
         }
 
         private void EnsureSeedAndInitialize()
@@ -206,6 +227,26 @@ namespace RTS.Networking
             if (playerSpawner != null)
             {
                 playerSpawner.SpawnLocalPlayerInitialEntities();
+            }
+
+            // 2b. VsAI: bot takımı ikinci başlangıç noktasında doğar, kendi sis ızgarası açılır ve bot başlar
+            if (TeamContext.IsVsAI)
+            {
+                if (VisibilityService.Instance != null)
+                {
+                    VisibilityService.Instance.RegisterViewerTeam(TeamContext.BotTeam);
+                }
+                if (playerSpawner != null)
+                {
+                    playerSpawner.SpawnTeamInitialEntities(TeamContext.BotTeam, 2, isLocalPlayer: false);
+                }
+                RTS.Bot.BotController bot = FindAnyObjectByType<RTS.Bot.BotController>();
+                if (bot == null)
+                {
+                    Debug.LogWarning("[GameBootstrap] Sahnede BotController yok (Tools/RTS/Setup Vs AI Lobby UI); çalışma zamanında ekleniyor.");
+                    bot = new GameObject("VsAI_Systems").AddComponent<RTS.Bot.BotController>();
+                }
+                bot.BeginMatch(TeamContext.BotTeam);
             }
 
             // 3. Rastgele felaket (yangın / salgın) zamanlayıcısını başlat (DisasterManager sahnede hazır bulunur)

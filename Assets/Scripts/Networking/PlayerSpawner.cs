@@ -82,6 +82,19 @@ namespace RTS.Networking
 
             int actorNumber = ResourceManager.LocalPlayerActorNumber;
             int slot = PlayerSlots.GetSlot(actorNumber);
+            SpawnTeamInitialEntities(actorNumber, slot == 2 ? 2 : 1, isLocalPlayer: true);
+        }
+
+        private readonly HashSet<int> spawnedTeams = new HashSet<int>();
+
+        /// <summary>
+        /// Bir takımın başlangıç TownCenter + Worker + Spearman birimlerini verilen başlangıç noktasında üretir.
+        /// VsAI: GameBootstrap bot takımı (2) için slot 2 ile çağırır; sahiplik InstantiationData[0] = takım ile verilir.
+        /// Seçim ve kamera odağı yalnızca yerel oyuncu için yapılır.
+        /// </summary>
+        public void SpawnTeamInitialEntities(int actorNumber, int slot, bool isLocalPlayer)
+        {
+            if (!spawnedTeams.Add(actorNumber)) return;
             Vector2Int baseCell = GetStartCell(slot == 2 ? 2 : 1);
 
             if (GridManager.Instance != null)
@@ -129,6 +142,8 @@ namespace RTS.Networking
             }
 
             Physics2D.SyncTransforms();
+
+            if (!isLocalPlayer) return; // bot: seçim / kamera yok
 
             // 3. Başlangıçta işçileri otomatik seç ki oyuncu hemen hareket veya kaynak toplama komutu verebilsin
             if (SelectionManager.Instance != null && spawnedWorkers.Count > 0)

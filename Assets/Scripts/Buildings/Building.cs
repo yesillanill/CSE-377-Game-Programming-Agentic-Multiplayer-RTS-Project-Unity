@@ -115,6 +115,10 @@ namespace RTS.Buildings
                 return ownerId == ResourceManager.LocalPlayerActorNumber;
             }
         }
+
+        /// <summary>Bu client binayı simüle eder mi (eğitim kuyruğu, inşa, nüfus kapasitesi)? Bkz. Unit.HasAuthority.</summary>
+        public bool HasAuthority => TeamContext.HasAuthority(ownerId, IsMine);
+
         public string DisplayName
         {
             get
@@ -266,7 +270,7 @@ namespace RTS.Buildings
 
         private void Update()
         {
-            if (!IsAlive || !IsMine || !isConstructed)
+            if (!IsAlive || !HasAuthority || !isConstructed)
                 return;
 
             TickUnitTrainingQueue();
@@ -484,9 +488,9 @@ namespace RTS.Buildings
                 RTS.Fog.VisibilityService.Instance.UnregisterBuilding(this);
             }
 
-            if (IsMine && populationCapGranted && ResourceManager.Instance != null && buildingData != null)
+            if (HasAuthority && populationCapGranted && ResourceManager.Instance != null && buildingData != null)
             {
-                ResourceManager.Instance.AddPopulationCap(-buildingData.populationBonus);
+                ResourceManager.Instance.EconomyFor(ownerId, IsMine).AddPopulationCap(-buildingData.populationBonus);
                 populationCapGranted = false;
             }
         }
@@ -507,11 +511,18 @@ namespace RTS.Buildings
         {
             if (GridManager.Instance == null) return;
 
-            IReadOnlyList<Unit> localUnits = Unit.GetUnitsByOwner(ResourceManager.LocalPlayerActorNumber);
+            EvictUnitsOfOwner(ResourceManager.LocalPlayerActorNumber);
+            // VsAI: bot birimleri de bu makinede simüle edilir; bina onların üstüne kurulursa onlar da dışarı yürür
+            if (TeamContext.IsVsAI) EvictUnitsOfOwner(TeamContext.BotTeam);
+        }
+
+        private void EvictUnitsOfOwner(int owner)
+        {
+            IReadOnlyList<Unit> localUnits = Unit.GetUnitsByOwner(owner);
             for (int i = 0; i < localUnits.Count; i++)
             {
                 Unit u = localUnits[i];
-                if (u == null || !u.IsAlive || !u.IsMine) continue;
+                if (u == null || !u.IsAlive || !u.HasAuthority) continue;
 
                 Vector2Int cell = u.GridCell;
                 if (!ContainsCell(cell)) continue;
@@ -579,7 +590,7 @@ namespace RTS.Buildings
         /// </summary>
         public void AddConstructionWork(float deltaSeconds)
         {
-            if (isConstructed || !IsAlive || !IsMine)
+            if (isConstructed || !IsAlive || !HasAuthority)
                 return;
 
             float totalTime = buildingData != null ? Mathf.Max(1f, buildingData.constructionTime) : 8f;
@@ -646,9 +657,9 @@ namespace RTS.Buildings
 
         private void GrantPopulationBonusIfMine()
         {
-            if (IsMine && !populationCapGranted && ResourceManager.Instance != null && buildingData != null && buildingData.populationBonus > 0)
+            if (HasAuthority && !populationCapGranted && ResourceManager.Instance != null && buildingData != null && buildingData.populationBonus > 0)
             {
-                ResourceManager.Instance.AddPopulationCap(buildingData.populationBonus);
+                ResourceManager.Instance.EconomyFor(ownerId, IsMine).AddPopulationCap(buildingData.populationBonus);
                 populationCapGranted = true;
             }
         }
@@ -658,7 +669,7 @@ namespace RTS.Buildings
         /// </summary>
         public bool EnqueueUnitTraining(UnitType unitType)
         {
-            if (!IsMine || !isConstructed || trainingQueue.Count >= MaxTrainingQueueSize)
+            if (!HasAuthority || !isConstructed || trainingQueue.Count >= MaxTrainingQueueSize)
                 return false;
 
             UnitData uData = ResourceManager.Instance != null ? ResourceManager.Instance.GetUnitData(unitType) : null;
@@ -695,9 +706,10 @@ namespace RTS.Buildings
             UnitType readyType = trainingQueue[0];
             UnitData uData = ResourceManager.Instance != null ? ResourceManager.Instance.GetUnitData(readyType) : null;
 
-            // Nüfus doluysa yer açılana kadar beklet
-            if (ResourceManager.Instance != null && uData != null &&
-                ResourceManager.Instance.CurrentPopulation + uData.populationCost > ResourceManager.Instance.MaxPopulation)
+            // Nüfus doluysa yer açılana kadar beklet (sahibin takım ekonomisine göre)
+            TeamEconomy eco = ResourceManager.Instance != null ? ResourceManager.Instance.EconomyFor(ownerId, IsMine) : null;
+            if (eco != null && uData != null &&
+                eco.CurrentPopulation + uData.populationCost > eco.MaxPopulation)
             {
                 currentTrainTimer = 0.5f;
                 return;
@@ -891,7 +903,7 @@ namespace RTS.Buildings
         /// </summary>
         public void SetOnFire(bool onFire)
         {
-            if (!IsMine || isOnFire == onFire) return;
+            if (!HasAuthority || isOnFire == onFire) return;
 
             if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null)
             {

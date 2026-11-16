@@ -103,6 +103,12 @@ namespace RTS.AI
                     // Üretici bina verilmez → doğrulayıcı tamamlanmış gerekli binayı (ör. Barracks) arar
                     return GameActionValidator.ValidateTrainUnit(state, AiPlanSchema.ToUnitType(a.unit_type), a.count);
                 case "BUILD":
+                    if (a.building_type == AiPlanSchema.FarmBuildingId)
+                    {
+                        // Tarla: oyuncunun tarla komutuyla aynı kural (odun maliyeti; yer ve keşif uygulamada doğrulanır)
+                        int cost = RTS.Farming.FarmManager.PlotWoodCost;
+                        return state.Wood >= cost ? ValidationResult.Success() : ValidationResult.Fail("Not enough wood for a farm.");
+                    }
                     return GameActionValidator.ValidateBuildCost(state, AiPlanSchema.ToBuildingType(a.building_type));
                 case "RESEARCH":
                     AiPlanSchema.TryToUpgradeLine(a.tech_line, out UpgradeLine line);
@@ -150,6 +156,9 @@ namespace RTS.AI
         public State Status { get; private set; } = State.Pending;
         public bool IsDecided => Status != State.Pending;
 
+        /// <summary>Son Apply çağrısının toplam süresi (ms) — Bölüm 5 ölçümü için loglanır.</summary>
+        public double LastApplyMilliseconds { get; private set; }
+
         private readonly Action<AiPlanDecisionRecord> recordSink;
         private readonly string matchId;
 
@@ -182,6 +191,7 @@ namespace RTS.AI
             if (gateway == null) throw new ArgumentNullException(nameof(gateway));
 
             Status = State.Applied;
+            System.Diagnostics.Stopwatch applyTimer = System.Diagnostics.Stopwatch.StartNew(); // rapor: uygulama süresi
             List<AiPlanItemResult> results = new List<AiPlanItemResult>(Actions.Count);
             int selectedCount = 0, applied = 0;
             List<string> reasons = new List<string>();
@@ -222,6 +232,9 @@ namespace RTS.AI
             AiPlanDecisionType decision = selectedCount == Actions.Count && Actions.Count > 0
                 ? AiPlanDecisionType.FULL_APPROVE
                 : AiPlanDecisionType.PARTIAL_APPROVE;
+            applyTimer.Stop();
+            LastApplyMilliseconds = applyTimer.Elapsed.TotalMilliseconds;
+            Debug.Log($"[AI Plan] {RequestId}: {selectedCount} madde {LastApplyMilliseconds:0.00} ms içinde uygulandı (LLM çağrısı: 0).");
             Emit(decision, true, selectedCount, applied, reasons);
             return results;
         }

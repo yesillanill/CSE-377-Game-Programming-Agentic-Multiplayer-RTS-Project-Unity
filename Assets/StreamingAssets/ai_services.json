@@ -1,0 +1,34 @@
+{
+    "gateway": {
+        "name": "gateway",
+        "autoStart": true,
+        "host": "127.0.0.1",
+        "port": 8765,
+        "healthPath": "/health",
+        "executable": "ai/.venv/Scripts/python.exe",
+        "arguments": "-m gateway",
+        "workingDirectory": "ai",
+        "shutdownTokenArgument": "--shutdown-token-file",
+        "shutdownPath": "/shutdown",
+        "startupTimeoutSeconds": 60.0,
+        "pollIntervalSeconds": 0.5,
+        "logFileName": "ai_gateway.log"
+    },
+    "llm": {
+        "name": "llm",
+        "autoStart": true,
+        "host": "127.0.0.1",
+        "port": 11434,
+        "healthPath": "/api/tags",
+        "executable": "ollama",
+        "arguments": "serve",
+        "workingDirectory": "",
+        "shutdownTokenArgument": "",
+        "shutdownPath": "",
+        "startupTimeoutSeconds": 30.0,
+        "pollIntervalSeconds": 0.5,
+        "logFileName": "ollama.log"
+    },
+    "keepRunningInEditor": true,
+    "monitorIntervalSeconds": 10.0
+}

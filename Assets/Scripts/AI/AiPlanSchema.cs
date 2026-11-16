@@ -39,7 +39,9 @@ namespace RTS.AI
         public static readonly string[] ActionTypes = { "TRAIN_UNIT", "BUILD", "MOVE_GROUP", "RESEARCH", "ATTACK", "GATHER" };
         public static readonly string[] UnitTypes = { "Worker", "Spearman", "Archer", "Cavalry" };
         public static readonly string[] CombatUnitTypes = { "Spearman", "Archer", "Cavalry" };
-        public static readonly string[] BuildingTypes = { "House", "Barracks", "Stable", "Blacksmith", "Mine", "DefenseTower" };
+        // Wall = tek 1x1 segment, Farm = tek 1x1 tarla (BuildingType değil; GameCommands.RequestPlaceFarm ile kurulur)
+        public static readonly string[] BuildingTypes = { "House", "Barracks", "Stable", "Blacksmith", "Mine", "DefenseTower", "Wall", "Farm" };
+        public const string FarmBuildingId = "Farm";
         public static readonly string[] TechLines = { "weapon", "armor", "wall" };
         public static readonly string[] Zones = { "NorthWest", "North", "NorthEast", "West", "Center", "East", "SouthWest", "South", "SouthEast" };
         public static readonly string[] ResourceTypes = { "Wood", "Food", "Gold" };

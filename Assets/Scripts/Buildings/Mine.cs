@@ -66,6 +66,8 @@ namespace RTS.Buildings
 
         public Building Building => building;
         public bool IsMine => building != null && building.IsMine;
+        /// <summary>Bu client madeni simüle eder mi (çok oyunculu: IsMine; VsAI: bot madenleri de)? Bkz. TeamContext.</summary>
+        public bool HasAuthority => building != null && building.HasAuthority;
         public int OwnerId => building != null ? building.OwnerId : -1;
 
         /// <summary>Maden kurulmuş ve ayakta mı? (İnşa halindeki madene işçi atanamaz.)</summary>
@@ -148,7 +150,7 @@ namespace RTS.Buildings
 
         private void Update()
         {
-            if (IsMine)
+            if (HasAuthority)
             {
                 ValidateAssignedWorker();
 
@@ -178,7 +180,7 @@ namespace RTS.Buildings
         /// <summary>İşçi bu madene atanabilir mi? (Kendi kurulmuş madenimiz ve madende başka işçi yoksa.)</summary>
         public bool CanAcceptWorker(WorkerGatherer worker)
         {
-            if (worker == null || !IsMine || !IsOperational) return false;
+            if (worker == null || !HasAuthority || !IsOperational) return false;
             ValidateAssignedWorker();
             return assignedWorker == null || assignedWorker == worker;
         }
@@ -221,7 +223,7 @@ namespace RTS.Buildings
         /// <summary>Oyuncu "Remove Worker" dedi: işçi madenden çıkarılır ve girişin önünde boşta bekler.</summary>
         public bool RemoveWorker()
         {
-            if (!IsMine) return false;
+            if (!HasAuthority) return false;
             ValidateAssignedWorker();
 
             WorkerGatherer worker = assignedWorker;
@@ -265,10 +267,14 @@ namespace RTS.Buildings
 
             if (ResourceManager.Instance != null)
             {
-                ResourceManager.Instance.Add(ResourceType.Gold, amount);
+                // Altın madenin sahibinin takım ekonomisine yazılır (VsAI botu kendi ekonomisini doldurur)
+                ResourceManager.Instance.EconomyFor(OwnerId, IsMine).Add(ResourceType.Gold, amount);
             }
-            RTS.Stats.PlayerStatsTracker.NotifyResourceGathered(ResourceType.Gold, amount);
-            ShowGoldPopup(amount);
+            if (IsMine)
+            {
+                RTS.Stats.PlayerStatsTracker.NotifyResourceGathered(ResourceType.Gold, amount);
+                ShowGoldPopup(amount);
+            }
             OnGoldProduced?.Invoke(this, amount);
         }
 
@@ -399,7 +405,7 @@ namespace RTS.Buildings
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
-                if (u == null || !u.IsAlive || !u.IsMine) continue;
+                if (u == null || !u.IsAlive || !u.HasAuthority) continue;
 
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
                 if (wg == null || wg.IsFirefighting || wg.IsMining) continue;

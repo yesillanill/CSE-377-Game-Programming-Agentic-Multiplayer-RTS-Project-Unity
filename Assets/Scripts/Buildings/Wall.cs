@@ -72,7 +72,7 @@ namespace RTS.Buildings
         {
             Register();
 
-            if (IsMine)
+            if (building != null && building.HasAuthority)
             {
                 // Yükseltmeden sonra kurulan duvar güncel kademede başlar (Sci-Fi'da kademe 0'ın canı da farklıdır)
                 SyncTierFromResearch();
@@ -93,7 +93,7 @@ namespace RTS.Buildings
                 Register();
             }
 
-            if (!IsMine) return;
+            if (building == null || !building.HasAuthority) return;
 
             researchCheckTimer -= Time.deltaTime;
             if (researchCheckTimer <= 0f)

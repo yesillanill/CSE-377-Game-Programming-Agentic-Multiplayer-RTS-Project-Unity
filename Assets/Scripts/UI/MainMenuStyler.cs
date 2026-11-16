@@ -48,14 +48,25 @@ namespace RTS.UI
         public const string JoinCodeGroupName = "JoinCodeGroup";
         public const string RoomCodeInputName = "RoomCodeInput";
         public const string JoinCodeButtonName = "JoinCodeButton";
-        public const string RoomCodeBadgeName = "RoomCodeBadge";
+        public const string RoomCodeBadgeName = "RoomCodeBadge";   // eski rozet (artık kullanılmıyor, varsa silinir)
+        public const string ModeBadgeName = "ModeBadge";           // eski rozet (artık kullanılmıyor, varsa silinir)
         public const string RoomCodeTextName = "RoomCodeText";
+        public const string RoomModeTextName = "RoomModeText";
 
         // Bekleme odası: "AI planlarını uygulamaya izin ver" (oda özelliği aiExec, yalnızca oda sahibi değiştirir)
         public const string AiExecRowName = "AiExecRow";
         public const string AiExecToggleName = "AiExecToggle";
         public const string AiExecLabelName = "AiExecLabel";
         public const string AiExecHintName = "AiExecHint";
+
+        // Lobi: "AI'a Karşı Oyna" alanı (tek oyunculu VsAI; oda adı / public-private / aiExec seçimi YOK)
+        public const string VsAiGroupName = "VsAiGroup";
+        public const string VsAiTitleName = "VsAiTitle";
+        public const string VsAiModeDropdownName = "VsAiModeDropdown";
+        public const string VsAiStartButtonName = "VsAiStartButton";
+        // Eski sürümlerin ayrı durum / açıklama objeleri (artık oluşturulmaz; araç çalışınca silinir)
+        public const string VsAiStatusName = "VsAiStatus";
+        public const string VsAiHintName = "VsAiHint";
 
         /// <summary>Oda gizlilik açılır listesinin İngilizce seçenek anahtarları (0: Public, 1: Private).</summary>
         public static readonly string[] VisibilityOptionKeys = { "Public", "Private" };
@@ -349,19 +360,19 @@ namespace RTS.UI
 
             // --- Oyuncu adı ---
             TextMeshProUGUI nameLabel = UIStyler.CreateSectionLabel(card, "PlayerNameLabel", "Player Name", font);
-            UIStyler.PlaceTop(nameLabel.rectTransform, 140f, new Vector2(ContentWidth, 20f));
+            UIStyler.PlaceTop(nameLabel.rectTransform, 186f, new Vector2(ContentWidth, 20f));
 
             TMP_InputField playerName = FindComponent<TMP_InputField>(panel, "PlayerNameInput");
             if (playerName != null)
             {
                 UIStyler.Reparent(playerName.transform, card);
-                UIStyler.PlaceTop((RectTransform)playerName.transform, 166f, new Vector2(ContentWidth, 52f));
+                UIStyler.PlaceTop((RectTransform)playerName.transform, 212f, new Vector2(ContentWidth, 52f));
                 UIStyler.StyleInput(playerName, 22f);
             }
 
             // --- Oda oluşturma satırı: [Oda adı][Mod][Public/Private][Oda Kur] ---
             TextMeshProUGUI createLabel = UIStyler.CreateSectionLabel(card, "CreateRoomLabel", "Create Room", font);
-            UIStyler.PlaceTop(createLabel.rectTransform, 246f, new Vector2(ContentWidth, 20f));
+            UIStyler.PlaceTop(createLabel.rectTransform, 284f, new Vector2(ContentWidth, 20f));
 
             TMP_InputField roomNameTemplate = null;
             Button createTemplate = null;
@@ -370,7 +381,7 @@ namespace RTS.UI
             if (createGroup != null)
             {
                 UIStyler.Reparent(createGroup, card);
-                UIStyler.PlaceTop((RectTransform)createGroup, 272f, new Vector2(ContentWidth, 52f));
+                UIStyler.PlaceTop((RectTransform)createGroup, 310f, new Vector2(ContentWidth, 52f));
 
                 Vector2 left = new Vector2(0f, 0.5f);
 
@@ -414,12 +425,16 @@ namespace RTS.UI
                 }
             }
 
+            // --- "AI'a Karşı Oyna" alanı (başlığın hemen altında; oda kur satırındaki kontroller şablon olarak kullanılır) ---
+            BuildVsAiGroup(card, font,
+                createGroup != null ? FindComponent<TMP_Dropdown>(createGroup, "ModeDropdown") : null, createTemplate);
+
             // --- Kodla katılma satırı: [4 haneli oda kodu][Katıl] ---
             TextMeshProUGUI joinLabel = UIStyler.CreateSectionLabel(card, "JoinCodeLabel", "Join with Code", font);
-            UIStyler.PlaceTop(joinLabel.rectTransform, 352f, new Vector2(ContentWidth, 20f));
+            UIStyler.PlaceTop(joinLabel.rectTransform, 380f, new Vector2(ContentWidth, 20f));
 
             RectTransform joinGroup = UIStyler.EnsureRect(card, JoinCodeGroupName);
-            UIStyler.PlaceTop(joinGroup, 378f, new Vector2(ContentWidth, 52f));
+            UIStyler.PlaceTop(joinGroup, 406f, new Vector2(ContentWidth, 52f));
 
             TMP_InputField codeInput = FindComponent<TMP_InputField>(joinGroup, RoomCodeInputName);
             if (codeInput == null && roomNameTemplate != null)
@@ -459,13 +474,14 @@ namespace RTS.UI
 
             // --- Oda listesi (sadece Public odalar) ---
             TextMeshProUGUI roomsLabel = UIStyler.CreateSectionLabel(card, "RoomsLabel", "Open Rooms", font);
-            UIStyler.PlaceTop(roomsLabel.rectTransform, 458f, new Vector2(ContentWidth, 20f));
+            UIStyler.PlaceTop(roomsLabel.rectTransform, 474f, new Vector2(ContentWidth, 20f));
 
             ScrollRect scroll = FindComponent<ScrollRect>(panel, "RoomListScroll");
             if (scroll != null)
             {
                 UIStyler.Reparent(scroll.transform, card);
-                UIStyler.PlaceTop((RectTransform)scroll.transform, 484f, new Vector2(ContentWidth, 270f));
+                // VsAI alanı tek satıra inince boşalan alan listeye verildi: 236 px (alt kenar 736 px; Geri butonu 794'te başlar)
+                UIStyler.PlaceTop((RectTransform)scroll.transform, 500f, new Vector2(ContentWidth, 236f));
                 StyleRoomList(scroll);
 
                 TMP_Text noRooms = FindText(panel, "NoRoomsText");
@@ -490,6 +506,90 @@ namespace RTS.UI
             TextMeshProUGUI hint = UIStyler.EnsureText(card, "Hint", "Rooms hold 2 players  ·  Private rooms can only be joined with their code", 15f,
                 UITheme.TextMuted, FontStyles.Italic, TextAlignmentOptions.MidlineRight, font);
             UIStyler.Place(hint.rectTransform, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-40f, 48f), new Vector2(560f, 24f));
+        }
+
+        /// <summary>
+        /// Lobi kartının üstündeki "AI'a Karşı Oyna" alanı — TEK SATIR (Horizontal Layout Group), soldan sağa:
+        ///   [PLAY VS AI başlığı][Mod açılır listesi (Medieval / Sci-Fi)][Create Room butonu]
+        /// Çerçeve / arka plan paneli ve açıklama satırı YOKTUR (eski sürümlerden kalan Border / VsAiHint / VsAiStatus objeleri
+        /// ve grubun Image bileşeni silinir; idempotent). AI servis durumu ve "bot basit modda" uyarısı lobinin mevcut
+        /// StatusText'inde gösterilir (LobbyManager). Public/private, oda adı ve aiExec seçimi bu alanda yoktur.
+        /// Satır yüksekliği diğer lobi satırlarıyla aynı (52 px); kart içinde y = 118..170.
+        /// </summary>
+        private static void BuildVsAiGroup(RectTransform card, TMP_FontAsset font, TMP_Dropdown modeTemplate, Button buttonTemplate)
+        {
+            RectTransform group = UIStyler.EnsureRect(card, VsAiGroupName);
+            UIStyler.PlaceTop(group, 118f, new Vector2(ContentWidth, 52f));
+
+            // Eski çerçeve / arka plan / açıklama / durum objelerini kaldır (tekrar oluşmaz)
+            DestroyIfExists(group.GetComponent<Image>());
+            DestroyIfExists(group.GetComponent<Outline>());
+            DestroyIfExists(group.Find("Border"));
+            DestroyIfExists(group.Find(VsAiHintName));
+            DestroyIfExists(group.Find(VsAiStatusName));
+
+            HorizontalLayoutGroup row = UIStyler.GetOrAdd<HorizontalLayoutGroup>(group.gameObject);
+            row.spacing = 12f;
+            row.padding = new RectOffset(0, 0, 0, 0);
+            row.childAlignment = TextAnchor.MiddleLeft;
+            row.childControlWidth = true;
+            row.childControlHeight = true;
+            row.childForceExpandWidth = false;
+            row.childForceExpandHeight = true;
+
+            // Başlık: lobi bölüm etiketleriyle aynı stil (kalın, büyük harf), vurgu renginde ve satır yüksekliğinde
+            TextMeshProUGUI title = UIStyler.EnsureText(group, VsAiTitleName, "Play vs AI", 18f, UITheme.Accent,
+                FontStyles.Bold | FontStyles.UpperCase, TextAlignmentOptions.MidlineLeft, font, 4f);
+            title.textWrappingMode = TextWrappingModes.NoWrap;
+            LayoutElement titleLe = UIStyler.GetOrAdd<LayoutElement>(title.gameObject);
+            titleLe.minWidth = 160f;
+            titleLe.flexibleWidth = 1f;
+
+            TMP_Dropdown mode = FindComponent<TMP_Dropdown>(group, VsAiModeDropdownName);
+            if (mode == null && modeTemplate != null)
+            {
+                mode = CloneSelectable(modeTemplate, group, VsAiModeDropdownName);
+                mode.onValueChanged = new TMP_Dropdown.DropdownEvent();
+            }
+            if (mode != null)
+            {
+                UIStyler.StyleDropdown(mode, 19f, 40f);   // oda kur satırındaki mod listesiyle aynı stil
+                LayoutElement le = UIStyler.GetOrAdd<LayoutElement>(mode.gameObject);
+                le.preferredWidth = 200f;
+                le.minWidth = 160f;
+                le.flexibleWidth = 0f;
+            }
+
+            Button start = FindComponent<Button>(group, VsAiStartButtonName);
+            if (start == null && buttonTemplate != null)
+            {
+                start = CloneSelectable(buttonTemplate, group, VsAiStartButtonName);
+                start.onClick = new Button.ButtonClickedEvent();
+            }
+            if (start != null)
+            {
+                TMP_Text startText = start.GetComponentInChildren<TMP_Text>(true);
+                if (startText != null) startText.text = "Create Room";
+                UIStyler.StyleButton(start, UIButtonStyle.Primary, 18f, UIStyler.RadiusMedium - 2); // oda kur butonuyla aynı
+                LayoutElement le = UIStyler.GetOrAdd<LayoutElement>(start.gameObject);
+                le.preferredWidth = 164f;
+                le.minWidth = 140f;
+                le.flexibleWidth = 0f;
+            }
+
+            // Sıra: başlık, mod, buton
+            title.transform.SetSiblingIndex(0);
+            if (mode != null) mode.transform.SetSiblingIndex(1);
+            if (start != null) start.transform.SetSiblingIndex(2);
+        }
+
+        /// <summary>Editörde DestroyImmediate, oyunda Destroy (idempotent temizlik).</summary>
+        private static void DestroyIfExists(Object o)
+        {
+            if (o == null) return;
+            Object target = o is Transform t ? t.gameObject : o;
+            if (Application.isPlaying) Object.Destroy(target);
+            else Object.DestroyImmediate(target);
         }
 
         /// <summary>
@@ -648,39 +748,33 @@ namespace RTS.UI
                 UIStyler.AddTextShadow(roomName);
             }
 
-            TMP_Text modeText = FindText(panel, "RoomModeText");
+            // Oda adının altında, alt alta düz beyaz metin: "Mode: ..." ve "Code: ...  ·  Public/Private".
+            // Çerçeve / rozet / çizgi gibi süsleme yoktur; önceden oluşturulmuş rozetler kaldırılır.
+            Transform oldModeBadge = card.Find(ModeBadgeName);
+            TMP_Text modeText = oldModeBadge != null ? FindText(oldModeBadge, RoomModeTextName) : null;
+            if (modeText == null) modeText = FindComponent<TMP_Text>(card, RoomModeTextName);
+            if (modeText == null) modeText = FindText(panel, RoomModeTextName);
             if (modeText != null)
             {
-                Image badge = UIStyler.EnsureImage(card, "ModeBadge", UITheme.Rounded(17), UITheme.WithAlpha(UITheme.Accent, 0.13f));
-                UIStyler.PlaceTop(badge.rectTransform, 124f, new Vector2(250f, 34f), -133f);
-                Image badgeBorder = UIStyler.EnsureImage(badge.transform, "Border", UITheme.RoundedOutline(17, 1.5f), UITheme.WithAlpha(UITheme.Accent, 0.55f));
-                UIStyler.Stretch(badgeBorder.rectTransform);
-
-                UIStyler.Reparent(modeText.transform, badge.transform);
-                UIStyler.Stretch(modeText.rectTransform, 12f, 0f, 12f, 0f);
-                UIStyler.StyleText(modeText, 15f, UITheme.Accent, FontStyles.Bold | FontStyles.UpperCase, 3f);
-                modeText.alignment = TextAlignmentOptions.Center;
+                UIStyler.Reparent(modeText.transform, card);
+                StyleRoomInfoLine(modeText, 120f);
             }
 
-            // Oda kodu rozeti (Örn: "CODE 4821 · PRIVATE"); oyuncular kodu buradan görüp paylaşır
-            Image codeBadge = UIStyler.EnsureImage(card, RoomCodeBadgeName, UITheme.Rounded(17), UITheme.WithAlpha(UITheme.TextSecondary, 0.10f));
-            UIStyler.PlaceTop(codeBadge.rectTransform, 124f, new Vector2(250f, 34f), 133f);
-            Image codeBorder = UIStyler.EnsureImage(codeBadge.transform, "Border", UITheme.RoundedOutline(17, 1.5f), UITheme.WithAlpha(UITheme.TextSecondary, 0.45f));
-            UIStyler.Stretch(codeBorder.rectTransform);
-
+            Transform oldCodeBadge = card.Find(RoomCodeBadgeName);
             TMP_Text codeText = FindText(panel, RoomCodeTextName);
             if (codeText == null)
             {
-                codeText = UIStyler.EnsureText(codeBadge.transform, RoomCodeTextName, "Code: ----", 15f, UITheme.TextPrimary,
-                    FontStyles.Bold | FontStyles.UpperCase, TextAlignmentOptions.Center, font, 3f);
+                codeText = UIStyler.EnsureText(card, RoomCodeTextName, "Code: ----", 20f, Color.white,
+                    FontStyles.Normal, TextAlignmentOptions.Center, font);
             }
-            UIStyler.Reparent(codeText.transform, codeBadge.transform);
-            UIStyler.Stretch(codeText.rectTransform, 12f, 0f, 12f, 0f);
-            UIStyler.StyleText(codeText, 15f, UITheme.TextPrimary, FontStyles.Bold | FontStyles.UpperCase, 3f);
-            codeText.alignment = TextAlignmentOptions.Center;
-            codeText.richText = true;
+            UIStyler.Reparent(codeText.transform, card);
+            StyleRoomInfoLine(codeText, 148f);
 
-            // Rozetlerin altındaki sarı ayırıcı çizgi kullanılmıyor (önceden eklendiyse kaldırılır)
+            // Metinler dışarı taşındıktan sonra eski rozetler (arka plan + kenarlık) silinir
+            if (oldModeBadge != null) UIStyler.RemoveChild(card, ModeBadgeName);
+            if (oldCodeBadge != null) UIStyler.RemoveChild(card, RoomCodeBadgeName);
+
+            // Bilgi satırlarının altındaki sarı ayırıcı çizgi kullanılmıyor (önceden eklendiyse kaldırılır)
             UIStyler.RemoveChild(card, "Divider");
 
             TextMeshProUGUI playersLabel = UIStyler.CreateSectionLabel(card, "PlayersLabel", "Players", font);
@@ -729,6 +823,18 @@ namespace RTS.UI
                 UIStyler.StyleButton(start, UIButtonStyle.Primary, 22f, UIStyler.RadiusMedium);
                 start.transform.SetAsLastSibling();
             }
+        }
+
+        /// <summary>Oda adının altındaki bilgi satırı: oda adından küçük, beyaz, süslemesiz, ortalı metin.</summary>
+        private static void StyleRoomInfoLine(TMP_Text text, float y)
+        {
+            UIStyler.PlaceTop(text.rectTransform, y, new Vector2(640f, 28f));
+            UIStyler.StyleText(text, 20f, Color.white, FontStyles.Normal);
+            text.alignment = TextAlignmentOptions.Center;
+            text.richText = true;
+            text.textWrappingMode = TextWrappingModes.NoWrap;
+            text.overflowMode = TextOverflowModes.Truncate;
+            text.gameObject.SetActive(true);
         }
 
         private static void CreatePlayerSlot(RectTransform card, string slotName, float y, Color teamColor, TMP_Text text)

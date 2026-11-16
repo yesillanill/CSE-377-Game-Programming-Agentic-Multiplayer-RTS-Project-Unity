@@ -82,6 +82,44 @@ namespace RTS.AI
             StartCoroutine(PostRoutine("/v1/plan-decision", JsonUtility.ToJson(decision), 10, null, null, false));
         }
 
+        /// <summary>
+        /// Kısa zaman aşımlı (saniye kesirli) POST: VsAI bot kararı (/bot/decide) ve plan çözümleme (/plan/resolve) için.
+        /// Commander sorusunun "meşgul" durumunu etkilemez. Zaman aşımında istek iptal edilir ve onError(0, "timeout") çağrılır;
+        /// oyun hiçbir koşulda yanıtı beklemez (coroutine). Tam olarak bir geri çağırma tetiklenir.
+        /// </summary>
+        public void PostShort(string path, string json, float timeoutSeconds, Action<string> onSuccess, Action<long, string> onError)
+        {
+            StartCoroutine(PostShortRoutine(path, json, timeoutSeconds, onSuccess, onError));
+        }
+
+        private IEnumerator PostShortRoutine(string path, string json, float timeoutSeconds, Action<string> onSuccess, Action<long, string> onError)
+        {
+            if (!IsLoopbackUrl(gatewayUrl))
+            {
+                onError?.Invoke(0, "non-loopback gateway url");
+                yield break;
+            }
+            using (UnityWebRequest req = new UnityWebRequest(gatewayUrl.TrimEnd('/') + path, UnityWebRequest.kHttpVerbPOST))
+            {
+                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(json));
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json; charset=utf-8");
+                req.SetRequestHeader("X-RTS-Session", sessionToken);
+                req.timeout = Mathf.Max(1, Mathf.CeilToInt(timeoutSeconds) + 1); // güvenlik ağı; asıl süre aşağıda
+                UnityWebRequestAsyncOperation op = req.SendWebRequest();
+                float deadline = Time.realtimeSinceStartup + Mathf.Max(0.1f, timeoutSeconds);
+                while (!op.isDone && Time.realtimeSinceStartup < deadline) yield return null;
+                if (!op.isDone)
+                {
+                    req.Abort();
+                    onError?.Invoke(0, "timeout");
+                    yield break;
+                }
+                if (req.result == UnityWebRequest.Result.Success) onSuccess?.Invoke(req.downloadHandler.text);
+                else onError?.Invoke(req.responseCode, req.result == UnityWebRequest.Result.ConnectionError ? "unreachable" : req.error);
+            }
+        }
+
         private IEnumerator PostRoutine(string path, string json, int timeout, Action<string> onSuccess, Action<string> onError, bool markBusy)
         {
             if (!IsLoopbackUrl(gatewayUrl))

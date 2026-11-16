@@ -42,7 +42,7 @@ namespace RTS.Combat
 
         private void Update()
         {
-            if (unit == null || !unit.IsAlive || !unit.IsMine)
+            if (unit == null || !unit.IsAlive || !unit.HasAuthority)
                 return;
 
             if (attackCooldownTimer > 0f)
@@ -86,7 +86,7 @@ namespace RTS.Combat
         /// </summary>
         public void SetAttackTarget(ISelectable target)
         {
-            if (unit == null || !unit.IsMine || target == null || !target.IsAlive)
+            if (unit == null || !unit.HasAuthority || target == null || !target.IsAlive)
                 return;
 
             // Savunma kulesine yalnızca izin verilen birim saldırabilir (Medieval: Archer, Sci-Fi: Tank)
@@ -150,7 +150,8 @@ namespace RTS.Combat
                 // Hedef bir binanın içine girdi (madendeki işçi): saldırı bırakılır
                 if (targetUnit.IsHiddenInBuilding)
                     return false;
-                if (VisibilityService.Instance != null && !VisibilityService.Instance.IsCellVisible(targetUnit.GridCell))
+                // Hedef SALDIRANIN takımına görünür olmalı (VsAI'da bot kendi ızgarasına bakar; çok oyunculuda yerel ızgara)
+                if (VisibilityService.Instance != null && !VisibilityService.Instance.IsCellVisible(unit.OwnerId, targetUnit.GridCell))
                     return false;
                 return true;
             }
@@ -161,7 +162,7 @@ namespace RTS.Combat
                     return false;
                 if (!CanAttackBuilding(targetBuilding))
                     return false;
-                if (VisibilityService.Instance != null && !VisibilityService.Instance.IsBuildingFootprintVisible(targetBuilding))
+                if (VisibilityService.Instance != null && !VisibilityService.Instance.IsBuildingFootprintVisible(unit.OwnerId, targetBuilding))
                     return false;
                 return true;
             }

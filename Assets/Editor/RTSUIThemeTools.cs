@@ -37,6 +37,9 @@ namespace RTS.EditorTools
         /// <summary>Sohbet paneli (oyuncu + AI Komutan) eklendikten sonraki sürüm için istek dosyası.</summary>
         private const string ChatRunOnceRequestFile = "Temp/RTS_SetupChat.request";
 
+        /// <summary>VsAI (AI'a Karşı Oyna alanı + bot sistemleri) eklendikten sonraki sürüm için istek dosyası.</summary>
+        private const string VsAiRunOnceRequestFile = "Temp/RTS_SetupVsAI.request";
+
         [InitializeOnLoadMethod]
         private static void RegisterRunOnce()
         {
@@ -50,7 +53,7 @@ namespace RTS.EditorTools
         private static void TryRunOnceRequest()
         {
             bool requested = File.Exists(RunOnceRequestFile) || File.Exists(LocalizationRunOnceRequestFile) ||
-                             File.Exists(ChatRunOnceRequestFile);
+                             File.Exists(ChatRunOnceRequestFile) || File.Exists(VsAiRunOnceRequestFile);
             if (!requested) return;
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
@@ -66,6 +69,7 @@ namespace RTS.EditorTools
             if (File.Exists(RunOnceRequestFile)) File.Delete(RunOnceRequestFile);
             if (File.Exists(LocalizationRunOnceRequestFile)) File.Delete(LocalizationRunOnceRequestFile);
             if (File.Exists(ChatRunOnceRequestFile)) File.Delete(ChatRunOnceRequestFile);
+            if (File.Exists(VsAiRunOnceRequestFile)) File.Delete(VsAiRunOnceRequestFile);
             ApplyThemeToScenesAndPrefabs();
         }
 
@@ -107,12 +111,14 @@ namespace RTS.EditorTools
                 {
                     MainMenuStyler.Apply(root, wood, food, gold);
                     RTSChatSetupTools.WireMainMenuScene(root); // bekleme odası AI ayarı toggle'ı → LobbyManager
+                    RTSVsAiSetupTools.WireMainMenuScene(root);  // AI'a Karşı Oyna alanı + AI_ServiceLauncher
                 });
                 StyleScene(GameScenePath, "HUD_Canvas", root =>
                 {
                     RTSChatSetupTools.PrepareGameScene(root); // HUD rengi (HudStyle) + sekme ikonları
                     HUDStyler.Apply(root);
                     RTSChatSetupTools.WireGameScene(root);
+                    RTSVsAiSetupTools.WireGameScene(root);      // VsAI_Systems (BotController) + basit mod göstergesi
                 });
 
                 AssetDatabase.SaveAssets();

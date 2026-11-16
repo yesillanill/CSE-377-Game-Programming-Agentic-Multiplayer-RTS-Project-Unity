@@ -6574,6 +6574,7 @@ MonoBehaviour:
   rainManager: {fileID: 1400100012}
   fallbackDeterministicSeed: 20260377
   offlineTestAiExecution: 0
+  offlineTestVsAI: 0
 --- !u!4 &864440554
 Transform:
   m_ObjectHideFlags: 0
@@ -7056,10 +7057,6 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RTS.AI.AiGatewayLauncher
   autoStart: 1
-  ollamaUrl: http://127.0.0.1:11434
-  modelName: llama3.1:8b
-  aiFolderOverride: 
-  startupTimeoutSeconds: 600
 --- !u!1 &948641472
 GameObject:
   m_ObjectHideFlags: 0

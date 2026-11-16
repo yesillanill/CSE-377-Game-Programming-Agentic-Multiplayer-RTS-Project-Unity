@@ -24,6 +24,12 @@ namespace RTS.Fog
     /// Hücre bazlı Savaş Sisi (Hidden / Explored / Visible) durumunu hesaplayan ve
     /// düşman bilgisi için tek doğru kaynak (Single Source of Truth - Kural 9) olan servis (FAZ 6).
     /// Her 0.2 saniyede bir yerel oyuncunun birim ve binalarının visionRadius'una göre güncellenir.
+    ///
+    /// Takım başına görünürlük (VsAI): yerel oyuncunun ızgarası (fogGrid) render / seçim için eskisi gibi kullanılır.
+    /// <see cref="RegisterViewerTeam"/> ile kaydedilen ek takımlar (VsAI botu) için AYRI bir ızgara hesaplanır; bu ızgara
+    /// hiçbir sprite'ı açıp kapatmaz, yalnızca o takımın sorgularında (GetVisibleEnemies(botTeam) vb.) kullanılır.
+    /// Böylece bot yalnızca kendi birimlerinin gördüğünü bilir; insanın keşfettiği / gördüğü hiçbir şey bota geçmez.
+    /// Çok oyunculu modda ek takım kaydı yoktur ve tüm sorgular yerel ızgaraya düşer (davranış değişmez).
     /// </summary>
     public class VisibilityService : MonoBehaviour
     {
@@ -35,6 +41,9 @@ namespace RTS.Fog
 
         private FogState[,] fogGrid;
         private Vector2Int gridSize = new Vector2Int(64, 64);
+
+        // Yerel olmayan takımların (VsAI botu) kendi sis ızgaraları
+        private readonly Dictionary<int, FogState[,]> extraTeamGrids = new Dictionary<int, FogState[,]>();
         private float timer = 0f;
 
         // Sahnedeki tüm aktif birim ve binaların dahili kaydı (Kural 9: dışarıya doğrudan açılmaz!)
@@ -56,6 +65,64 @@ namespace RTS.Fog
             Instance = this;
             gridSize = new Vector2Int(Mathf.Max(1, size.x), Mathf.Max(1, size.y));
             fogGrid = new FogState[gridSize.x, gridSize.y];
+            List<int> teams = new List<int>(extraTeamGrids.Keys);
+            foreach (int t in teams) extraTeamGrids[t] = new FogState[gridSize.x, gridSize.y];
+        }
+
+        /// <summary>
+        /// Yerel oyuncu dışında görünürlüğü hesaplanacak takım (VsAI botu). Idempotent.
+        /// </summary>
+        public void RegisterViewerTeam(int team)
+        {
+            if (team <= 0 || team == ResourceManager.LocalPlayerActorNumber || extraTeamGrids.ContainsKey(team)) return;
+            extraTeamGrids[team] = new FogState[gridSize.x, gridSize.y];
+            ComputeTeamGrid(team, extraTeamGrids[team]);
+        }
+
+        /// <summary>
+        /// Takımın ızgarası: yerel oyuncu → fogGrid. VsAI botu → kendi ızgarası (gerekirse otomatik kaydedilir).
+        /// Diğer durumlarda (çok oyunculu) eski davranış: yerel ızgara.
+        /// </summary>
+        private FogState[,] GridFor(int team)
+        {
+            if (team == ResourceManager.LocalPlayerActorNumber) return fogGrid;
+            if (extraTeamGrids.TryGetValue(team, out FogState[,] g)) return g;
+            if (TeamContext.IsBotTeam(team))
+            {
+                RegisterViewerTeam(team);
+                return extraTeamGrids[team];
+            }
+            return fogGrid;
+        }
+
+        /// <summary>Ek takımın ızgarasını yalnızca o takımın birim / binalarına göre günceller (render yok).</summary>
+        private void ComputeTeamGrid(int team, FogState[,] grid)
+        {
+            if (!enableFogOfWar)
+            {
+                for (int x = 0; x < gridSize.x; x++)
+                    for (int y = 0; y < gridSize.y; y++)
+                        grid[x, y] = FogState.Visible;
+                return;
+            }
+
+            for (int x = 0; x < gridSize.x; x++)
+                for (int y = 0; y < gridSize.y; y++)
+                    if (grid[x, y] == FogState.Visible) grid[x, y] = FogState.Explored;
+
+            for (int i = 0; i < trackedUnits.Count; i++)
+            {
+                Unit u = trackedUnits[i];
+                if (u == null || !u.IsAlive || u.OwnerId != team) continue;
+                RevealCircle(grid, u.GridCell, u.Data != null ? Mathf.Max(1, u.Data.visionRadius) : 5);
+            }
+            for (int i = 0; i < trackedBuildings.Count; i++)
+            {
+                Building b = trackedBuildings[i];
+                if (b == null || !b.IsAlive || b.OwnerId != team) continue;
+                Vector2Int c = new Vector2Int(b.BottomLeftCell.x + b.Footprint.x / 2, b.BottomLeftCell.y + b.Footprint.y / 2);
+                RevealCircle(grid, c, b.Data != null ? Mathf.Max(2, b.Data.visionRadius) : 8);
+            }
         }
 
         private void Update()
@@ -118,6 +185,12 @@ namespace RTS.Fog
                 InitializeGrid(gridSize);
             }
 
+            // VsAI: botun kendi ızgarası (yerel ızgaradan ve render'dan bağımsız)
+            foreach (KeyValuePair<int, FogState[,]> kvp in extraTeamGrids)
+            {
+                ComputeTeamGrid(kvp.Key, kvp.Value);
+            }
+
             if (!enableFogOfWar)
             {
                 for (int x = 0; x < gridSize.x; x++)
@@ -151,7 +224,7 @@ namespace RTS.Fog
                     if (u.OwnerId == viewerPlayerId)
                     {
                         int radius = u.Data != null ? Mathf.Max(1, u.Data.visionRadius) : 5;
-                        RevealCircle(u.GridCell, radius);
+                        RevealCircle(fogGrid, u.GridCell, radius);
                     }
                 }
 
@@ -171,7 +244,7 @@ namespace RTS.Fog
                         Vector2Int centerCell = new Vector2Int(
                             b.BottomLeftCell.x + b.Footprint.x / 2,
                             b.BottomLeftCell.y + b.Footprint.y / 2);
-                        RevealCircle(centerCell, radius);
+                        RevealCircle(fogGrid, centerCell, radius);
                     }
                 }
             }
@@ -213,7 +286,7 @@ namespace RTS.Fog
             OnVisibilityUpdated?.Invoke();
         }
 
-        private void RevealCircle(Vector2Int center, int radius)
+        private void RevealCircle(FogState[,] grid, Vector2Int center, int radius)
         {
             int rSq = radius * radius;
             int minX = Mathf.Max(0, center.x - radius);
@@ -229,31 +302,64 @@ namespace RTS.Fog
                     int dy = y - center.y;
                     if (dx * dx + dy * dy <= rSq)
                     {
-                        fogGrid[x, y] = FogState.Visible;
+                        grid[x, y] = FogState.Visible;
                     }
                 }
             }
         }
 
+        /// <summary>Yerel oyuncunun ızgarasına göre hücre görünür mü? (Render, seçim ve oyuncu komutları.)</summary>
         public bool IsCellVisible(Vector2Int cell)
         {
+            return IsCellVisibleIn(fogGrid, cell);
+        }
+
+        /// <summary>Verilen takımın kendi ızgarasına göre hücre görünür mü?</summary>
+        public bool IsCellVisible(int team, Vector2Int cell)
+        {
+            return IsCellVisibleIn(GridFor(team), cell);
+        }
+
+        private bool IsCellVisibleIn(FogState[,] grid, Vector2Int cell)
+        {
             if (!enableFogOfWar) return true;
-            if (fogGrid == null) return true;
+            if (grid == null) return true;
             if (cell.x < 0 || cell.x >= gridSize.x || cell.y < 0 || cell.y >= gridSize.y)
                 return false;
 
-            return fogGrid[cell.x, cell.y] == FogState.Visible;
+            return grid[cell.x, cell.y] == FogState.Visible;
         }
 
         public FogState GetCellFogState(Vector2Int cell)
         {
-            if (fogGrid == null || cell.x < 0 || cell.x >= gridSize.x || cell.y < 0 || cell.y >= gridSize.y)
+            return GetCellFogStateIn(fogGrid, cell);
+        }
+
+        /// <summary>Verilen takımın ızgarasında hücrenin sis durumu (keşif kontrolü bot için kendi ızgarasından yapılır).</summary>
+        public FogState GetCellFogState(int team, Vector2Int cell)
+        {
+            return GetCellFogStateIn(GridFor(team), cell);
+        }
+
+        private FogState GetCellFogStateIn(FogState[,] grid, Vector2Int cell)
+        {
+            if (grid == null || cell.x < 0 || cell.x >= gridSize.x || cell.y < 0 || cell.y >= gridSize.y)
                 return FogState.Hidden;
 
-            return fogGrid[cell.x, cell.y];
+            return grid[cell.x, cell.y];
         }
 
         public bool IsBuildingFootprintVisible(Building b)
+        {
+            return IsBuildingFootprintVisibleIn(fogGrid, b);
+        }
+
+        public bool IsBuildingFootprintVisible(int team, Building b)
+        {
+            return IsBuildingFootprintVisibleIn(GridFor(team), b);
+        }
+
+        private bool IsBuildingFootprintVisibleIn(FogState[,] grid, Building b)
         {
             if (b == null) return false;
             Vector2Int bl = b.BottomLeftCell;
@@ -262,7 +368,7 @@ namespace RTS.Fog
             {
                 for (int dy = 0; dy < fp.y; dy++)
                 {
-                    if (IsCellVisible(new Vector2Int(bl.x + dx, bl.y + dy)))
+                    if (IsCellVisibleIn(grid, new Vector2Int(bl.x + dx, bl.y + dy)))
                         return true;
                 }
             }
@@ -279,15 +385,17 @@ namespace RTS.Fog
             List<VisibleEnemySummary> summaries = new List<VisibleEnemySummary>();
             Dictionary<(UnitType, string), (int count, Vector2Int cell)> grouped =
                 new Dictionary<(UnitType, string), (int count, Vector2Int cell)>();
+            FogState[,] grid = GridFor(playerId); // sorgulayan takımın KENDİ görüşü
 
             for (int i = 0; i < trackedUnits.Count; i++)
             {
                 Unit u = trackedUnits[i];
-                if (u == null || !u.IsAlive || u.OwnerId == playerId)
+                // Binanın içindeki birim (madendeki işçi) görülemez
+                if (u == null || !u.IsAlive || u.OwnerId == playerId || u.IsHiddenInBuilding)
                     continue;
 
                 Vector2Int cell = u.GridCell;
-                if (!IsCellVisible(cell))
+                if (!IsCellVisibleIn(grid, cell))
                     continue;
 
                 UnitType type = u.Data != null ? u.Data.unitType : UnitType.Worker;
@@ -325,11 +433,12 @@ namespace RTS.Fog
         public List<Unit> GetVisibleEnemyUnits(int playerId)
         {
             List<Unit> visibleEnemies = new List<Unit>();
+            FogState[,] grid = GridFor(playerId);
             for (int i = 0; i < trackedUnits.Count; i++)
             {
                 Unit u = trackedUnits[i];
                 // Binanın içindeki birimler (madendeki işçi) görülemez ve hedeflenemez
-                if (u != null && u.IsAlive && !u.IsHiddenInBuilding && u.OwnerId != playerId && IsCellVisible(u.GridCell))
+                if (u != null && u.IsAlive && !u.IsHiddenInBuilding && u.OwnerId != playerId && IsCellVisibleIn(grid, u.GridCell))
                 {
                     visibleEnemies.Add(u);
                 }
@@ -343,10 +452,11 @@ namespace RTS.Fog
         public List<Building> GetVisibleEnemyBuildings(int playerId)
         {
             List<Building> visibleBuildings = new List<Building>();
+            FogState[,] grid = GridFor(playerId);
             for (int i = 0; i < trackedBuildings.Count; i++)
             {
                 Building b = trackedBuildings[i];
-                if (b != null && b.IsAlive && b.OwnerId != playerId && IsBuildingFootprintVisible(b))
+                if (b != null && b.IsAlive && b.OwnerId != playerId && IsBuildingFootprintVisibleIn(grid, b))
                 {
                     visibleBuildings.Add(b);
                 }

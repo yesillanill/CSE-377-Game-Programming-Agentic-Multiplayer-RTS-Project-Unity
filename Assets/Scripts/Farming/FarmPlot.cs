@@ -34,6 +34,8 @@ namespace RTS.Farming
         public double PlantTime { get; private set; }
 
         public bool IsMine => OwnerId == RTS.Resources.ResourceManager.LocalPlayerActorNumber;
+        /// <summary>Bu client tarlayı işler mi (ekim / hasat)? Çok oyunculu: IsMine; VsAI: bot tarlaları da.</summary>
+        public bool HasAuthority => IsMine || RTS.Core.TeamContext.IsBotTeam(OwnerId);
         public bool IsEmpty => !IsPlanted;
         public bool IsRipe => IsPlanted && Growth01 >= 1f;
         public bool IsGrowing => IsPlanted && Growth01 < 1f;

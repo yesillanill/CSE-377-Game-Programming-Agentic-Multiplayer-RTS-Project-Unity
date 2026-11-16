@@ -13,6 +13,11 @@ namespace RTS.AI
     /// Her aksiyon, oyuncunun butonla verdiği komutlarla AYNI yoldan geçer: GameCommands → GameActionValidator →
     /// (çevrimiçiyse) Photon. Onay anında güncel durum yeniden doğrulanır; plan oluşturulduktan sonra kaynaklar
     /// harcanmışsa veya bina yıkılmışsa aksiyon reddedilir. Ret edilen planda bu sınıf hiç çağrılmaz.
+    ///
+    /// Denetim (Bölüm 5): bu sınıfta LLM (Llama) çağrısı YOKTUR; her adım deterministiktir: bölge adı → hücre tablosu
+    /// (<see cref="ZoneCenterCell"/>), hedefe en yakın uygun savaşçılar, şehir merkezi çevresindeki validator'dan geçen en
+    /// yakın inşa yeri, en yakın keşfedilmiş kaynak. Tek belirsiz seçim (hedef türü boş ATTACK'ta birden çok görünür grup)
+    /// plan kartı gösterilirken Laya'ya önceden sorulur (<see cref="AiPlanTargetResolver"/>); ipucu yoksa deterministik varsayılan.
     /// </summary>
     public static class AiPlanExecutor
     {
@@ -34,10 +39,11 @@ namespace RTS.AI
             switch (a.action_type)
             {
                 case "TRAIN_UNIT": return Train(AiPlanSchema.ToUnitType(a.unit_type), a.count);
-                case "BUILD": return Build(AiPlanSchema.ToBuildingType(a.building_type));
+                case "BUILD":
+                    return a.building_type == AiPlanSchema.FarmBuildingId ? BuildFarm() : Build(AiPlanSchema.ToBuildingType(a.building_type));
                 case "RESEARCH": return Research(a.tech_line);
                 case "MOVE_GROUP": return MoveGroup(a.target_zone, a.unit_type);
-                case "ATTACK": return Attack(a.target_zone, a.target_type, a.unit_type, a.count);
+                case "ATTACK": return Attack(a.target_zone, a.target_type, a.unit_type, a.count, AiPlanTargetResolver.GetHint(a));
                 case "GATHER": return Gather(a.resource_type, a.count);
                 default: return Fail($"Unknown action type '{a.action_type}'.");
             }
@@ -155,6 +161,41 @@ namespace RTS.AI
             return r.Ok ? Ok($"Construction started: {type}.") : Fail(r.Reason);
         }
 
+        /// <summary>
+        /// Tarla: şehir merkezi çevresinde, oyuncunun tarla yerleştirme kurallarına (FarmManager.CanPlaceFarmAt: sınır, açık zemin,
+        /// keşfedilmiş, tarla yok) uyan en yakın hücreye GameCommands.RequestPlaceFarm ile tek tarla kurar; boşta bir işçi tarlaya gider.
+        /// </summary>
+        private static ActionResult BuildFarm()
+        {
+            int localId = ResourceManager.LocalPlayerActorNumber;
+            RTS.Farming.FarmManager farms = RTS.Farming.FarmManager.Instance;
+            if (farms == null) return Fail("Farming is not available.");
+            Building tc = null;
+            foreach (Building b in Building.GetBuildingsByOwner(localId))
+                if (b != null && b.IsAlive && b.Data != null && b.Data.buildingType == BuildingType.TownCenter) { tc = b; break; }
+            if (tc == null) return Fail("No free place to build near your base.");
+            Vector2Int center = tc.GridCell + tc.Footprint / 2;
+            for (int radius = 3; radius <= 10; radius++)
+            {
+                for (int dx = -radius; dx <= radius; dx++)
+                {
+                    for (int dy = -radius; dy <= radius; dy++)
+                    {
+                        if (Mathf.Max(Mathf.Abs(dx), Mathf.Abs(dy)) != radius) continue;
+                        Vector2Int cell = new Vector2Int(center.x + dx, center.y + dy);
+                        if (!farms.CanPlaceFarmAt(cell, out _) || GameCommands.HasVisibleEnemyUnitInArea(cell, Vector2Int.one)) continue;
+                        ValidationResult r = GameCommands.RequestPlaceFarm(cell);
+                        if (!r.Ok) return Fail(r.Reason);
+                        List<Unit> idle = IdleWorkers();
+                        if (idle.Count > 0 && farms.TryGetPlot(cell, out RTS.Farming.FarmPlot plot))
+                            GameCommands.RequestFarmWork(new List<Unit> { idle[0] }, plot);
+                        return Ok($"Construction started: {RTS.Farming.FarmManager.FarmDisplayName}.");
+                    }
+                }
+            }
+            return Fail("No free place to build near your base.");
+        }
+
         private static List<Unit> PickWorkers(int localId, int max)
         {
             List<Unit> idle = new List<Unit>();
@@ -234,9 +275,13 @@ namespace RTS.AI
         /// Görünür hedefe saldırı: hedef VisibilityService'in ŞU AN görünür dediği düşman birim / binalardan seçilir
         /// (sis altındaki hiçbir şey aday olamaz); hedefe en yakın savaşçılar GameCommands.RequestAttack ile gönderilir.
         /// </summary>
-        private static ActionResult Attack(string zone, string targetType, string unitTypeName, int count)
+        private static ActionResult Attack(string zone, string targetType, string unitTypeName, int count, string resolvedHint = null)
         {
-            ISelectable target = FindVisibleTarget(zone, targetType);
+            ISelectable target = null;
+            // Hedef türü boşsa ve Laya (plan kartı gösterilirken) bir grup seçtiyse onu dene; hâlâ görünür olmalı
+            if (string.IsNullOrEmpty(targetType) && !string.IsNullOrEmpty(resolvedHint))
+                target = FindVisibleTarget(zone, resolvedHint);
+            if (target == null) target = FindVisibleTarget(zone, targetType); // deterministik varsayılan
             if (target == null) return Fail("Target is not visible.");
 
             UnitType filter = string.IsNullOrEmpty(unitTypeName) ? UnitType.None : AiPlanSchema.ToUnitType(unitTypeName);

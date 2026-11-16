@@ -71,7 +71,7 @@ namespace RTS.Units
 
             // Uzaktaki istemci (remote client): konumu PhotonTransformView günceller;
             // hareket deltasından yönü hesapla (ekstra RPC kullanılmaz).
-            if (!unit.IsMine)
+            if (!unit.HasAuthority) // VsAI: bot birimleri de bu makinede simüle edilir
             {
                 TickRemoteMovementFacing(Time.deltaTime);
                 return;
@@ -392,7 +392,7 @@ namespace RTS.Units
         /// </summary>
         public void MoveToCell(Vector2Int targetCell, bool changeUnitStateToMoving = true, bool reserveCell = true)
         {
-            if (unit == null || !unit.IsMine)
+            if (unit == null || !unit.HasAuthority)
                 return;
 
             if (reserveCell)
@@ -428,7 +428,7 @@ namespace RTS.Units
         /// </summary>
         public Vector2Int MoveToFootprintNeighbor(Vector2Int bottomLeftCell, Vector2Int footprint, bool changeUnitStateToMoving = false)
         {
-            if (unit == null || !unit.IsMine)
+            if (unit == null || !unit.HasAuthority)
                 return bottomLeftCell;
 
             Vector2Int chosenCell = FindAndReserveAroundFootprint(bottomLeftCell, footprint);
@@ -449,7 +449,7 @@ namespace RTS.Units
         /// </summary>
         public void PlaceAt(Vector2 worldPos)
         {
-            if (unit == null || !unit.IsMine) return;
+            if (unit == null || !unit.HasAuthority) return;
 
             StopMoving(setIdleState: false);
             ReleaseReservation();
