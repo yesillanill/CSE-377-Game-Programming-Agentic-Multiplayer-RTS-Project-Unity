@@ -110,7 +110,9 @@ namespace RTS.Buildings
             {
                 if (!PhotonNetwork.InRoom || PhotonNetwork.OfflineMode)
                     return ownerId == ResourceManager.LocalPlayerActorNumber || ownerId == 1;
-                if (photonView != null && photonView.IsMine)
+                // AmOwner (IsMine değil): rakip geçici olarak koptuğunda (inactive) PUN onun nesnelerinin kontrolünü
+                // Master Client'a verir; sahiplik değişmez, böylece Master rakibin birimlerini kendi birimi sanmaz.
+                if (photonView != null && photonView.AmOwner)
                     return true;
                 return ownerId == ResourceManager.LocalPlayerActorNumber;
             }
@@ -817,7 +819,7 @@ namespace RTS.Buildings
         [PunRPC]
         private void RPC_RequestDamageOnOwner(int damageAmount)
         {
-            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null && !photonView.IsMine)
+            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null && !photonView.AmOwner)
                 return;
 
             if (!IsAlive) return;

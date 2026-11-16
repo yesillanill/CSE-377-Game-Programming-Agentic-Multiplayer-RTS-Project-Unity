@@ -2527,6 +2527,18 @@ namespace Photon.Pun
                 return null; // Ignore group
             }
 
+            // RTS (yerel değişiklik): ReconnectAndRejoin sonrası oda önbelleğindeki Instantiate olayları yeniden gelir.
+            // Oda CleanupCacheOnLeave=false ile kurulduğu için nesneler bağlantı kopukken yerelde korunur; zaten var olan
+            // ViewID için ikinci kopya oluşturulmaz.
+            if (viewsIDs != null && viewsIDs.Length > 0)
+            {
+                PhotonView existingView = GetPhotonView(viewsIDs[0]);
+                if (existingView != null)
+                {
+                    return existingView.gameObject;
+                }
+            }
+
 
             Pun.InstantiateParameters netParams = new InstantiateParameters(prefabName, position, rotation, group, incomingInstantiationData, objLevelPrefix, viewsIDs, creator, serverTime);
             return NetworkInstantiate(netParams, false, true);

@@ -98,6 +98,37 @@ namespace RTS.Resources
             }
         }
 
+        // ----- İşçi rezervasyonu: bir kaynağı aynı anda yalnızca BİR işçi toplar -----
+        // (Birden fazla işçi aynı kaynağa gönderildiğinde kaynak aynı anda işçi sayısı kadar toplanmasın.)
+        // Rezervasyon bu client'ta simüle edilen işçiler içindir; client'lar arası çakışmayı Master Client
+        // ResourceSpawner.RPC_RequestHarvestOnMaster'da engeller.
+        private RTS.Units.WorkerGatherer reservedBy;
+
+        /// <summary>Kaynak, verilen işçiden başka (hâlâ bu kaynağı hedefleyen) bir işçi tarafından toplanıyor mu?</summary>
+        public bool IsReservedByOther(RTS.Units.WorkerGatherer worker)
+        {
+            if (reservedBy == null || reservedBy == worker) return false;
+            if (!reservedBy.isActiveAndEnabled || !reservedBy.IsTargetingNode(this))
+            {
+                reservedBy = null; // işçi öldü / başka işe geçti / bırakma turuna çıktı: rezervasyon düşer
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>Kaynağı işçiye ayırır. Başka bir işçi tarafından toplanıyorsa false döner.</summary>
+        public bool TryReserve(RTS.Units.WorkerGatherer worker)
+        {
+            if (worker == null || IsDepleted || IsReservedByOther(worker)) return false;
+            reservedBy = worker;
+            return true;
+        }
+
+        public void ReleaseReservation(RTS.Units.WorkerGatherer worker)
+        {
+            if (reservedBy == worker) reservedBy = null;
+        }
+
         /// <summary>
         /// Master Client tarafından onaylanan yeni kalan miktarı günceller.
         /// Miktar sıfırlanırsa GridManager'daki hücre engeli kaldırılır ve obje yok edilir.

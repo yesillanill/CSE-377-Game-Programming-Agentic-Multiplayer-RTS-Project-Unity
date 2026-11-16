@@ -209,6 +209,53 @@ namespace RTS.Tests
                 "Aynı seed iki farklı client'ta birebir aynı koordinatları üretmeli.");
         }
 
+        [Test]
+        public void ConnectionLossRules_SilenceAndCountdown()
+        {
+            Assert.IsFalse(RTS.Networking.ConnectionLossRules.IsSilent(10000, 8000, 3f), "2 sn sessizlik eşiği (3 sn) aşmaz.");
+            Assert.IsTrue(RTS.Networking.ConnectionLossRules.IsSilent(10000, 6500, 3f), "3.5 sn sessizlik bağlantı kopması sayılır.");
+            Assert.IsTrue(RTS.Networking.ConnectionLossRules.IsSilent(int.MinValue + 2000, int.MaxValue - 2000, 3f),
+                "Photon zamanı taşsa da (int wrap) fark doğru hesaplanır.");
+
+            Assert.AreEqual(10, RTS.Networking.ConnectionLossRules.SecondsLeft(110f, 100f));
+            Assert.AreEqual(10, RTS.Networking.ConnectionLossRules.SecondsLeft(110f, 100.2f), "Kesirli saniye yukarı yuvarlanır.");
+            Assert.AreEqual(1, RTS.Networking.ConnectionLossRules.SecondsLeft(110f, 109.5f));
+            Assert.AreEqual(0, RTS.Networking.ConnectionLossRules.SecondsLeft(110f, 111f), "Süre dolunca 0 (negatif değil).");
+            Assert.AreEqual(10f, RTS.Networking.ConnectionLossRules.ReconnectCountdownSeconds);
+        }
+
+        [Test]
+        public void LobbyRoomOptions_KeepDisconnectedPlayerSlotForReconnect()
+        {
+            Photon.Realtime.RoomOptions o = LobbyManager.BuildRoomOptions(GameMode.Medieval);
+            Assert.Greater(o.PlayerTtl, (int)(RTS.Networking.ConnectionLossRules.ReconnectCountdownSeconds * 1000f),
+                "Kopan oyuncunun odadaki yeri geri sayımdan uzun tutulmalı.");
+            Assert.IsFalse(o.CleanupCacheOnLeave, "Kopma anında birim/binalar silinmemeli.");
+        }
+
+        [Test]
+        public void ResourceSpawner_HarvestClaim_OneWorkerAtATimePerNode()
+        {
+            GameObject go = new GameObject("SpawnerClaimTest");
+            try
+            {
+                ResourceSpawner spawner = go.AddComponent<ResourceSpawner>();
+                const int node = 7, workerA = 1001, workerB = 1002;
+
+                Assert.IsTrue(spawner.TryClaimHarvest(node, workerA, 10f), "Boş kaynağı ilk işçi toplar.");
+                Assert.IsFalse(spawner.TryClaimHarvest(node, workerB, 10f), "Aynı anda ikinci işçi aynı kaynağı toplayamaz.");
+                Assert.IsFalse(spawner.TryClaimHarvest(node, workerB, 10.5f), "Pencere dolmadan ikinci işçi yine reddedilir.");
+                Assert.IsTrue(spawner.TryClaimHarvest(node, workerA, 10.3f), "Toplayan işçinin kendi ardışık istekleri kabul edilir.");
+                Assert.IsTrue(spawner.TryClaimHarvest(99, workerB, 10.3f), "Başka bir kaynak bu kuraldan etkilenmez.");
+                Assert.IsTrue(spawner.TryClaimHarvest(node, workerB, 10.3f + ResourceSpawner.HarvestClaimWindowSeconds + 0.01f),
+                    "İlk işçi bıraktıktan sonra (pencere dolunca) kaynak sıradaki işçiye geçer.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
+
         // =====================================================================
         // FAZ 4: GAME ACTION VALIDATOR TESTLERİ
         // =====================================================================

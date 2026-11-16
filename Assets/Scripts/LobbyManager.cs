@@ -105,6 +105,23 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// <summary>VsAI başlatılıyor: Photon bağlantısı kesilip offline oda kurulana kadar seçilen mod burada tutulur.</summary>
     private GameMode? vsAiPendingMode;
 
+    /// <summary>
+    /// Oyuncu "Oyna" ile oyun başlatma (lobi) ekranına geçti ve "Geri" ile çıkmadı. Bağlantı kurulamazsa / koparsa
+    /// lobi ekranı açık kalır: AI'a karşı oyun çevrimdışı da oynanır, oyuncuya karşı oyun (oda kur / katıl) kapanır.
+    /// </summary>
+    private bool lobbyScreenRequested;
+
+    /// <summary>Lobi bağlantı durumu satırı (İngilizce anahtar; null = çevrimiçi lobideyiz).</summary>
+    private string connectionStatusLine;
+    private bool connectionStatusIsWarning;
+
+    private const string ConnectingMessage = "Connecting to the server...";
+    private const string OfflineLobbyMessage = "Offline: online play is unavailable. You can still play against the AI.";
+    private const string PvpRequiresConnectionMessage = "Playing against another player requires a connection to the server.";
+
+    /// <summary>Oyuncuya karşı oyun (oda kur / katıl / listele) yalnızca çevrimiçi lobide açıktır.</summary>
+    private static bool IsInOnlineLobby => PhotonNetwork.InLobby && !PhotonNetwork.OfflineMode;
+
     /// <summary>Oda kodunun hane sayısı. Photon oda adı (Room.Name) doğrudan bu koddur.</summary>
     public const int RoomCodeLength = 4;
 
@@ -155,11 +172,15 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         base.OnEnable();
         Loc.LanguageChanged -= HandleLanguageChanged;
         Loc.LanguageChanged += HandleLanguageChanged;
+        RTS.Networking.NetworkMonitor.EnsureInstance();
+        RTS.Networking.NetworkMonitor.InternetChanged -= HandleInternetChanged;
+        RTS.Networking.NetworkMonitor.InternetChanged += HandleInternetChanged;
     }
 
     public override void OnDisable()
     {
         Loc.LanguageChanged -= HandleLanguageChanged;
+        RTS.Networking.NetworkMonitor.InternetChanged -= HandleInternetChanged;
         if (AiServiceLauncher.Instance != null) AiServiceLauncher.Instance.StateChanged -= HandleAiServiceState;
         base.OnDisable();
     }
@@ -174,7 +195,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         if (noRoomsText != null)
         {
-            noRoomsText.text = Loc.T(NoRoomsMessage);
+            noRoomsText.text = Loc.T(CurrentNoRoomsMessage);
         }
 
         RefreshVsAiStatus();
@@ -186,6 +207,9 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     }
 
     private const string NoRoomsMessage = "No active rooms found. Create a new room!";
+
+    /// <summary>Oda listesi boşken gösterilen metin: çevrimdışıyken oyuncuya karşı oyunun bağlantı gerektirdiği yazar.</summary>
+    private static string CurrentNoRoomsMessage => IsInOnlineLobby ? NoRoomsMessage : PvpRequiresConnectionMessage;
 
     private void Awake()
     {
@@ -260,6 +284,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         launcher.StateChanged -= HandleAiServiceState;
         launcher.StateChanged += HandleAiServiceState;
         RefreshVsAiStatus();
+        RefreshOnlineControls();
 
         if (roomCodeInput != null)
         {
@@ -552,6 +577,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// 2 kişilik Photon RoomOptions nesnesi üretir.
     /// Private odalar IsVisible = false ile kurulur: lobi listesinde görünmez, sadece oda koduyla katılınabilir.
     /// </summary>
+    /// <summary>
+    /// Bağlantısı kopan oyuncunun odada yeri tutulan süre (ms). Yerel geri sayım (10 sn) sunucu kopmayı fark etmeden
+    /// başlar; sunucu tarafındaki süre bundan uzun tutulur ki geri sayım bitmeden dönen oyuncu odaya yeniden katılabilsin.
+    /// </summary>
+    public const int PlayerReconnectTtlMs = 20000;
+
     public static RoomOptions BuildRoomOptions(GameMode selectedMode, byte maxPlayers = 2, bool isPrivate = false, string displayName = null)
     {
         string modePropertyValue = GameModeRegistry.ToPropertyValue(selectedMode);
@@ -573,6 +604,11 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             MaxPlayers = maxPlayers,
             IsOpen = true,
             IsVisible = !isPrivate,
+            // Oyun sırasında internet kesilirse oyuncu odadan hemen atılmaz, "inactive" olur ve bu süre içinde
+            // ReconnectAndRejoin ile maça döner (ConnectionLossHandler: 10 sn geri sayım). Nesneler (birim/bina)
+            // kopma anında silinmez; geri dönüşte önbellekten tekrar oluşturulmaz (PhotonNetwork yerel yaması).
+            PlayerTtl = PlayerReconnectTtlMs,
+            CleanupCacheOnLeave = false,
             CustomRoomProperties = customProps,
             // "aiExec" lobi listesinde de görünsün (RoomListItem'daki "AI uygulama: Açık/Kapalı" göstergesi)
             CustomRoomPropertiesForLobby = new[] { GameModeRegistry.RoomModePropertyKey, RoomDisplayNamePropertyKey, AiRoomSettings.ExecPropertyKey }
@@ -623,7 +659,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         switch (state)
         {
             case AiServiceState.Ready:
-                status = s.Device == "cuda" ? Loc.T("AI ready (GPU)") : Loc.T("AI ready (CPU)");
+                // AI hazırken lobide durum yazısı gösterilmez (yalnızca hazırlık / sorun durumları yazılır)
+                status = string.Empty;
                 color = UITheme.Success;
                 canStart = true;
                 break;
@@ -655,13 +692,100 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         if (vsAiStartButton != null) vsAiStartButton.interactable = canStart && vsAiPendingMode == null;
     }
 
-    /// <summary>StatusText'te bir hata gösterilmiyorsa AI durum satırını gösterir (hata her zaman önceliklidir).</summary>
+    /// <summary>
+    /// StatusText'te bir hata gösterilmiyorsa bağlantı durumunu (bağlanılıyor / çevrimdışı) ve AI durum satırını gösterir
+    /// (hata her zaman önceliklidir).
+    /// </summary>
     private void ShowAiStatusIfNoError()
     {
         if (statusText == null || !string.IsNullOrEmpty(lastStatusMessage)) return;
         bool lobbyVisible = lobbyPanel != null && lobbyPanel.activeInHierarchy;
-        Loc.SetText(statusText, lobbyVisible && !string.IsNullOrEmpty(aiStatusLine) ? aiStatusLine : string.Empty);
-        statusText.color = aiStatusColor;
+
+        string line = aiStatusLine ?? string.Empty;
+        if (!string.IsNullOrEmpty(connectionStatusLine))
+        {
+            string connection = Loc.T(connectionStatusLine);
+            line = string.IsNullOrEmpty(line) ? connection : $"{connection}  ·  {line}";
+        }
+
+        Loc.SetText(statusText, lobbyVisible ? line : string.Empty);
+        statusText.color = connectionStatusIsWarning && !string.IsNullOrEmpty(connectionStatusLine) ? UITheme.Warning : aiStatusColor;
+    }
+
+    /// <summary>Lobi bağlantı durumu satırını ayarlar (null: çevrimiçi lobideyiz, satır gösterilmez).</summary>
+    private void SetConnectionStatus(string message, bool isWarning = false)
+    {
+        connectionStatusLine = message;
+        connectionStatusIsWarning = isWarning;
+        ShowAiStatusIfNoError();
+    }
+
+    /// <summary>
+    /// Oyuncuya karşı oyun kontrolleri (oda kur, kodla katıl, oda adı / mod / gizlilik) yalnızca çevrimiçi lobide etkindir.
+    /// AI'a karşı oyun alanı bağlantıdan bağımsızdır (RefreshVsAiStatus yönetir).
+    /// </summary>
+    private void RefreshOnlineControls()
+    {
+        bool online = IsInOnlineLobby;
+        if (createButton != null) createButton.interactable = online;
+        if (joinByCodeButton != null) joinByCodeButton.interactable = online;
+        if (roomCodeInput != null) roomCodeInput.interactable = online;
+        if (roomNameInput != null) roomNameInput.interactable = online;
+        if (modeDropdown != null) modeDropdown.interactable = online;
+        if (visibilityDropdown != null) visibilityDropdown.interactable = online;
+
+        if (noRoomsText != null && cachedRoomList.Count == 0)
+        {
+            noRoomsText.text = Loc.T(CurrentNoRoomsMessage);
+            noRoomsText.gameObject.SetActive(true);
+        }
+    }
+
+    /// <summary>
+    /// NetworkMonitor: internet geldi / gitti (anlık). Lobi (veya bekleme odası) ekranındayken:
+    ///  - kesildi → Photon bağlantısı kapatılır, lobi hemen çevrimdışı moda geçer (yalnızca AI'a karşı oyun);
+    ///  - geldi → sunucuya kendiliğinden yeniden bağlanılır, lobiye girilince oyuncuya karşı oyun açılır.
+    /// AI'a karşı oyun başlatılırken (offline oda kurulurken) yok sayılır.
+    /// </summary>
+    private void HandleInternetChanged(bool online)
+    {
+        if (!lobbyScreenRequested || vsAiPendingMode != null || PhotonNetwork.OfflineMode) return;
+
+        if (!online)
+        {
+            pendingCreation = null;
+            lastJoinAttemptCode = null;
+            ClearStatus();
+            ShowOfflineLobby();
+            if (PhotonNetwork.IsConnected)
+            {
+                PhotonNetwork.Disconnect(); // OnDisconnected lobiyi çevrimdışı modda tutar
+            }
+            return;
+        }
+
+        if (!PhotonNetwork.IsConnected)
+        {
+            ClearStatus();
+            if (PhotonNetwork.ConnectUsingSettings())
+            {
+                SetConnectionStatus(ConnectingMessage);
+            }
+            else
+            {
+                ShowOfflineLobby();
+            }
+        }
+    }
+
+    /// <summary>Lobi ekranı bağlantı olmadan açık: AI'a karşı oyun oynanabilir, oyuncuya karşı oyun kapalı.</summary>
+    private void ShowOfflineLobby()
+    {
+        cachedRoomList.Clear();
+        ClearRoomListUI();
+        ShowPanel(lobbyPanel);
+        RefreshOnlineControls();
+        SetConnectionStatus(OfflineLobbyMessage, isWarning: true);
     }
 
     /// <summary>
@@ -733,6 +857,10 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         if (mainPanel != null) mainPanel.SetActive(panelToShow == mainPanel);
         if (lobbyPanel != null) lobbyPanel.SetActive(panelToShow == lobbyPanel);
         if (roomPanel != null) roomPanel.SetActive(panelToShow == roomPanel);
+
+        // AI / bağlantı durum satırı yalnızca lobi ekranında görünür: ana menüye (veya odaya) geçince
+        // önceki panelden kalan "AI ready (GPU)" yazısı temizlenir, lobiye dönünce geri gelir.
+        ShowAiStatusIfNoError();
     }
 
     /// <summary>
@@ -802,22 +930,41 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     /// <summary>
     /// Ana menüdeki 'Oyna / Start' butonuna tıklandığında çağrılır.
-    /// Oyuncu takma adını belirler ve Photon sunucusuna bağlantı başlatır.
+    /// Oyun başlatma (lobi) ekranını bağlantıyı beklemeden açar: AI'a karşı oyun çevrimdışı da oynanabilir.
+    /// Oyuncuya karşı oyun için arka planda Photon sunucusuna bağlanılır; bağlantı kurulamazsa lobi çevrimdışı kalır.
     /// </summary>
     public void OnPlayClicked()
     {
         ClearStatus();
         SyncPlayerNickName();
 
-        // Eğer zaten bağlı değilsek Photon Cloud'a bağlan
-        if (!PhotonNetwork.IsConnected)
+        lobbyScreenRequested = true;
+        ShowPanel(lobbyPanel);
+        RefreshOnlineControls();
+
+        if (IsInOnlineLobby)
         {
-            PhotonNetwork.ConnectUsingSettings();
+            SetConnectionStatus(null);
         }
-        else if (PhotonNetwork.IsConnectedAndReady)
+        else if (PhotonNetwork.IsConnectedAndReady && !PhotonNetwork.OfflineMode)
         {
             // Zaten bağlıysak doğrudan lobiye katıl
+            SetConnectionStatus(ConnectingMessage);
             PhotonNetwork.JoinLobby();
+        }
+        else if (PhotonNetwork.IsConnected && !PhotonNetwork.OfflineMode)
+        {
+            SetConnectionStatus(ConnectingMessage); // bağlantı zaten kuruluyor → OnJoinedLobby / OnDisconnected
+        }
+        else if (!RTS.Networking.NetworkMonitor.IsInternetAvailable ||
+                 !PhotonNetwork.ConnectUsingSettings())
+        {
+            // İnternet yok veya bağlantı başlatılamadı: yalnızca AI'a karşı oyun
+            ShowOfflineLobby();
+        }
+        else
+        {
+            SetConnectionStatus(ConnectingMessage);
         }
     }
 
@@ -828,6 +975,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// </summary>
     public void OnCreateRoomClicked()
     {
+        if (!IsInOnlineLobby)
+        {
+            SetErrorStatus(PvpRequiresConnectionMessage);
+            return;
+        }
+
         if (!PhotonNetwork.IsConnectedAndReady || pendingCreation != null)
         {
             return;
@@ -895,6 +1048,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// </summary>
     public void OnJoinByCodeClicked()
     {
+        if (!IsInOnlineLobby)
+        {
+            SetErrorStatus(PvpRequiresConnectionMessage);
+            return;
+        }
+
         if (!PhotonNetwork.IsConnectedAndReady)
         {
             return;
@@ -1004,6 +1163,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     /// </summary>
     public void OnBackClicked()
     {
+        lobbyScreenRequested = false;
+        connectionStatusLine = null;
         ClearStatus();
 
         if (PhotonNetwork.InLobby)
@@ -1029,7 +1190,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         if (PhotonNetwork.InRoom)
         {
-            PhotonNetwork.LeaveRoom();
+            PhotonNetwork.LeaveRoom(false); // bilinçli çıkış: oda yeri tutulmaz (PlayerTtl)
         }
     }
 
@@ -1050,6 +1211,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     public override void OnJoinedLobby()
     {
+        lobbyScreenRequested = true;
+        connectionStatusLine = null;
         ClearStatus();
         ShowPanel(lobbyPanel);
 
@@ -1057,16 +1220,15 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         cachedRoomList.Clear();
         ClearRoomListUI();
 
-        if (noRoomsText != null)
-        {
-            noRoomsText.text = Loc.T(NoRoomsMessage);
-            noRoomsText.gameObject.SetActive(true);
-        }
+        // Çevrimiçi lobi: oyuncuya karşı oyun kontrolleri açılır (boş liste metni de burada yazılır)
+        RefreshOnlineControls();
     }
 
     public override void OnLeftLobby()
     {
         pendingCreation = null;
+        lobbyScreenRequested = false;
+        connectionStatusLine = null;
         ClearStatus();
         cachedRoomList.Clear();
         ClearRoomListUI();
@@ -1162,6 +1324,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         ShowPanel(lobbyPanel);
         ClearRoomListUI();
         UpdateRoomListView();
+        RefreshOnlineControls();
     }
 
     public override void OnCreateRoomFailed(short returnCode, string message)
@@ -1223,6 +1386,16 @@ public class LobbyManager : MonoBehaviourPunCallbacks
             return;
         }
 
+        // Oyuncu lobi ekranındaysa (bağlantı kurulamadı / koptu) ana menüye atılmaz: lobi çevrimdışı kalır,
+        // AI'a karşı oyun oynanabilir; oyuncuya karşı oyun bağlantı gerektirdiği için kapanır.
+        if (lobbyScreenRequested)
+        {
+            Debug.LogWarning($"[LobbyManager] Photon bağlantısı yok ({cause}): lobi çevrimdışı modda (yalnızca AI'a karşı oyun).");
+            ClearStatus();
+            ShowOfflineLobby();
+            return;
+        }
+
         if (cause != DisconnectCause.DisconnectByClientLogic && cause != DisconnectCause.None)
         {
             SetErrorStatus($"Disconnected: {cause}");
@@ -1253,7 +1426,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         if (noRoomsText != null)
         {
-            noRoomsText.text = Loc.T(NoRoomsMessage);
+            noRoomsText.text = Loc.T(CurrentNoRoomsMessage);
             noRoomsText.gameObject.SetActive(!hasRooms);
         }
 

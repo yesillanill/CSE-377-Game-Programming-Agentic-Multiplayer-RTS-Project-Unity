@@ -905,7 +905,7 @@ namespace RTS.UI
 
             if (PhotonNetwork.InRoom)
             {
-                PhotonNetwork.LeaveRoom();
+                PhotonNetwork.LeaveRoom(false); // bilinçli çıkış: oda yeri tutulmaz (PlayerTtl)
             }
             SceneManager.LoadScene("MainMenu");
         }

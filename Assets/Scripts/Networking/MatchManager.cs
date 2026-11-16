@@ -43,9 +43,19 @@ namespace RTS.Networking
 
         private static bool IsOnlineRoom => PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode;
 
-        /// <summary>Rövanş mümkün mü? Online odada rakip ayrıldıysa rövanş yapılamaz.</summary>
+        /// <summary>Maç sonu sebepleri (internet kesintisi): bu sebeplerle biten maçta rövanş yapılamaz.</summary>
+        public const string ConnectionLostReason = "Connection lost.";
+        public const string OpponentConnectionLostReason = "Opponent's connection was lost.";
+
+        private bool endedByConnectionLoss = false;
+
+        /// <summary>Maç bir oyuncunun internet bağlantısı kopup 10 sn içinde dönmemesiyle mi bitti?</summary>
+        public bool EndedByConnectionLoss => endedByConnectionLoss;
+
+        /// <summary>Rövanş mümkün mü? Online odada rakip ayrıldıysa veya maç bağlantı kopmasıyla bittiyse rövanş yapılamaz.</summary>
         public bool CanRematch =>
-            !IsOnlineRoom || (PhotonNetwork.CurrentRoom != null && PhotonNetwork.CurrentRoom.PlayerCount >= 2);
+            !endedByConnectionLoss &&
+            (!IsOnlineRoom || (PhotonNetwork.CurrentRoom != null && PhotonNetwork.CurrentRoom.PlayerCount >= 2));
 
         public bool HasLocalPlayerVotedRematch =>
             IsOnlineRoom && PhotonNetwork.LocalPlayer != null && rematchVotes.Contains(PhotonNetwork.LocalPlayer.ActorNumber);
@@ -61,6 +71,32 @@ namespace RTS.Networking
             isMatchEnded = false;
             GameCommands.CommandsLocked = false;
             RTS.Stats.PlayerStatsTracker.NotifyMatchStarted(gameObject.scene);
+
+            // Çevrimiçi maçta internet kesintisi geri sayımı (sahneye editör aracıyla eklenir; yoksa burada eklenir)
+            if (GetComponent<ConnectionLossHandler>() == null)
+            {
+                gameObject.AddComponent<ConnectionLossHandler>();
+            }
+        }
+
+        /// <summary>
+        /// ConnectionLossHandler: 10 sn geri sayım bitti (kendi bağlantımız dönmedi → rakip kazanır, ya da rakip dönmedi → biz kazanırız).
+        /// Odaya hâlâ bağlıysak sonuç herkese yayılır; bağlantı yoksa yalnızca yerelde uygulanır (rakip kendi geri sayımıyla aynı sonuca varır).
+        /// </summary>
+        public void DeclareConnectionLossResult(int winningActorNumber, string reason)
+        {
+            if (isMatchEnded) return;
+            endedByConnectionLoss = true;
+
+            if (IsOnlineRoom && PhotonNetwork.NetworkClientState == ClientState.Joined)
+            {
+                photonView.RPC(nameof(RPC_BroadcastMatchResult), RpcTarget.All, winningActorNumber, reason);
+                PhotonNetwork.SendAllOutgoingCommands();
+            }
+            else
+            {
+                RPC_BroadcastMatchResult(winningActorNumber, reason);
+            }
         }
 
         /// <summary>
@@ -124,6 +160,7 @@ namespace RTS.Networking
             if (isMatchEnded) return;
 
             isMatchEnded = true;
+            if (reason == ConnectionLostReason || reason == OpponentConnectionLostReason) endedByConnectionLoss = true;
             winnerActorNumber = winningActorNumber;
             GameCommands.CommandsLocked = true;
             rematchVotes.Clear();
@@ -151,6 +188,12 @@ namespace RTS.Networking
                 return;
             }
 
+            // Rakibin interneti koptu ama odada yeri tutuluyor (PlayerTtl): ConnectionLossHandler 10 sn geri dönmesini bekler
+            if (otherPlayer != null && otherPlayer.IsInactive)
+            {
+                return;
+            }
+
             int remainingWinner = ResourceManager.LocalPlayerActorNumber;
             if (PhotonNetwork.IsMasterClient && IsOnlineRoom)
             {
@@ -169,6 +212,9 @@ namespace RTS.Networking
         /// </summary>
         public void OnPlayAgainClicked()
         {
+            if (endedByConnectionLoss) return; // bağlantı kopmasıyla biten maçta rövanş yok
+
+
             if (IsOnlineRoom)
             {
                 if (!CanRematch)
@@ -261,7 +307,7 @@ namespace RTS.Networking
 
             if (PhotonNetwork.InRoom)
             {
-                PhotonNetwork.LeaveRoom();
+                PhotonNetwork.LeaveRoom(false); // bilinçli çıkış: rakip hemen kazanır (PlayerTtl beklenmez)
             }
             else
             {

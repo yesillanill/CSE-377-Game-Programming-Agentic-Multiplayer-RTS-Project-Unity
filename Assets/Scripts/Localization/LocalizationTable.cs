@@ -504,6 +504,18 @@ namespace RTS.Localization
             { "AI could not start - log: {0}", "AI başlatılamadı - log: {0}" },
             { "The AI service is not available: the bot will play in simple mode.", "AI servisi kullanılamıyor: bot basit modda oynayacak." },
             { "Could not start the game against the AI.", "AI'a karşı oyun başlatılamadı." },
+
+            // Lobi bağlantı durumu: AI'a karşı oyun çevrimdışı da açık, oyuncuya karşı oyun yalnızca çevrimiçi
+            { "Connecting to the server...", "Sunucuya bağlanılıyor..." },
+            { "Offline: online play is unavailable. You can still play against the AI.", "Çevrimdışı: çevrimiçi oyun kullanılamıyor. AI'a karşı oynayabilirsin." },
+            { "Playing against another player requires a connection to the server.", "Başka bir oyuncuya karşı oynamak için sunucu bağlantısı gerekir." },
+
+            // Oyun sırasında internet kesintisi (ConnectionLossHandler / ConnectionLostOverlay)
+            { "Trying to connect to the network...", "Ağa bağlanılmaya çalışılıyor..." },
+            { "If the connection is not restored, the opponent wins the match.", "Bağlantı kurulamazsa maçı rakip kazanır." },
+            { "Opponent lost connection. Waiting for them to reconnect...", "Rakibin bağlantısı koptu. Yeniden bağlanması bekleniyor..." },
+            { "If the opponent does not return, you win the match.", "Rakip dönmezse maçı sen kazanırsın." },
+            { "Connection Lost", "Bağlantı Koptu" },
             { "AI service is unavailable.", "AI servisi kullanılamıyor." },
             { "Farming is only available to the local player.", "Tarım yalnızca yerel oyuncuya açıktır." },
         };

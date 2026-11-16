@@ -67,6 +67,15 @@ namespace RTS.EditorTools
             Transform oldBadge = hudRoot.Find("BotStatusBadge");
             if (oldBadge != null) Object.DestroyImmediate(oldBadge.gameObject);
             Debug.Log("[RTSVsAiSetupTools] Game: VsAI_Systems (BotController) hazır.");
+
+            // Çevrimiçi maçta internet kesintisi: geri sayım penceresi (HUD) + yöneticisi (MatchManager objesinde)
+            ConnectionLostOverlay.Build(hudRoot);
+            RTS.Networking.MatchManager match = Object.FindAnyObjectByType<RTS.Networking.MatchManager>(FindObjectsInactive.Include);
+            if (match != null)
+            {
+                UIStyler.GetOrAdd<RTS.Networking.ConnectionLossHandler>(match.gameObject);
+            }
+            Debug.Log("[RTSVsAiSetupTools] Game: ConnectionLostOverlay ve ConnectionLossHandler hazır.");
         }
 
         private static GameObject FindRoot(Scene scene, string name)

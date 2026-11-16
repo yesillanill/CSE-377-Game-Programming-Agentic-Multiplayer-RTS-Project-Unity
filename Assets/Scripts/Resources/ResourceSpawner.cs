@@ -53,6 +53,23 @@ namespace RTS.Resources
         // Düğüm miktarları ResourceNode.GetDefaultAmountForType ile belirlenir (eski *InitialAmount alanları kullanılmıyordu).
 
         private readonly Dictionary<int, ResourceNode> activeNodes = new Dictionary<int, ResourceNode>();
+
+        /// <summary>
+        /// Master Client: düğümden en son kaynak alan işçi ve zamanı. Bir kaynağı aynı anda yalnızca bir işçi toplar;
+        /// başka bir işçinin isteği, son toplamadan <see cref="HarvestClaimWindowSeconds"/> geçmeden gelirse reddedilir
+        /// (iki client'ın işçileri aynı kaynağa girdiğinde kaynak aynı anda iki kez toplanmasın).
+        /// </summary>
+        private readonly Dictionary<int, HarvestClaim> harvestClaims = new Dictionary<int, HarvestClaim>();
+
+        private struct HarvestClaim
+        {
+            public int WorkerViewId;
+            public float Time;
+        }
+
+        /// <summary>İşçinin toplama aralığından (WorkerData: 0.8 sn) kısa olmalı; aynı işçinin ardışık istekleri her zaman kabul edilir.</summary>
+        public const float HarvestClaimWindowSeconds = 0.7f;
+
         private bool hasSpawned = false;
         private int lastUsedSeed = 0;
         private int nextRuntimeNodeId = 1000;
@@ -447,6 +464,10 @@ namespace RTS.Resources
             if (!activeNodes.TryGetValue(nodeId, out ResourceNode node) || node == null || node.IsDepleted)
                 return;
 
+            // Kaynak şu anda başka bir işçi tarafından toplanıyor: istek reddedilir (işçi bekler veya başka kaynağa geçer)
+            if (!TryClaimHarvest(nodeId, workerPhotonViewId, Time.time))
+                return;
+
             int harvested = Mathf.Min(requestedAmount, node.RemainingAmount);
             int newRemaining = node.RemainingAmount - harvested;
 
@@ -458,6 +479,23 @@ namespace RTS.Resources
             {
                 RPC_SyncNodeAmount(nodeId, newRemaining, harvested, workerPhotonViewId);
             }
+        }
+
+        /// <summary>
+        /// Master Client: işçi bu düğümden şimdi kaynak alabilir mi? Aynı işçi her zaman alır; başka bir işçi ancak
+        /// düğümün son toplanmasından <see cref="HarvestClaimWindowSeconds"/> sonra alır. Kabul edilirse sahiplik kaydedilir.
+        /// </summary>
+        public bool TryClaimHarvest(int nodeId, int workerPhotonViewId, float now)
+        {
+            if (harvestClaims.TryGetValue(nodeId, out HarvestClaim claim) &&
+                claim.WorkerViewId != workerPhotonViewId &&
+                now - claim.Time < HarvestClaimWindowSeconds)
+            {
+                return false;
+            }
+
+            harvestClaims[nodeId] = new HarvestClaim { WorkerViewId = workerPhotonViewId, Time = now };
+            return true;
         }
 
         private void SpawnPeriodicNodesOnMaster()
@@ -587,6 +625,7 @@ namespace RTS.Resources
                 if (newRemaining <= 0)
                 {
                     activeNodes.Remove(nodeId);
+                    harvestClaims.Remove(nodeId);
                 }
             }
 
@@ -655,6 +694,7 @@ namespace RTS.Resources
                 }
             }
             activeNodes.Clear();
+            harvestClaims.Clear();
         }
     }
 }

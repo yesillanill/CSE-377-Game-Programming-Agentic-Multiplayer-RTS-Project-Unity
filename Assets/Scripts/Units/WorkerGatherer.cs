@@ -87,6 +87,15 @@ namespace RTS.Units
 
         public event Action<WorkerGatherer> OnGatherStateChanged;
 
+        // Bir kaynağı aynı anda yalnızca bir işçi toplar (ResourceNode rezervasyonu + Master Client koruması).
+        // Kaynak başkası tarafından toplanıyorsa işçi bu yarıçaptaki aynı türden boş kaynağa geçer; yoksa sırasını bekler.
+        private const float AlternativeNodeRadius = 6.5f;
+        private const float BusyNodeRecheckInterval = 0.5f;
+        /// <summary>Master Client'ın cevaplamadığı (kaynak başka client'ın işçisince toplanıyor) ardışık toplama isteği sınırı.</summary>
+        private const int MaxUnansweredHarvestRequests = 3;
+        private float busyNodeRecheckTimer = 0f;
+        private int unansweredHarvestRequests = 0;
+
         private const float HarvestContactDistance = 0.35f;
         private const float HarvestReachThreshold = 0.45f;
         private const float FinalApproachDistance = 1.55f;
@@ -119,6 +128,13 @@ namespace RTS.Units
         public bool IsTargetingFarm(FarmPlot plot)
         {
             return plot != null && targetFarm == plot && IsFarming && unit != null && unit.IsAlive;
+        }
+
+        /// <summary>İşçi şu anda verilen kaynak düğümüne gidiyor / onu topluyor mu? (ResourceNode rezervasyon geçerliliği için.)</summary>
+        public bool IsTargetingNode(ResourceNode node)
+        {
+            return node != null && targetNode == node && unit != null && unit.IsAlive &&
+                   (stage == GatherStage.MovingToNode || stage == GatherStage.HarvestingAtNode);
         }
 
         /// <summary>İşçi bir madene atanmış mı (yolda veya girişte çalışıyor)?</summary>
@@ -339,7 +355,8 @@ namespace RTS.Units
             foreach (KeyValuePair<int, ResourceNode> kvp in ResourceSpawner.Instance.ActiveNodes)
             {
                 ResourceNode node = kvp.Value;
-                if (node == null || node.IsDepleted || !IsNodeExploredForOwner(node))
+                // Başka bir işçinin topladığı kaynağa kendiliğinden girilmez
+                if (node == null || node.IsDepleted || node.IsReservedByOther(this) || !IsNodeExploredForOwner(node))
                     continue;
 
                 float dSq = ((Vector2)node.transform.position - myPos).sqrMagnitude;
@@ -389,11 +406,25 @@ namespace RTS.Units
                 return;
             }
 
+            // Kaynağı başka bir işçi topluyorsa (ör. birden fazla işçi aynı kaynağa gönderildi) yakındaki aynı türden
+            // boş kaynağa geç; boş kaynak yoksa bu kaynağa gidip sırasını bekler (TickHarvestingAtNode).
+            if (node.IsReservedByOther(this))
+            {
+                ResourceNode freeNode = FindFreeNodeNear(node.ResourceType, node.transform.position, AlternativeNodeRadius, node);
+                if (freeNode != null)
+                {
+                    node = freeNode;
+                }
+            }
+
             // Farklı türde kaynak toplanmaya başlanırsa önceki türden taşınan yük kaybolmaz; Town Center'da birlikte bırakılır
             SwitchCarriedType(node.ResourceType);
 
             targetBuildingToConstruct = null;
             targetNode = node;
+            node.TryReserve(this);
+            unansweredHarvestRequests = 0;
+            busyNodeRecheckTimer = BusyNodeRecheckInterval;
             lastNodePosition = node.transform.position;
             unit.SetState(UnitState.Gathering);
 
@@ -1014,6 +1045,7 @@ namespace RTS.Units
         public void OnHarvestConfirmed(int harvestedAmount)
         {
             if (harvestedAmount <= 0) return;
+            unansweredHarvestRequests = 0;
 
             int activeLimit = Mathf.Max(carriedAmount, MaxCarryCapacity - CarriedOtherTotal);
             carriedAmount = Mathf.Min(activeLimit, carriedAmount + harvestedAmount);
@@ -1186,6 +1218,25 @@ namespace RTS.Units
 
             lastNodePosition = targetNode.transform.position;
 
+            // Kaynağı şu anda başka bir işçi topluyor: aynı kaynak aynı anda iki kez toplanmaz.
+            // İşçi sırasını bekler; bu sırada yakında aynı türden boş bir kaynak çıkarsa ona geçer.
+            if (!targetNode.TryReserve(this))
+            {
+                ResetVisualScale();
+                gatherTimer = Mathf.Max(gatherTimer, 0.25f);
+                busyNodeRecheckTimer -= Time.deltaTime;
+                if (busyNodeRecheckTimer <= 0f)
+                {
+                    busyNodeRecheckTimer = BusyNodeRecheckInterval;
+                    ResourceNode freeNode = FindFreeNodeNear(targetNode.ResourceType, targetNode.transform.position, AlternativeNodeRadius, targetNode);
+                    if (freeNode != null)
+                    {
+                        StartGathering(freeNode);
+                    }
+                }
+                return;
+            }
+
             // Kaynağa doğru dön ve toplama animasyonu (hafif çalışma salınımı) uygula
             if (movement != null && ((Vector2)targetNode.transform.position - (Vector2)transform.position).sqrMagnitude > 0.0025f)
             {
@@ -1203,6 +1254,21 @@ namespace RTS.Units
 
                 if (ResourceSpawner.Instance != null && request > 0 && photonView != null && photonView.ViewID > 0)
                 {
+                    // Master Client art arda cevap vermediyse kaynağı başka bir client'ın işçisi topluyordur:
+                    // yakında boş kaynak varsa ona geç (yoksa istek göndermeye devam ederek sırasını bekle)
+                    if (unansweredHarvestRequests >= MaxUnansweredHarvestRequests)
+                    {
+                        unansweredHarvestRequests = 0;
+                        ResourceNode freeNode = FindFreeNodeNear(targetNode.ResourceType, targetNode.transform.position, AlternativeNodeRadius, targetNode);
+                        if (freeNode != null)
+                        {
+                            ResetVisualScale();
+                            StartGathering(freeNode);
+                            return;
+                        }
+                    }
+
+                    unansweredHarvestRequests++;
                     ResourceSpawner.Instance.RequestHarvestFromNode(targetNode.NodeId, request, photonView.ViewID);
                 }
                 else if (request > 0 && targetNode != null)
@@ -1423,20 +1489,44 @@ namespace RTS.Units
                 return;
             }
 
-            if (ResourceSpawner.Instance != null)
+            // Yakındaki (keşfedilmiş ve başka işçinin toplamadığı) aynı türden kaynağa geç
+            ResourceNode replacement = FindFreeNodeNear(activeResourceType, lastNodePosition, AlternativeNodeRadius, null);
+            if (replacement != null)
             {
-                ResourceNode replacement = ResourceSpawner.Instance.FindNearestNode(activeResourceType, lastNodePosition, 6.5f);
-                if (replacement != null && IsNodeExploredForOwner(replacement))
-                {
-                    StartGathering(replacement);
-                    return;
-                }
+                StartGathering(replacement);
+                return;
             }
 
             targetNode = null;
             stage = GatherStage.None;
             unit.SetState(UnitState.Idle);
             OnGatherStateChanged?.Invoke(this);
+        }
+
+        /// <summary>
+        /// Verilen noktaya en yakın, işçinin takımı için keşfedilmiş, tükenmemiş ve başka bir işçinin toplamadığı
+        /// aynı türden kaynak düğümü (yoksa null).
+        /// </summary>
+        private ResourceNode FindFreeNodeNear(ResourceType type, Vector2 near, float radius, ResourceNode exclude)
+        {
+            if (ResourceSpawner.Instance == null) return null;
+
+            ResourceNode best = null;
+            float bestDistSq = radius * radius;
+            foreach (KeyValuePair<int, ResourceNode> kvp in ResourceSpawner.Instance.ActiveNodes)
+            {
+                ResourceNode n = kvp.Value;
+                if (n == null || n == exclude || n.IsDepleted || n.ResourceType != type) continue;
+                if (n.IsReservedByOther(this) || !IsNodeExploredForOwner(n)) continue;
+
+                float dSq = ((Vector2)n.transform.position - near).sqrMagnitude;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    best = n;
+                }
+            }
+            return best;
         }
 
         private void MoveAdjacentToNode(ResourceNode node)

@@ -1200,7 +1200,7 @@ namespace RTS.UI
             {
                 if (!mm.CanRematch)
                 {
-                    label = Loc.T("Opponent Left");
+                    label = Loc.T(mm.EndedByConnectionLoss ? "Connection Lost" : "Opponent Left");
                     interactable = false;
                 }
                 else if (mm.HasLocalPlayerVotedRematch)
