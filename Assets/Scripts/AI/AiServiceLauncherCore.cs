@@ -207,7 +207,9 @@ namespace RTS.AI
             if (!h.Reachable)
             {
                 LayaStatus = "failed"; LlmStatus = "unreachable";
-                SetState(AiServiceState.Failed, "The AI gateway stopped responding. Log: " + GatewayLogPath);
+                // Zaten Failed ise (ör. "path not found") asıl hata mesajını "stopped responding" ile ezme.
+                if (state != AiServiceState.Failed)
+                    SetState(AiServiceState.Failed, "The AI gateway stopped responding. Log: " + GatewayLogPath);
                 return;
             }
             ApplyHealth(ParseHealth(h.Body));

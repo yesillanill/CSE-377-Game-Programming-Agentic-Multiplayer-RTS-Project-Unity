@@ -143,7 +143,12 @@ namespace RTS.Bot
             yield return new WaitForSeconds(1f); // birimler doğsun
             while (running)
             {
-                if (!requestInFlight && (RTS.Networking.MatchManager.Instance == null || !RTS.Networking.MatchManager.Instance.IsMatchEnded))
+                // AI Commander sorusu yanıtlanırken (Llama üretiyor) Laya isteği gönderme: ikisi aynı 6 GB GPU'yu paylaşıyor ve
+                // bot istekleri Llama'yı gateway'in 90 sn LLM zaman aşımının ötesine itiyordu. Bot bu sürede son Laya kararıyla,
+                // karar bayatlarsa kural katmanıyla oynar; soru bitince Laya kararları kaldığı yerden devam eder.
+                bool commanderBusy = AiGatewayClient.Instance != null && AiGatewayClient.Instance.IsBusy;
+                if (!requestInFlight && !commanderBusy &&
+                    (RTS.Networking.MatchManager.Instance == null || !RTS.Networking.MatchManager.Instance.IsMatchEnded))
                 {
                     RequestDecision();
                 }

@@ -141,13 +141,51 @@ namespace RTS.AI
             core.StopStartedServices();
         }
 
-        /// <summary>Göreli yolların baz klasörleri: Editor → repo kökü (Assets/../..), Build → exe klasörü ve bir üstü.</summary>
+        /// <summary>Build klasörüne (exe yanına) yazılan, repo kökünü (ai/ klasörünün bulunduğu yer) tutan dosya.</summary>
+        public const string AiRootFileName = "ai_root.txt";
+        /// <summary>Elle repo kökü vermek için ortam değişkeni (ai_root.txt'den önce denenir).</summary>
+        public const string AiRootEnvVar = "RTS_AI_ROOT";
+
+        /// <summary>
+        /// Göreli yolların baz klasörleri: Editor → repo kökü (Assets/../..), Build → exe klasörü ve bir üstü;
+        /// build'de ayrıca RTS_AI_ROOT ortam değişkeni ve exe yanındaki ai_root.txt (build sırasında repo kökü yazılır)
+        /// denenir. Böylece build repo dışına (ör. Desktop\BuildFolder) alındığında da ai/.venv bulunur.
+        /// </summary>
         private static string[] BaseDirectories()
         {
             string data = Application.dataPath;
             if (Application.isEditor)
                 return new[] { Path.GetFullPath(Path.Combine(data, "..", "..")), Path.GetFullPath(Path.Combine(data, "..")) };
-            return new[] { Path.GetFullPath(Path.Combine(data, "..")), Path.GetFullPath(Path.Combine(data, "..", "..")) };
+
+            string exeDir = Path.GetFullPath(Path.Combine(data, ".."));
+            var dirs = new System.Collections.Generic.List<string> { exeDir, Path.GetFullPath(Path.Combine(data, "..", "..")) };
+            AddIfDirectory(dirs, Environment.GetEnvironmentVariable(AiRootEnvVar));
+            try
+            {
+                string rootFile = Path.Combine(exeDir, AiRootFileName);
+                if (File.Exists(rootFile))
+                    foreach (string line in File.ReadAllLines(rootFile))
+                        AddIfDirectory(dirs, line);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[AiServiceLauncher] {AiRootFileName} could not be read ({e.Message}).");
+            }
+            return dirs.ToArray();
+        }
+
+        private static void AddIfDirectory(System.Collections.Generic.List<string> dirs, string candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) return;
+            candidate = candidate.Trim().Trim('"');
+            if (candidate.StartsWith("#")) return; // yorum satırı
+            try
+            {
+                if (!Directory.Exists(candidate)) return;
+                string full = Path.GetFullPath(candidate);
+                if (!dirs.Contains(full)) dirs.Add(full);
+            }
+            catch (ArgumentException) { /* geçersiz yol */ }
         }
 
         private static AiServicesConfig LoadConfig()
