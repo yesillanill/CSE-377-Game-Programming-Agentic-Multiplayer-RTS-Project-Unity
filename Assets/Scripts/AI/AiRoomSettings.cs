@@ -12,6 +12,8 @@ namespace RTS.AI
     ///  2. Bekleme odasında YALNIZCA Master Client, oda hâlâ açıkken (oyun başlamamışken) toggle ile
     ///     PhotonNetwork.CurrentRoom.SetCustomProperties({"aiExec": bool}) çağırır. Diğer oyuncu değeri
     ///     OnRoomPropertiesUpdate ile salt okunur görür. Master Client değişirse yeni sahip kontrolü alır.
+    ///     Photon özelliği sunucuda kısıtlamadığı için sahip, kendisinin yazmadığı her değişikliği geri yazar
+    ///     (LobbyManager.EnforceHostAiExecValue) ve "Başlat"ta değerini son kez yazar.
     ///  3. "Başlat"a basılınca oda kapanır (IsOpen = false) ve LobbyManager artık bu özelliği yazmaz.
     ///  4. Oyun sahnesinde GameBootstrap, maç kurulurken değeri BİR KEZ okuyup <see cref="LockForMatch"/> ile
     ///     sabitler. Maç boyunca oda özelliği değişse bile (ör. hileli bir istemci) kilitli değer kullanılır.

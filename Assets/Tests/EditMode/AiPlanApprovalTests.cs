@@ -351,6 +351,96 @@ namespace RTS.Tests
             Assert.AreEqual("GATHER", gw.Executed[0].action_type);
         }
 
+        // ------------------------------------------------------------------ sıralı uygulama (bekleme)
+
+        [Test]
+        public void InOrder_SecondGatherWaitsForFreeWorkers_ThenApplies()
+        {
+            // 3 işçi, her biri 2 işçi isteyen 2 madde: ilki hemen uygulanır, ikincisi işçiler boşa çıkınca
+            FakeGateway gw = new FakeGateway(StateWith(500, 500, 500)) { IdleWorkers = 3 };
+            gw.ExploredResources.Add(ResourceType.Wood);
+            gw.ExploredResources.Add(ResourceType.Food);
+            AiPlanSession session = Session(Gather("Wood", 2), Gather("Food", 2));
+
+            Assert.IsTrue(session.Begin(new List<bool> { true, true }, true));
+            Assert.IsFalse(session.Step(gw, 0f), "ikinci madde beklemeli");
+            Assert.AreEqual(AiPlanItemStatus.Applied, session.Results[0].Status);
+            Assert.AreEqual(AiPlanItemStatus.Waiting, session.Results[1].Status);
+            StringAssert.StartsWith("Not enough idle workers", session.Results[1].Reason);
+            Assert.AreEqual(0, records.Count, "uygulama bitmeden karar kaydı yazılmaz");
+
+            gw.IdleWorkers += 2; // ör. inşaatı biten işçiler boşa çıktı
+            Assert.IsTrue(session.Step(gw, 5f));
+            Assert.AreEqual(AiPlanItemStatus.Applied, session.Results[1].Status);
+            Assert.AreEqual(2, gw.Executed.Count);
+            Assert.AreEqual("FULL_APPROVE", records[0].decision);
+            Assert.AreEqual(2, records[0].applied_count);
+        }
+
+        [Test]
+        public void InOrder_LaterItemsWaitForTheirTurn()
+        {
+            FakeGateway gw = new FakeGateway(StateWith(500, 500, 500)) { IdleWorkers = 1 };
+            gw.ExploredResources.Add(ResourceType.Wood);
+            AiPlanSession session = Session(Gather("Wood", 2), Train("Worker", 1));
+
+            session.Begin(new List<bool> { true, true }, true);
+            Assert.IsFalse(session.Step(gw, 0f));
+            Assert.AreEqual(AiPlanItemStatus.Waiting, session.Results[0].Status);
+            Assert.AreEqual(AiPlanItemStatus.Pending, session.Results[1].Status, "sıradaki madde öne geçmez");
+            Assert.AreEqual(0, gw.Executed.Count);
+        }
+
+        [Test]
+        public void InOrder_WaitingItemIsRejectedAfterTimeout_AndNextItemRuns()
+        {
+            FakeGateway gw = new FakeGateway(StateWith(500, 500, 500)) { IdleWorkers = 1 };
+            gw.ExploredResources.Add(ResourceType.Wood);
+            AiPlanSession session = Session(Gather("Wood", 2), Train("Worker", 1));
+
+            session.Begin(new List<bool> { true, true }, true);
+            Assert.IsFalse(session.Step(gw, 0f));
+            Assert.IsFalse(session.Step(gw, AiPlanSession.DefaultWaitSeconds - 1f));
+            Assert.IsTrue(session.Step(gw, AiPlanSession.DefaultWaitSeconds + 1f));
+            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, session.Results[0].Status);
+            Assert.AreEqual(AiPlanItemStatus.Applied, session.Results[1].Status);
+            Assert.AreEqual(1, records[0].validator_rejected_count);
+        }
+
+        [Test]
+        public void InOrder_PermanentFailureIsRejectedAtOnce()
+        {
+            FakeGateway gw = new FakeGateway(StateWith(500, 500, 500)) { IdleWorkers = 4 };
+            gw.ExploredResources.Add(ResourceType.Wood); // altın keşfedilmedi: beklemek düzeltmez
+            AiPlanSession session = Session(Gather("Gold", 2), Gather("Wood", 2));
+
+            session.Begin(new List<bool> { true, true }, true);
+            Assert.IsTrue(session.Step(gw, 0f));
+            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, session.Results[0].Status);
+            Assert.AreEqual(AiPlanItemStatus.Applied, session.Results[1].Status);
+        }
+
+        [Test]
+        public void InOrder_BeginRefusedWhenExecutionNotAllowedOrAlreadyDecided()
+        {
+            AiPlanSession session = Session(Train("Worker", 1));
+            Assert.IsFalse(session.Begin(new List<bool> { true }, false));
+            Assert.IsTrue(session.Begin(new List<bool> { true }, true));
+            Assert.IsFalse(session.Begin(new List<bool> { true }, true), "ikinci uygulama engellenmeli");
+        }
+
+        [Test]
+        public void TransientFailureClassification()
+        {
+            Assert.IsTrue(AiPlanSession.IsTransientFailure("Not enough idle workers (have 1, need 2)."));
+            Assert.IsTrue(AiPlanSession.IsTransientFailure("Not enough resources! Required: 50 Wood, 0 Food, 0 Gold."));
+            Assert.IsTrue(AiPlanSession.IsTransientFailure("Population limit reached! (25/25)"));
+            Assert.IsTrue(AiPlanSession.IsTransientFailure("Required building (Barracks) is missing or not completed."));
+            Assert.IsFalse(AiPlanSession.IsTransientFailure("No explored Gold source found."));
+            Assert.IsFalse(AiPlanSession.IsTransientFailure("Target is not visible."));
+            Assert.IsFalse(AiPlanSession.IsTransientFailure(null));
+        }
+
         [Test]
         public void DecisionRecord_IncludesNewActionTypes()
         {

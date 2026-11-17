@@ -106,6 +106,13 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     private GameMode? vsAiPendingMode;
 
     /// <summary>
+    /// Master Client'ın yetkili "aiExec" değeri (yalnızca bu istemci odanın sahibiyken dolu). Photon oda özelliklerini
+    /// sunucu tarafında oyuncuya göre kısıtlamaz: herhangi bir istemci SetCustomProperties ile "aiExec" yazabilir.
+    /// Bu yüzden sahip, kendi yazmadığı her değişikliği bu değere geri çeker (bkz. EnforceHostAiExecValue).
+    /// </summary>
+    private bool? hostAiExecValue;
+
+    /// <summary>
     /// Oyuncu "Oyna" ile oyun başlatma (lobi) ekranına geçti ve "Geri" ile çıkmadı. Bağlantı kurulamazsa / koparsa
     /// lobi ekranı açık kalır: AI'a karşı oyun çevrimdışı da oynanır, oyuncuya karşı oyun (oda kur / katıl) kapanır.
     /// </summary>
@@ -1110,7 +1117,34 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         }
 
         // Yazan: Master Client. Okuyan: odadaki herkes (OnRoomPropertiesUpdate) ve lobi listesi.
+        hostAiExecValue = value;
         PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable { { AiRoomSettings.ExecPropertyKey, value } });
+    }
+
+    /// <summary>
+    /// Bu istemci odanın sahibiyse yetkili değeri odadaki güncel değerden alır; değilse yetkiyi bırakır.
+    /// Odaya girişte ve sahiplik (Master Client) değiştiğinde çağrılır.
+    /// </summary>
+    private void SyncHostAiExecAuthority()
+    {
+        hostAiExecValue = PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && PhotonNetwork.IsMasterClient &&
+                          PhotonNetwork.CurrentRoom != null
+            ? AiRoomSettings.ReadFromRoom(PhotonNetwork.CurrentRoom.CustomProperties)
+            : (bool?)null;
+    }
+
+    /// <summary>
+    /// Sahip tarafında çalışır: "aiExec" sahibin yazdığı değerden farklıysa (katılımcı yazdıysa) değer geri yazılır.
+    /// Katılımcının değişikliği böylece hiçbir zaman maça taşınmaz.
+    /// </summary>
+    private void EnforceHostAiExecValue(Hashtable propertiesThatChanged)
+    {
+        if (!hostAiExecValue.HasValue || !PhotonNetwork.IsMasterClient || PhotonNetwork.CurrentRoom == null) return;
+        if (propertiesThatChanged == null || !propertiesThatChanged.ContainsKey(AiRoomSettings.ExecPropertyKey)) return;
+        if (AiRoomSettings.ReadFromRoom(propertiesThatChanged) == hostAiExecValue.Value) return;
+
+        Debug.LogWarning("[LobbyManager] 'aiExec' oda sahibi dışında değiştirildi; sahibin değeri geri yazılıyor.");
+        PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable { { AiRoomSettings.ExecPropertyKey, hostAiExecValue.Value } });
     }
 
     /// <summary>Toggle'ı oda özelliğine göre (bildirim tetiklemeden) günceller; yetki durumuna göre kilitler.</summary>
@@ -1122,6 +1156,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         bool editable = CanEditAiExecSetting();
         aiExecToggle.SetIsOnWithoutNotify(enabled);
         aiExecToggle.interactable = editable;
+        // Salt okunur kopyada kutucuk tıklamayı hiç almaz (yalnızca görüntü)
+        if (aiExecToggle.targetGraphic != null) aiExecToggle.targetGraphic.raycastTarget = editable;
 
         if (aiExecLabel != null) Loc.SetText(aiExecLabel, Loc.T("Allow applying AI plans"));
         if (aiExecHint != null)
@@ -1150,6 +1186,13 @@ public class LobbyManager : MonoBehaviourPunCallbacks
         // Oyun başladığı için odayı dışarıdan katılmalara kapat ve listeden gizle
         PhotonNetwork.CurrentRoom.IsOpen = false;
         PhotonNetwork.CurrentRoom.IsVisible = false;
+
+        // AI plan uygulama ayarı: sahne yüklenmeden önce sahibin değeri son kez yazılır. Photon olayları sıralı
+        // iletildiği için diğer istemci GameBootstrap'te değeri kilitlerken bu (yetkili) değeri okur.
+        if (hostAiExecValue.HasValue)
+        {
+            PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable { { AiRoomSettings.ExecPropertyKey, hostAiExecValue.Value } });
+        }
 
         // Build Settings'de "Game" sahnesi varsa onu, yoksa "MedievelScene" sahnesini yükle
         string sceneToLoad = Application.CanStreamedLevelBeLoaded("Game") ? "Game" : "MedievelScene";
@@ -1271,6 +1314,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
         pendingCreation = null;
         lastJoinAttemptCode = null;
+        SyncHostAiExecAuthority();
         ClearStatus();
         ShowPanel(roomPanel);
 
@@ -1302,12 +1346,15 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     public override void OnMasterClientSwitched(Player newMasterClient)
     {
+        SyncHostAiExecAuthority(); // yeni sahip ayarın kontrolünü odadaki güncel değerle devralır
         UpdateRoomUI();
         UpdateStartGameButton();
     }
 
     public override void OnRoomPropertiesUpdate(Hashtable propertiesThatChanged)
     {
+        EnforceHostAiExecValue(propertiesThatChanged);
+
         if (propertiesThatChanged != null &&
             (propertiesThatChanged.ContainsKey(GameModeRegistry.RoomModePropertyKey) ||
              propertiesThatChanged.ContainsKey(RoomDisplayNamePropertyKey) ||
@@ -1320,6 +1367,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
 
     public override void OnLeftRoom()
     {
+        hostAiExecValue = null;
         ClearStatus();
         ShowPanel(lobbyPanel);
         ClearRoomListUI();

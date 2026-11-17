@@ -55,12 +55,13 @@ namespace RTS.Tests
             SceneManager.LoadScene("Game");
             yield return null; // Awake/Start
 
-            // İlk yüklemede oda özelliği yoktu: VsAI isteniyorsa özelliği yazıp sahneyi bir kez daha kur
-            if (vsAi && !TeamContext.IsVsAI && PhotonNetwork.InRoom)
+            // İlk yüklemede oda özelliği yoktu: GameBootstrap test odasını Inspector varsayılanıyla (offlineTestVsAI)
+            // kurdu. Maç türü istenenden farklıysa özelliği yazıp sahneyi bir kez daha kur.
+            if (TeamContext.IsVsAI != vsAi && PhotonNetwork.InRoom)
             {
                 PhotonNetwork.CurrentRoom.SetCustomProperties(new ExitGames.Client.Photon.Hashtable
                 {
-                    { TeamContext.MatchTypePropertyKey, TeamContext.MatchTypeVsAI }
+                    { TeamContext.MatchTypePropertyKey, vsAi ? TeamContext.MatchTypeVsAI : "Normal" }
                 });
                 SceneManager.LoadScene("Game");
                 yield return null;

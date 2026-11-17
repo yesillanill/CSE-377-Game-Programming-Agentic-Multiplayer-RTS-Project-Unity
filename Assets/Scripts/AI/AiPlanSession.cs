@@ -43,7 +43,11 @@ namespace RTS.AI
         public bool Alive;
     }
 
-    public enum AiPlanItemStatus { NotSelected, Applied, ValidatorRejected, Blocked }
+    /// <summary>
+    /// Pending: seçildi, sırası henüz gelmedi. Waiting: sırası geldi ama geçici bir koşul (boşta işçi, kaynak, nüfus,
+    /// eğitim kuyruğu...) sağlanana kadar bekliyor. Applied / ValidatorRejected: kesin sonuç.
+    /// </summary>
+    public enum AiPlanItemStatus { NotSelected, Applied, ValidatorRejected, Blocked, Pending, Waiting }
 
     public struct AiPlanItemResult
     {
@@ -145,7 +149,10 @@ namespace RTS.AI
     ///  - Plan bir kez karara bağlanır (Apply veya Reject); ikinci karar yok sayılır (çift uygulama engeli).
     ///  - aiExec kapalıysa Apply hiçbir koşulda oyun katmanına dokunmaz (UI'dan bağımsız kod seviyesi guard).
     ///  - Yalnızca seçilen maddeler, plandaki sırayla, her biri GÜNCEL duruma karşı doğrulanıp uygulanır;
-    ///    bir maddenin harcadığı kaynak sonraki maddenin doğrulamasına yansır.
+    ///    bir maddenin harcadığı kaynak / aldığı işçiler sonraki maddenin doğrulamasına yansır.
+    ///  - Oyunda (Begin + her kare Step) geçici nedenle uygulanamayan madde koşul sağlanana kadar bekler (en fazla
+    ///    DefaultWaitSeconds); sonraki maddeler onu bekler. Ör. 3 işçi varken "inşa et" 2 işçiyi alır, ardından gelen
+    ///    "2 işçiyle topla" inşaat bitip işçiler boşa çıkınca uygulanır.
     /// </summary>
     public class AiPlanSession
     {
@@ -172,63 +179,117 @@ namespace RTS.AI
         }
 
         /// <summary>
-        /// Seçilen maddeleri uygular. Plan daha önce karara bağlandıysa veya aiExec kapalıysa null döner ve
-        /// oyun katmanı (gateway) hiç çağrılmaz.
+        /// Sırası gelen madde geçici bir nedenle uygulanamazsa en fazla bu kadar (oyun zamanı, saniye) bekletilip yeniden
+        /// denenir; süre dolunca reddedilir ve sıradaki maddeye geçilir.
+        /// </summary>
+        public const float DefaultWaitSeconds = 60f;
+
+        /// <summary>Madde sonuçları (Begin'den sonra; Step ilerledikçe güncellenir).</summary>
+        public IReadOnlyList<AiPlanItemResult> Results => results;
+
+        /// <summary>Uygulama başladı ve henüz tüm seçili maddeler sonuçlanmadı.</summary>
+        public bool IsRunning { get; private set; }
+
+        private List<AiPlanItemResult> results;
+        private int cursor;
+        private float currentItemStart = -1f;
+        private int selectedCount, applied;
+        private readonly List<string> reasons = new List<string>();
+        private System.Diagnostics.Stopwatch applyTimer;
+
+        /// <summary>
+        /// Seçilen maddeleri hemen, tek seferde uygular (bekleme yok): geçici nedenle uygulanamayan madde de reddedilir.
+        /// Plan daha önce karara bağlandıysa veya aiExec kapalıysa null döner ve oyun katmanı (gateway) hiç çağrılmaz.
         /// </summary>
         public List<AiPlanItemResult> Apply(IList<bool> selected, bool executionAllowed, IAiActionGateway gateway)
+        {
+            if (gateway == null && !IsDecided && executionAllowed) throw new ArgumentNullException(nameof(gateway));
+            if (!Begin(selected, executionAllowed)) return null;
+            Step(gateway, 0f, 0f);
+            return new List<AiPlanItemResult>(results);
+        }
+
+        /// <summary>
+        /// Sıralı uygulamayı başlatır (ardından her karede <see cref="Step"/> çağrılır). Plan daha önce karara
+        /// bağlandıysa veya aiExec kapalıysa false döner ve hiçbir şey uygulanmaz.
+        /// </summary>
+        public bool Begin(IList<bool> selected, bool executionAllowed)
         {
             if (IsDecided)
             {
                 Debug.LogWarning($"[AI Plan] {RequestId}: plan zaten karara bağlandı ({Status}); tekrar uygulanamaz.");
-                return null;
+                return false;
             }
             if (!executionAllowed)
             {
                 // Kod seviyesinde guard: arayüz butonları gizli olsa bile bu metot oda ayarı kapalıyken uygulama yapmaz
                 Debug.LogWarning($"[AI Plan] {RequestId}: bu odada AI planları yalnızca öneridir (aiExec=false); uygulama engellendi.");
-                return null;
+                return false;
             }
-            if (gateway == null) throw new ArgumentNullException(nameof(gateway));
 
             Status = State.Applied;
-            System.Diagnostics.Stopwatch applyTimer = System.Diagnostics.Stopwatch.StartNew(); // rapor: uygulama süresi
-            List<AiPlanItemResult> results = new List<AiPlanItemResult>(Actions.Count);
-            int selectedCount = 0, applied = 0;
-            List<string> reasons = new List<string>();
-
+            applyTimer = System.Diagnostics.Stopwatch.StartNew(); // rapor: uygulama süresi (beklemeler dahil)
+            results = new List<AiPlanItemResult>(Actions.Count);
+            selectedCount = 0;
+            applied = 0;
+            reasons.Clear();
             for (int i = 0; i < Actions.Count; i++)
             {
                 bool isSelected = selected != null && i < selected.Count && selected[i];
-                if (!isSelected)
+                if (isSelected) selectedCount++;
+                results.Add(new AiPlanItemResult { Status = isSelected ? AiPlanItemStatus.Pending : AiPlanItemStatus.NotSelected });
+            }
+            cursor = 0;
+            currentItemStart = -1f;
+            IsRunning = true;
+            return true;
+        }
+
+        /// <summary>
+        /// Maddeleri plandaki sırayla işler: sıradaki madde GÜNCEL duruma karşı doğrulanır ve uygulanır (önceki maddelerin
+        /// harcadığı kaynak / aldığı işçiler yansır). Geçici bir nedenle uygulanamazsa <paramref name="waitSeconds"/>
+        /// dolana kadar "Waiting" kalır ve sonraki Step'te yeniden denenir; sonraki maddeler sırasını bekler. Süre dolunca
+        /// veya kalıcı bir nedenle reddedilince sıradakine geçilir. Tüm seçili maddeler sonuçlanınca true döner.
+        /// </summary>
+        public bool Step(IAiActionGateway gateway, float now, float waitSeconds = DefaultWaitSeconds)
+        {
+            if (!IsRunning) return true;
+            if (gateway == null) throw new ArgumentNullException(nameof(gateway));
+
+            while (cursor < Actions.Count)
+            {
+                if (results[cursor].Status == AiPlanItemStatus.NotSelected)
                 {
-                    results.Add(new AiPlanItemResult { Status = AiPlanItemStatus.NotSelected });
+                    cursor++;
                     continue;
                 }
-                selectedCount++;
+                if (currentItemStart < 0f) currentItemStart = now;
 
-                // 1) GÜNCEL duruma karşı ikinci doğrulama (önceki maddelerin harcaması dahil)
-                ValidationResult pre = AiActionRules.Validate(Actions[i], gateway.CurrentState(), gateway.IsResearching, gateway);
-                if (!pre.Ok)
-                {
-                    results.Add(new AiPlanItemResult { Status = AiPlanItemStatus.ValidatorRejected, Reason = pre.Reason });
-                    reasons.Add(pre.Reason);
-                    continue;
-                }
+                // 1) GÜNCEL duruma karşı ikinci doğrulama, 2) oyuncunun komut yolu (GameCommands kendi içinde
+                //    GameActionValidator'ı yeniden çalıştırır)
+                ValidationResult r = AiActionRules.Validate(Actions[cursor], gateway.CurrentState(), gateway.IsResearching, gateway);
+                if (r.Ok) r = gateway.Execute(Actions[cursor]);
 
-                // 2) Oyuncunun komut yolu (GameCommands kendi içinde GameActionValidator'ı yeniden çalıştırır)
-                ValidationResult exec = gateway.Execute(Actions[i]);
-                if (exec.Ok)
+                if (r.Ok)
                 {
                     applied++;
-                    results.Add(new AiPlanItemResult { Status = AiPlanItemStatus.Applied, Reason = exec.Reason });
+                    results[cursor] = new AiPlanItemResult { Status = AiPlanItemStatus.Applied, Reason = r.Reason };
+                }
+                else if (IsTransientFailure(r.Reason) && now - currentItemStart < waitSeconds)
+                {
+                    results[cursor] = new AiPlanItemResult { Status = AiPlanItemStatus.Waiting, Reason = r.Reason };
+                    return false; // sıra bu maddede kalır; sonraki maddeler beklemeye devam eder
                 }
                 else
                 {
-                    results.Add(new AiPlanItemResult { Status = AiPlanItemStatus.ValidatorRejected, Reason = exec.Reason });
-                    reasons.Add(exec.Reason);
+                    results[cursor] = new AiPlanItemResult { Status = AiPlanItemStatus.ValidatorRejected, Reason = r.Reason };
+                    reasons.Add(r.Reason);
                 }
+                cursor++;
+                currentItemStart = -1f;
             }
 
+            IsRunning = false;
             AiPlanDecisionType decision = selectedCount == Actions.Count && Actions.Count > 0
                 ? AiPlanDecisionType.FULL_APPROVE
                 : AiPlanDecisionType.PARTIAL_APPROVE;
@@ -236,8 +297,37 @@ namespace RTS.AI
             LastApplyMilliseconds = applyTimer.Elapsed.TotalMilliseconds;
             Debug.Log($"[AI Plan] {RequestId}: {selectedCount} madde {LastApplyMilliseconds:0.00} ms içinde uygulandı (LLM çağrısı: 0).");
             Emit(decision, true, selectedCount, applied, reasons);
-            return results;
+            return true;
         }
+
+        /// <summary>
+        /// Zamanla kendiliğinden düzelebilen ret nedenleri (bekleyip yeniden denemeye değer): boşta işçi, kaynak, nüfus,
+        /// eğitim kuyruğu, süren araştırma, inşası süren gerekli bina, eğitimi süren savaşçılar. Diğer nedenler (bilinmeyen
+        /// tür, görünmeyen hedef, keşfedilmemiş kaynak, yer yok, en üst kademe...) kalıcıdır: madde hemen reddedilir.
+        /// </summary>
+        public static bool IsTransientFailure(string reason)
+        {
+            if (string.IsNullOrEmpty(reason)) return false;
+            for (int i = 0; i < TransientReasonPrefixes.Length; i++)
+            {
+                if (reason.StartsWith(TransientReasonPrefixes[i], StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        private static readonly string[] TransientReasonPrefixes =
+        {
+            "Not enough idle workers",          // önceki maddenin / inşaatın işçileri boşa çıkınca
+            "Not enough resources",             // toplanan kaynak yetince (eğitim, bina, araştırma)
+            "Not enough wood for a farm",
+            "Population limit reached",         // ev tamamlanınca
+            "Training queue is full",           // kuyruk boşalınca
+            "Another research is already in progress",
+            "Required building (",              // önceki maddede başlatılan bina tamamlanınca
+            "Building construction is not finished yet",
+            "Not enough combat units",          // önceki maddede eğitilen birimler çıkınca
+            "At least one Worker must be selected to build",
+        };
 
         /// <summary>Planı reddeder: hiçbir oyun durumu değişmez, yalnızca kayıt düşülür.</summary>
         public bool Reject(bool executionAllowed)

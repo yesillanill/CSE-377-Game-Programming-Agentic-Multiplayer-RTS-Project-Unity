@@ -190,7 +190,11 @@ namespace RTS.Chat
         }
 
         /// <summary>Sonucu satır satır işler: Uygulandı / Validator reddetti (neden) / Seçilmedi.</summary>
-        public void ShowResults(bool approved, IList<AiPlanItemResult> results)
+        /// <summary>
+        /// Madde sonuçlarını gösterir. inProgress = true: sıralı uygulama sürüyor (bekleyen / sırası gelmemiş maddeler
+        /// görünür); oturum her ilerlediğinde yeniden çağrılır, son çağrı inProgress = false ile yapılır.
+        /// </summary>
+        public void ShowResults(bool approved, IReadOnlyList<AiPlanItemResult> results, bool inProgress = false)
         {
             decided = true;
             if (applyButton != null) applyButton.gameObject.SetActive(false);
@@ -200,7 +204,8 @@ namespace RTS.Chat
             string ok = ColorUtility.ToHtmlStringRGB(UITheme.Success);
             string bad = ColorUtility.ToHtmlStringRGB(UITheme.Danger);
             string muted = ColorUtility.ToHtmlStringRGB(UITheme.TextMuted);
-            int applied = 0, rejected = 0;
+            string wait = ColorUtility.ToHtmlStringRGB(UITheme.Warning);
+            int applied = 0, rejected = 0, waiting = 0;
 
             for (int i = 0; i < rowTexts.Count; i++)
             {
@@ -225,6 +230,14 @@ namespace RTS.Chat
                         case AiPlanItemStatus.Blocked:
                             status = $"<color=#{muted}>{Loc.T("Not applied")}</color>";
                             break;
+                        case AiPlanItemStatus.Waiting:
+                            waiting++;
+                            status = $"<color=#{wait}>{Loc.T("Waiting")}: <noparse>{Loc.T(r.Reason ?? string.Empty)}</noparse></color>";
+                            break;
+                        case AiPlanItemStatus.Pending:
+                            waiting++;
+                            status = $"<color=#{muted}>{Loc.T("Waiting for its turn")}</color>";
+                            break;
                         default:
                             status = $"<color=#{muted}>{Loc.T("Not selected")}</color>";
                             break;
@@ -233,12 +246,15 @@ namespace RTS.Chat
                 if (rowTexts[i] != null) rowTexts[i].text = rowBaseTexts[i] + $"\n<size=90%>{status}</size>";
             }
 
-            Loc.SetText(titleText, approved ? Loc.T("AI Plan - applied") : Loc.T("AI Plan - rejected"));
+            Loc.SetText(titleText, !approved ? Loc.T("AI Plan - rejected")
+                : inProgress ? Loc.T("AI Plan - applying in order") : Loc.T("AI Plan - applied"));
             if (resultText != null)
             {
                 resultText.gameObject.SetActive(true);
+                string summary = Loc.F("{0} applied, {1} rejected by validator.", applied, rejected);
+                if (inProgress && waiting > 0) summary += " " + Loc.F("{0} waiting.", waiting);
                 resultText.text = approved
-                    ? Loc.F("{0} applied, {1} rejected by validator.", applied, rejected)
+                    ? summary
                     : $"<color=#{muted}>{Loc.T("Plan rejected. No action was taken.")}</color>";
             }
         }

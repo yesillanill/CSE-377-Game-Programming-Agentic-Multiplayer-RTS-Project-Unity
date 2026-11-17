@@ -543,20 +543,37 @@ namespace RTS.Chat
         }
 
         /// <summary>
-        /// "Seçilenleri Uygula": yalnızca işaretli maddeler, sırayla, GÜNCEL duruma karşı yeniden doğrulanıp
-        /// GameCommands üzerinden uygulanır (AiPlanSession). aiExec kapalıysa oturum hiçbir şey uygulamaz.
+        /// "Seçilenleri Uygula": yalnızca işaretli maddeler, plandaki sırayla, GÜNCEL duruma karşı yeniden doğrulanıp
+        /// GameCommands üzerinden uygulanır (AiPlanSession). Geçici nedenle (boşta işçi, kaynak, nüfus, kuyruk...)
+        /// uygulanamayan madde koşul sağlanana kadar bekler (en fazla AiPlanSession.DefaultWaitSeconds); kart bu sırada
+        /// her maddenin durumunu gösterir. aiExec kapalıysa oturum hiçbir şey uygulamaz.
         /// </summary>
         private void ApplySelected(AiPlanSession session, AiPlanCardView card)
         {
-            List<AiPlanItemResult> results = session.Apply(card.GetSelection(), AiRoomSettings.ExecutionAllowed, commandGateway);
-            if (results == null)
+            if (!session.Begin(card.GetSelection(), AiRoomSettings.ExecutionAllowed))
             {
                 AddSystem(Tab.Ai, Loc.T("In this room AI plans are shown as suggestions only."), UITheme.Warning);
                 card.ShowResults(false, null);
                 return;
             }
-            card.ShowResults(true, results);
+            bool done = session.Step(commandGateway, Time.time);
+            card.ShowResults(true, session.Results, !done);
             ScrollToBottom(aiLog);
+            if (!done) StartCoroutine(RunPlanInOrder(session, card));
+        }
+
+        /// <summary>Bekleyen plan maddelerini yarım saniyede bir yeniden dener; kart her denemede güncellenir.</summary>
+        private System.Collections.IEnumerator RunPlanInOrder(AiPlanSession session, AiPlanCardView card)
+        {
+            WaitForSeconds delay = new WaitForSeconds(0.5f);
+            bool done = false;
+            while (!done)
+            {
+                yield return delay;
+                if (GameCommands.CommandsLocked) break; // maç bitti: kalan maddeler uygulanmaz
+                done = session.Step(commandGateway, Time.time);
+                if (card != null) card.ShowResults(true, session.Results, !done);
+            }
         }
 
         private void RejectPlan(AiPlanSession session, AiPlanCardView card)

@@ -6661,8 +6661,8 @@ MonoBehaviour:
   resourceSpawner: {fileID: 0}
   rainManager: {fileID: 1400100012}
   fallbackDeterministicSeed: 20260377
-  offlineTestAiExecution: 0
-  offlineTestVsAI: 0
+  offlineTestAiExecution: 1
+  offlineTestVsAI: 1
 --- !u!4 &864440554
 Transform:
   m_ObjectHideFlags: 0

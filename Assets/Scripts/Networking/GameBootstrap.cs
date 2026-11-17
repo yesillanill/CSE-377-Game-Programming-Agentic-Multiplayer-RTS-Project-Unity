@@ -34,12 +34,13 @@ namespace RTS.Networking
         [SerializeField] private int fallbackDeterministicSeed = 20260377;
 
         [Tooltip("Offline / test modunda (sahne doğrudan açılınca) AI planlarının onaylı uygulanmasına izin verilsin mi? " +
-                 "Online odada bu değer yok sayılır; değer odanın 'aiExec' özelliğinden okunur.")]
-        [SerializeField] private bool offlineTestAiExecution = false;
+                 "Online odada bu değer yok sayılır; değer odanın 'aiExec' özelliğinden okunur. VsAI maçında her zaman açıktır.")]
+        [SerializeField] private bool offlineTestAiExecution = true;
 
-        [Tooltip("Sahne doğrudan açıldığında (lobi olmadan) VsAI modunda başlat: bot rakip + aiExec açık. Normal akışta " +
-                 "VsAI lobideki 'AI'a Karşı Oyna' alanından gelir (oda özelliği matchType=VsAI).")]
-        [SerializeField] private bool offlineTestVsAI = false;
+        [Tooltip("Sahne doğrudan açıldığında (lobi olmadan) VsAI modunda başlat: bot rakip + aiExec açık. Varsayılan açık: " +
+                 "lobisiz açılan tek kişilik maçta başka rakip yoktur. Normal akışta VsAI lobideki 'AI'a Karşı Oyna' " +
+                 "alanından gelir (oda özelliği matchType=VsAI). Rakipsiz düz offline test için kapatın.")]
+        [SerializeField] private bool offlineTestVsAI = true;
 
         private bool matchInitialized = false;
 
