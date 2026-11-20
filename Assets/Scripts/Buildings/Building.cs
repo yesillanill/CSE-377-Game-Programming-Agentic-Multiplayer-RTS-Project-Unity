@@ -339,11 +339,44 @@ namespace RTS.Buildings
 
             FlushPendingHealthSync();
             if (!isConstructed)
+            {
+                TickAbandonedConstruction();
                 return;
+            }
 
             ValidateMaintenanceWorker();
             TickUnitTrainingQueue();
         }
+
+        /// <summary>Yarım kalan inşaat kontrol aralığı ve şantiyenin işçisiz kalması gereken süre (sn).</summary>
+        public const float AbandonedConstructionCheckInterval = 1f;
+        public const float AbandonedConstructionGraceSeconds = 3f;
+        private float abandonedCheckTimer;
+
+        /// <summary>
+        /// Yarım kalan inşaat (AI planı veya oyuncu tarafından başlatılmış): şantiyede hiçbir işçi yoksa birkaç saniye sonra
+        /// takımın en yakın boştaki TEK işçisi gönderilir (WorkerGatherer.TryResumeAbandonedConstruction). İnşaatçı ölünce,
+        /// başka işe çekilince veya işçiler hiç gelemeyince bina sonsuza dek yarım kalıyordu.
+        /// </summary>
+        private void TickAbandonedConstruction()
+        {
+            abandonedCheckTimer += Time.deltaTime;
+            if (abandonedCheckTimer < AbandonedConstructionCheckInterval) return;
+            abandonedCheckTimer = 0f;
+
+            if (WorkerGatherer.HasBuilderOrWillReturn(this))
+            {
+                unattendedSeconds = 0f;
+                return;
+            }
+            unattendedSeconds += AbandonedConstructionCheckInterval;
+            if (unattendedSeconds >= AbandonedConstructionGraceSeconds && WorkerGatherer.TryResumeAbandonedConstruction(this))
+            {
+                unattendedSeconds = 0f;
+            }
+        }
+
+        private float unattendedSeconds;
 
         /// <summary>
         /// Photon callback: Bina PhotonNetwork.Instantiate ile oluşturulduğunda tüm client'larda çalışır.

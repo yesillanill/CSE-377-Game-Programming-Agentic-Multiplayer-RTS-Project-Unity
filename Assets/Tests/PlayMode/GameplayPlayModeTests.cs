@@ -246,6 +246,59 @@ namespace RTS.Tests
             Assert.AreEqual(RTS.AI.AiPlanItemStatus.Applied, session.Results[1].Status, session.Results[1].Reason);
         }
 
+        /// <summary>
+        /// AI planının başlattığı inşaat yarım kalırsa (inşaatçılar başka işe çekildi / öldü) en yakın boştaki TEK işçi
+        /// kendiliğinden şantiyeye gider ve binayı bitirir (Building.TickAbandonedConstruction).
+        /// </summary>
+        [UnityTest]
+        public IEnumerator AiPlan_AbandonedConstruction_ExactlyOneIdleWorkerResumesIt()
+        {
+            yield return LoadGame(vsAi: false);
+            if (RTS.Disasters.DisasterManager.Instance != null) RTS.Disasters.DisasterManager.Instance.enabled = false;
+
+            RTS.AI.AiPlanSession session = new RTS.AI.AiPlanSession("playmode-abandoned-build",
+                new List<RTS.AI.AiAction> { new RTS.AI.AiAction { action_type = "BUILD", building_type = "House", reason = "test" } },
+                "test", _ => { });
+            Assert.IsTrue(session.Begin(new List<bool> { true }, true));
+            Assert.IsTrue(session.Step(new RTS.AI.GameCommandsAiGateway(), Time.time), "single item applied at once");
+            Assert.AreEqual(RTS.AI.AiPlanItemStatus.Applied, session.Results[0].Status, session.Results[0].Reason);
+
+            Building house = null;
+            foreach (Building b in Building.GetBuildingsByOwner(LocalId))
+                if (b.Data != null && b.Data.buildingType == BuildingType.House && !b.IsConstructed) house = b;
+            Assert.IsNotNull(house, "planned house site");
+
+            List<Unit> Builders()
+            {
+                List<Unit> list = new List<Unit>();
+                foreach (Unit u in OwnUnits(LocalId, UnitType.Worker))
+                    if (u.GetComponent<WorkerGatherer>().ConstructionTarget == house) list.Add(u);
+                return list;
+            }
+
+            yield return WaitFor(() => house.ConstructionProgress > 0.05f, 60f, "construction started");
+
+            // İnşaatı yarıda bırak: inşaatçılar oyuncu emriyle şehir merkezinin yanına yürür (iş iptal olur)
+            List<Unit> builders = Builders();
+            Assert.Greater(builders.Count, 0);
+            Assert.IsTrue(GameCommands.RequestMove(builders, OwnTownCenter(LocalId).transform.position).Ok);
+            yield return null;
+            Assert.AreEqual(0, Builders().Count, "site abandoned");
+            float progressWhenAbandoned = house.ConstructionProgress;
+            Assert.Less(progressWhenAbandoned, 1f);
+
+            yield return WaitFor(() => Builders().Count > 0, 30f, "an idle worker resumes the abandoned construction");
+            float until = Time.time + 3f;
+            while (Time.time < until && !house.IsConstructed)
+            {
+                Assert.LessOrEqual(Builders().Count, 1, "only ONE idle worker is sent");
+                yield return null;
+            }
+
+            yield return WaitFor(() => house.IsConstructed, 180f, "abandoned house completed");
+            Assert.Greater(house.ConstructionProgress, progressWhenAbandoned);
+        }
+
         /// <summary>BUILD'den sonraki REPAIR maddesi tamir işçisini şantiyedeki işçilerden almaz.</summary>
         [UnityTest]
         public IEnumerator AiPlan_BuildThenRepair_RepairDoesNotTakeBuilders()

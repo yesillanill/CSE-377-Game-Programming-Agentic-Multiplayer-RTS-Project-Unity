@@ -56,6 +56,23 @@ namespace RTS.AI
         AiMaintenanceTarget FindMaintenanceTarget(BuildingMaintenanceJob job, BuildingType type);
     }
 
+    /// <summary>
+    /// Bekleme (Waiting) kararı için ek dünya sorguları: bir madde ancak gereken şey ŞU AN sürmekte olan bir işin bitmesiyle
+    /// sağlanacaksa bekletilir (inşa halindeki gerekli bina, önceki saldırıdaki askerler, inşaat / tamir / yangın işindeki
+    /// işçiler). Bu arayüzü uygulamayan gateway'de bu durumlar da hemen reddedilir.
+    /// </summary>
+    public interface IAiPlanWaitGateway
+    {
+        /// <summary>Bu türde inşa halinde (henüz bitmemiş) kendi binamız var mı?</summary>
+        bool HasBuildingUnderConstruction(BuildingType type);
+
+        /// <summary>Önceki plan maddesinin saldırısındakiler DAHİL savaşçı sayısı (filter = None: hepsi).</summary>
+        int CountAllCombatUnits(UnitType filter);
+
+        /// <summary>Boştaki işçiler + işi kendiliğinden bitecek işçiler (inşaat, tamir / yıkım, yangın söndürme, iyileşme).</summary>
+        int CountWorkersFreeSoon();
+    }
+
     /// <summary>Görünür hedefin doğrulama için gereken özeti.</summary>
     public struct AiTargetInfo
     {
@@ -122,11 +139,19 @@ namespace RTS.AI
             string schemaError = AiPlanSchema.ValidateAction(a);
             if (schemaError != null) return ValidationResult.Fail(schemaError);
 
+            IAiPlanWaitGateway wait = world as IAiPlanWaitGateway;
             switch (a.action_type)
             {
                 case "TRAIN_UNIT":
-                    // Üretici bina verilmez → doğrulayıcı tamamlanmış gerekli binayı (ör. Barracks) arar
-                    return GameActionValidator.ValidateTrainUnit(state, AiPlanSchema.ToUnitType(a.unit_type), a.count);
+                {
+                    // Üretici bina verilmez → doğrulayıcı tamamlanmış gerekli binayı (ör. Barracks) arar.
+                    // Bina HİÇ yoksa geçersiz; inşa halindeyse ve kaynak / nüfus TAM adet için yetiyorsa bina bitince uygulanır.
+                    UnitType type = AiPlanSchema.ToUnitType(a.unit_type);
+                    ValidationResult r = GameActionValidator.ValidateTrainUnit(state, type, a.count);
+                    if (r.Ok || !IsMissingBuilding(r.Reason) || !state.KnownUnits.TryGetValue(type, out UnitSpec spec)) return r;
+                    return WaitForBuildingOrFail(r, spec.RequiredBuilding, state, wait,
+                        () => GameActionValidator.ValidateTrainUnit(state, type, a.count));
+                }
                 case "BUILD":
                     if (a.building_type == AiPlanSchema.FarmBuildingId)
                     {
@@ -136,11 +161,24 @@ namespace RTS.AI
                     }
                     return GameActionValidator.ValidateBuildCost(state, AiPlanSchema.ToBuildingType(a.building_type));
                 case "RESEARCH":
+                {
                     AiPlanSchema.TryToUpgradeLine(a.tech_line, out UpgradeLine line);
                     int level = CurrentLevel(state, line);
                     if (level >= UpgradeCatalog.GetMaxLevel(line))
                         return ValidationResult.Fail($"{UpgradeCatalog.GetLineName(line)} are already at the maximum tier.");
-                    return GameActionValidator.ValidateResearchAnywhere(state, UpgradeCatalog.GetTech(line, level + 1), isResearching);
+                    TechType tech = UpgradeCatalog.GetTech(line, level + 1);
+                    // Önce bina / önkoşul / kaynak (süren araştırma yokmuş gibi): bunlar tutmuyorsa beklemek düzeltmez
+                    ValidationResult r = GameActionValidator.ValidateResearchAnywhere(state, tech, false);
+                    if (!r.Ok && IsMissingBuilding(r.Reason) && state.KnownTechs.TryGetValue(tech, out TechSpec ts) &&
+                        ts.AllowedBuildings != null && ts.AllowedBuildings.Length > 0)
+                    {
+                        r = WaitForBuildingOrFail(r, ts.AllowedBuildings[0], state, wait,
+                            () => GameActionValidator.ValidateResearchAnywhere(state, tech, false));
+                    }
+                    if (!r.Ok) return r;
+                    // Her şey hazır, yalnızca başka bir araştırma sürüyor: o bitince başlar (bekler)
+                    return isResearching ? ValidationResult.Fail(AnotherResearchMessage) : r;
+                }
                 case "MOVE_GROUP":
                     // Birim varlığı ve hedef hücre GameCommands.RequestMove içinde ValidateMove ile doğrulanır
                     return ValidationResult.Success();
@@ -150,14 +188,26 @@ namespace RTS.AI
                     UnitType filter = string.IsNullOrEmpty(a.unit_type) ? UnitType.None : AiPlanSchema.ToUnitType(a.unit_type);
                     bool combat = filter == UnitType.None || AiPlanSchema.IsCombatUnit(filter);
                     bool visible = world.TryFindVisibleTarget(a.target_zone, a.target_type, out AiTargetInfo target);
-                    return GameActionValidator.ValidateAttackOrder(state, a.count, combat,
-                        combat ? world.CountCombatUnits(filter) : 0, visible, target.OwnerId, target.Cell, target.Alive || !visible);
+                    int available = combat ? world.CountCombatUnits(filter) : 0;
+                    ValidationResult r = GameActionValidator.ValidateAttackOrder(state, a.count, combat,
+                        available, visible, target.OwnerId, target.Cell, target.Alive || !visible);
+                    // Yeterli savaşçı VAR ama bir kısmı önceki saldırıda: saldırı bitince uygulanır; toplamda yetmiyorsa geçersiz
+                    if (!r.Ok && available < a.count && r.Reason.StartsWith("Not enough combat units", StringComparison.Ordinal) &&
+                        wait != null && wait.CountAllCombatUnits(filter) >= a.count)
+                        return ValidationResult.Fail(AiPlanExecutor.UnitsBusyAttackingMessage);
+                    return r;
                 }
                 case "GATHER":
                 {
                     if (world == null || !AiPlanSchema.TryToResourceType(a.resource_type, out ResourceType res))
                         return ValidationResult.Fail($"Unknown resource type '{a.resource_type}'.");
-                    return GameActionValidator.ValidateGatherOrder(state, res, a.count, world.CountIdleWorkers(), world.HasExploredResource(res));
+                    int idle = world.CountIdleWorkers();
+                    ValidationResult r = GameActionValidator.ValidateGatherOrder(state, res, a.count, idle, world.HasExploredResource(res));
+                    // Boşta işçi az ama işi kendiliğinden bitecek işçilerle (inşaat / tamir / yangın) yetiyor: onlar bitince uygulanır
+                    if (!r.Ok && idle < a.count && r.Reason.StartsWith("Not enough idle workers", StringComparison.Ordinal) &&
+                        wait != null && wait.CountWorkersFreeSoon() >= a.count)
+                        return ValidationResult.Fail($"{WorkersBusyPrefix} (idle {idle}, need {a.count}); waiting for them to finish their job.");
+                    return r;
                 }
                 case "REPAIR":
                 case "DEMOLISH":
@@ -167,14 +217,38 @@ namespace RTS.AI
                     bool repair = a.action_type == "REPAIR";
                     AiMaintenanceTarget t = maintenance.FindMaintenanceTarget(
                         repair ? BuildingMaintenanceJob.Repair : BuildingMaintenanceJob.Demolish, AiPlanSchema.ToBuildingType(a.building_type));
-                    if (!t.Found) return ValidationResult.Fail(t.Reason);
+                    // Ücret önce: kaynak yetmiyorsa (işçi meşgul olsa bile) beklemek yerine hemen geçersiz
                     if (repair && (state.Wood < t.RepairCost.Wood || state.Food < t.RepairCost.Food || state.Gold < t.RepairCost.Gold))
                         return ValidationResult.Fail($"Not enough resources to repair! Required: {t.RepairCost.Wood} Wood, {t.RepairCost.Food} Food, {t.RepairCost.Gold} Gold.");
+                    if (!t.Found) return ValidationResult.Fail(t.Reason);
                     return ValidationResult.Success();
                 }
                 default:
                     return ValidationResult.Fail($"Unknown action type '{a.action_type}'.");
             }
+        }
+
+        public const string AnotherResearchMessage = "Another research is already in progress.";
+        public const string WorkersBusyPrefix = "Workers are busy";
+        public const string WaitingForBuildingPrefix = "Waiting for the ";
+
+        private static bool IsMissingBuilding(string reason) =>
+            reason != null && reason.StartsWith("Required building (", StringComparison.Ordinal);
+
+        /// <summary>
+        /// Gerekli bina tamamlanmamış: bu türde inşa halinde bir bina varsa ve geri kalan her kural (kaynak, nüfus, önkoşul)
+        /// bina tamamlanmış sayılarak TUTUYORSA madde bina bitince uygulanır ("Waiting for the X to be completed."). Bina hiç
+        /// yoksa veya kaynak / nüfus yetmiyorsa hemen geçersizdir.
+        /// </summary>
+        private static ValidationResult WaitForBuildingOrFail(ValidationResult missing, BuildingType required, PlayerState state,
+            IAiPlanWaitGateway wait, Func<ValidationResult> revalidate)
+        {
+            if (wait == null || !wait.HasBuildingUnderConstruction(required)) return missing;
+            bool added = state.CompletedBuildings.Add(required);
+            ValidationResult rest;
+            try { rest = revalidate(); }
+            finally { if (added) state.CompletedBuildings.Remove(required); }
+            return rest.Ok ? ValidationResult.Fail($"{WaitingForBuildingPrefix}{required} to be completed.") : rest;
         }
     }
 
@@ -335,9 +409,10 @@ namespace RTS.AI
         }
 
         /// <summary>
-        /// Zamanla kendiliğinden düzelebilen ret nedenleri (bekleyip yeniden denemeye değer): boşta işçi, kaynak, nüfus,
-        /// eğitim kuyruğu, süren araştırma, inşası süren gerekli bina, eğitimi süren savaşçılar. Diğer nedenler (bilinmeyen
-        /// tür, görünmeyen hedef, keşfedilmemiş kaynak, yer yok, en üst kademe...) kalıcıdır: madde hemen reddedilir.
+        /// Bekletilecek (Waiting) ret nedenleri: koşullar sağlanmış, yalnızca sürmekte olan bir iş bitmeli (eğitim kuyruğu,
+        /// süren araştırma, inşa halindeki gerekli bina, önceki saldırıdaki askerler, inşaat / tamir / yangın işindeki
+        /// işçiler). Diğer her neden (kaynak, nüfus sınırı, eksik bina, yetersiz birim, bilinmeyen tür, görünmeyen hedef,
+        /// keşfedilmemiş kaynak, yer yok, en üst kademe...) geçersizdir: madde hemen reddedilir.
         /// </summary>
         public static bool IsTransientFailure(string reason)
         {
@@ -349,21 +424,21 @@ namespace RTS.AI
             return false;
         }
 
+        /// <summary>
+        /// YALNIZCA kaynak / nüfus / bina koşulları zaten sağlanmışken, sürmekte olan bir işin bitmesiyle uygulanabilecek
+        /// durumlar bekletilir. Kaynak yetersizliği, nüfus sınırının aşılması, gerekli binanın hiç olmaması ve toplamda
+        /// yetersiz birim / işçi GEÇERSİZDİR (hemen reddedilir): beklemek bunları kendiliğinden düzeltmez.
+        /// </summary>
         private static readonly string[] TransientReasonPrefixes =
         {
-            "Not enough idle workers",          // önceki maddenin / inşaatın işçileri boşa çıkınca
-            "Not enough resources",             // toplanan kaynak yetince (eğitim, bina, araştırma)
-            "Not enough wood for a farm",
-            "Population limit reached",         // ev tamamlanınca
-            "Training queue is full",           // kuyruk boşalınca
-            "Another research is already in progress",
-            "Required building (",              // önceki maddede başlatılan bina tamamlanınca
+            "Training queue is full",           // kuyruk boşalınca (kaynak / nüfus önce doğrulandı)
+            "Another research is already in progress", // süren araştırma bitince (bina / kaynak önce doğrulandı)
+            AiActionRules.WaitingForBuildingPrefix,           // gerekli bina inşa halinde; bitince (kaynak / nüfus tutuyor)
             "Building construction is not finished yet",
-            "Not enough combat units",          // önceki maddede eğitilen birimler çıkınca / önceki saldırı bitince
-            "Combat units are busy with an earlier attack", // MOVE_GROUP: önceki maddenin saldırısı bitince
-            "At least one Worker must be selected to build",
-            "No available Worker to build",     // tüm işçiler önceki inşaatta: biri bitirip boşa çıkınca
-            "No available Worker to repair",    // tamir / yıkım: bir işçi boşa çıkınca
+            "Combat units are busy with an earlier attack", // yeterli asker var, bir kısmı önceki saldırıda
+            AiActionRules.WorkersBusyPrefix,                  // GATHER: işçiler inşaat / tamir / yangın işini bitirince
+            "No available Worker to build",     // tüm işçiler önceki inşaatta: biri bitirip boşa çıkınca (kaynak tutuyor)
+            "No available Worker to repair",    // tamir / yıkım: bir işçi boşa çıkınca (ücret tutuyor)
             "No available Worker to demolish",
             "Empty the training queue first",   // yıkım: eğitim kuyruğu bitince
             "Put out the fire first",           // tamir / yıkım: yangın sönünce

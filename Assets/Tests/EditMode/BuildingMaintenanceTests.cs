@@ -204,7 +204,17 @@ namespace RTS.Tests
             state.Gold = 9;
             ValidationResult poor = AiActionRules.Validate(repair, state, false, gw);
             Assert.IsFalse(poor.Ok);
-            Assert.IsTrue(AiPlanSession.IsTransientFailure(poor.Reason), "waits until the resources are gathered");
+            Assert.IsFalse(AiPlanSession.IsTransientFailure(poor.Reason), "not enough resources is invalid (rejected at once)");
+
+            // Ücret, işçi durumundan ÖNCE kontrol edilir: işçi meşgul olsa da kaynak yetmiyorsa geçersiz
+            gw.Target = new AiMaintenanceTarget { Found = false, Reason = "No available Worker to repair.", RepairCost = Cost(40, 0, 10) };
+            ValidationResult poorAndBusy = AiActionRules.Validate(repair, state, false, gw);
+            StringAssert.StartsWith("Not enough resources to repair", poorAndBusy.Reason);
+            state.Gold = 10;
+            Assert.AreEqual("No available Worker to repair.", AiActionRules.Validate(repair, state, false, gw).Reason,
+                "affordable but every worker busy: waits for one");
+            state.Gold = 9;
+            gw.Target = new AiMaintenanceTarget { Found = true, RepairCost = Cost(40, 0, 10) };
 
             gw.Target = new AiMaintenanceTarget { Found = false, Reason = "No available Worker to demolish." };
             ValidationResult noWorker = AiActionRules.Validate(new AiAction { action_type = "DEMOLISH", building_type = "House" }, state, false, gw);

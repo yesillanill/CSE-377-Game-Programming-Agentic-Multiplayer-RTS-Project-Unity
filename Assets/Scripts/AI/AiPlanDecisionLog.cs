@@ -38,15 +38,24 @@ namespace RTS.AI
     /// Gerçek oyun katmanı: durum ResourceManager'dan (GameCommands'ın kullandığı aynı PlayerState), uygulama
     /// AiPlanExecutor → GameCommands → GameActionValidator → Photon yolundan yapılır.
     /// </summary>
-    public sealed class GameCommandsAiGateway : IAiActionGateway, IAiMaintenanceGateway
+    public sealed class GameCommandsAiGateway : IAiActionGateway, IAiMaintenanceGateway, IAiPlanWaitGateway
     {
         public AiMaintenanceTarget FindMaintenanceTarget(BuildingMaintenanceJob job, BuildingType type)
         {
-            RTS.Buildings.Building b = AiPlanExecutor.FindMaintenanceTarget(job, type, out string reason);
+            RTS.Buildings.Building b = AiPlanExecutor.FindMaintenanceTarget(job, type, out string reason, out RTS.Buildings.Building candidate);
+            // İşçi bulunamasa da seçilecek binanın tamir ücreti verilir: plan doğrulaması ücreti işçiden ÖNCE kontrol eder
+            RTS.Buildings.Building priced = b ?? candidate;
+            ResourceCost cost = job == BuildingMaintenanceJob.Repair && priced != null ? priced.RepairCost : default;
             return b != null
-                ? new AiMaintenanceTarget { Found = true, RepairCost = job == BuildingMaintenanceJob.Repair ? b.RepairCost : default }
-                : new AiMaintenanceTarget { Found = false, Reason = reason };
+                ? new AiMaintenanceTarget { Found = true, RepairCost = cost }
+                : new AiMaintenanceTarget { Found = false, Reason = reason, RepairCost = cost };
         }
+
+        public bool HasBuildingUnderConstruction(BuildingType type) => AiPlanExecutor.HasBuildingUnderConstruction(type);
+
+        public int CountAllCombatUnits(UnitType filter) => AiPlanExecutor.CombatUnits(filter, includeBusyAttacking: true).Count;
+
+        public int CountWorkersFreeSoon() => AiPlanExecutor.CountWorkersFreeSoon();
 
         public PlayerState CurrentState()
         {

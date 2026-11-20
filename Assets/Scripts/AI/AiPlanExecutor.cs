@@ -372,7 +372,18 @@ namespace RTS.AI
         /// </summary>
         public static Building FindMaintenanceTarget(BuildingMaintenanceJob job, BuildingType type, out string reason)
         {
+            return FindMaintenanceTarget(job, type, out reason, out _);
+        }
+
+        /// <summary>
+        /// <paramref name="candidate"/>: işçi durumundan bağımsız olarak seçilecek bina (işçi yoksa / meşgulse de doldurulur;
+        /// plan doğrulaması tamir ücretini işçiden ÖNCE kontrol eder). Takımın hiç işçisi yoksa neden kalıcıdır
+        /// ("You have no Worker..."); işçiler başka işte meşgulse geçicidir ("No available Worker...").
+        /// </summary>
+        public static Building FindMaintenanceTarget(BuildingMaintenanceJob job, BuildingType type, out string reason, out Building candidate)
+        {
             reason = null;
+            candidate = null;
             if (job == BuildingMaintenanceJob.Demolish && !BuildingMaintenanceRules.CanDemolishType(type))
             {
                 reason = type == BuildingType.TownCenter ? "The Town Center cannot be demolished." : "This building cannot be demolished.";
@@ -411,9 +422,12 @@ namespace RTS.AI
                 return null;
             }
 
+            candidate = best;
             if (PickMaintenanceWorker(best) == null)
             {
-                reason = job == BuildingMaintenanceJob.Repair ? "No available Worker to repair." : "No available Worker to demolish.";
+                FreeWorkers(ResourceManager.LocalPlayerActorNumber, true, out bool anyWorker);
+                string what = job == BuildingMaintenanceJob.Repair ? "repair" : "demolish";
+                reason = anyWorker ? $"No available Worker to {what}." : $"You have no Worker to {what}.";
                 return null;
             }
             return best;
@@ -498,7 +512,10 @@ namespace RTS.AI
         /// Yerel oyuncunun kullanılabilir savaşçıları (işçi, binadaki ve kule görevindeki birimler ile önceki bir plan
         /// maddesinin saldırısında olan birimler hariç; saldırı bitince yeniden sayılırlar).
         /// </summary>
-        public static List<Unit> CombatUnits(UnitType filter)
+        public static List<Unit> CombatUnits(UnitType filter) => CombatUnits(filter, includeBusyAttacking: false);
+
+        /// <summary><paramref name="includeBusyAttacking"/> = true: önceki plan maddesinin saldırısındakiler de sayılır.</summary>
+        public static List<Unit> CombatUnits(UnitType filter, bool includeBusyAttacking)
         {
             List<Unit> list = new List<Unit>();
             IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(ResourceManager.LocalPlayerActorNumber);
@@ -509,7 +526,7 @@ namespace RTS.AI
                 if (!AiPlanSchema.IsCombatUnit(u.Data.unitType) || u.Data.canGatherAndBuild) continue;
                 if (filter != UnitType.None && u.Data.unitType != filter) continue;
                 if (DefenseTower.FindTowerAssignedTo(u) != null) continue;
-                if (IsClaimed(u, UnitClaim.Attack)) continue;
+                if (!includeBusyAttacking && IsClaimed(u, UnitClaim.Attack)) continue;
                 list.Add(u);
             }
             return list;
@@ -583,6 +600,35 @@ namespace RTS.AI
                 list.Add(u);
             }
             return list;
+        }
+
+        /// <summary>
+        /// Boştaki işçiler + işi kendiliğinden bitecek işçiler (inşaat, tamir / yıkım, yangın söndürme, iyileşme). Toplama /
+        /// tarla / maden gibi süresiz işlerdeki işçiler sayılmaz: onlar beklemekle boşa çıkmaz.
+        /// </summary>
+        public static int CountWorkersFreeSoon()
+        {
+            int n = 0;
+            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(ResourceManager.LocalPlayerActorNumber);
+            for (int i = 0; i < units.Count; i++)
+            {
+                Unit u = units[i];
+                if (u == null || !u.IsAlive || u.Data == null) continue;
+                if (!(u.Data.canGatherAndBuild || u.Data.unitType == UnitType.Worker)) continue;
+                WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+                bool idle = u.State == UnitState.Idle && !u.IsHiddenInBuilding && (wg == null || !wg.IsFirefighting);
+                bool finiteJob = wg != null && (wg.ConstructionTarget != null || wg.IsDoingMaintenance || wg.IsFirefighting);
+                if (idle || finiteJob || UnitHealSeeker.IsUnitBusyHealing(u)) n++;
+            }
+            return n;
+        }
+
+        /// <summary>Bu türde inşa halinde (bitmemiş) kendi binamız var mı?</summary>
+        public static bool HasBuildingUnderConstruction(BuildingType type)
+        {
+            foreach (Building b in Building.GetBuildingsByOwner(ResourceManager.LocalPlayerActorNumber))
+                if (b != null && b.IsAlive && !b.IsConstructed && b.Data != null && b.Data.buildingType == type) return true;
+            return false;
         }
 
         /// <summary>Keşfedilmiş (Explored / Visible) ve tükenmemiş en yakın kaynak düğümü; yoksa null.</summary>

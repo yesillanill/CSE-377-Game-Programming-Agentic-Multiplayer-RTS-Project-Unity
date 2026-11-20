@@ -182,6 +182,74 @@ namespace RTS.Units
         public Building ConstructionTarget =>
             stage == GatherStage.MovingToBuildSite || stage == GatherStage.ConstructingBuilding ? targetBuildingToConstruct : null;
 
+        /// <summary>Yangın söndüren işçinin yangın bitince döneceği şantiye (yangınla uğraşmıyorsa null).</summary>
+        public Building ResumeConstructionAfterFire => IsFirefighting ? resumeConstructionAfterFire : null;
+
+        /// <summary>
+        /// Yarım kalan inşaata kendiliğinden gönderilebilecek BOŞTAKİ işçi mi? (Hiç işi yok, yürümüyor, yangın söndürmüyor,
+        /// binanın içinde değil, iyileşmeye gitmiyor / gitmesi gerekmiyor.)
+        /// </summary>
+        public bool IsIdleForAutoConstruction =>
+            unit != null && unit.IsAlive && unit.HasAuthority && unit.State == UnitState.Idle && stage == GatherStage.None &&
+            movement != null && !movement.IsMoving && !unit.IsHiddenInBuilding && !UnitHealSeeker.WantsToHeal(unit);
+
+        /// <summary>
+        /// Yarım kalan inşaat: şantiyeye gidecek / onu inşa eden hiçbir işçi yoksa (inşaatçı öldü, oyuncu işçiyi başka işe
+        /// verdi...) takımın binaya EN YAKIN boştaki TEK işçisi gönderilir. Yanan şantiye, yangın bitince oraya dönecek
+        /// işçisi olan şantiye ve (duvarlarda) yakında duvar ören işçi varken bir segment atlanır (o işçi zincirle gelir).
+        /// Gönderildiyse true. Binayı simüle eden client'ta Building tarafından çağrılır.
+        /// </summary>
+        /// <summary>Şantiyeye giden / onu inşa eden ya da yangın bitince ona dönecek bir işçi var mı?</summary>
+        public static bool HasBuilderOrWillReturn(Building site)
+        {
+            if (site == null) return false;
+            IReadOnlyList<Unit> own = Unit.GetUnitsByOwner(site.OwnerId);
+            for (int i = 0; i < own.Count; i++)
+            {
+                Unit u = own[i];
+                if (u == null || !u.IsAlive) continue;
+                WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+                if (wg != null && (wg.ConstructionTarget == site || wg.ResumeConstructionAfterFire == site)) return true;
+            }
+            return false;
+        }
+
+        public static bool TryResumeAbandonedConstruction(Building site)
+        {
+            if (site == null || !site.IsAlive || site.IsConstructed || site.IsOnFire || !site.HasAuthority) return false;
+
+            bool isWall = site.Data != null && site.Data.buildingType == BuildingType.Wall;
+            Vector2 sitePos = site.transform.position;
+            WorkerGatherer best = null;
+            float bestSq = float.MaxValue;
+            IReadOnlyList<Unit> own = Unit.GetUnitsByOwner(site.OwnerId);
+            for (int i = 0; i < own.Count; i++)
+            {
+                Unit u = own[i];
+                if (u == null || !u.IsAlive) continue;
+                WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+                if (wg == null) continue;
+
+                Building target = wg.ConstructionTarget;
+                if (target == site || wg.ResumeConstructionAfterFire == site) return false; // şantiyenin işçisi var
+                if (isWall && target != null && target.Data != null && target.Data.buildingType == BuildingType.Wall &&
+                    ((Vector2)target.transform.position - sitePos).sqrMagnitude <= WallChainRadius * WallChainRadius)
+                    return false; // yakındaki duvarı ören işçi bitirince bu segmente geçer
+
+                if (!wg.IsIdleForAutoConstruction) continue;
+                float sq = ((Vector2)u.transform.position - sitePos).sqrMagnitude;
+                if (sq < bestSq)
+                {
+                    bestSq = sq;
+                    best = wg;
+                }
+            }
+
+            if (best == null) return false;
+            best.StartBuilding(site);
+            return best.ConstructionTarget == site;
+        }
+
         /// <summary>Söndürmeye gittiği / söndürdüğü bina (yangınla uğraşmıyorsa null).</summary>
         public Building FirefightingTarget => IsFirefighting ? targetBurningBuilding : null;
 
