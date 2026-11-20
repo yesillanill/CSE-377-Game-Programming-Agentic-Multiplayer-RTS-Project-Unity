@@ -562,6 +562,8 @@ namespace RTS.Localization
             { "Not enough resources to repair! Required: {0} Wood, {1} Food, {2} Gold.", "Tamir için yeterli kaynak yok! Gerekli: {0} Odun, {1} Yiyecek, {2} Altın." },
             { "You can only repair your own buildings.", "Yalnızca kendi binalarını tamir edebilirsin." },
             { "No available Worker to repair.", "Tamir edecek uygun işçi yok." },
+            { "No available Worker to build.", "İnşa edecek boşta işçi yok." },
+            { "Combat units are busy with an earlier attack.", "Askerler önceki saldırıyla meşgul." },
             { "Not enough resources to repair!", "Tamir için yeterli kaynak yok!" },
             { "The worker could not start the repair.", "İşçi tamire başlayamadı." },
             { "You can only demolish your own buildings.", "Yalnızca kendi binalarını yıkabilirsin." },

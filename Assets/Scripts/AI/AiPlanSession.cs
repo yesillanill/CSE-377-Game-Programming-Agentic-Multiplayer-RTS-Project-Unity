@@ -359,8 +359,10 @@ namespace RTS.AI
             "Another research is already in progress",
             "Required building (",              // önceki maddede başlatılan bina tamamlanınca
             "Building construction is not finished yet",
-            "Not enough combat units",          // önceki maddede eğitilen birimler çıkınca
+            "Not enough combat units",          // önceki maddede eğitilen birimler çıkınca / önceki saldırı bitince
+            "Combat units are busy with an earlier attack", // MOVE_GROUP: önceki maddenin saldırısı bitince
             "At least one Worker must be selected to build",
+            "No available Worker to build",     // tüm işçiler önceki inşaatta: biri bitirip boşa çıkınca
             "No available Worker to repair",    // tamir / yıkım: bir işçi boşa çıkınca
             "No available Worker to demolish",
             "Empty the training queue first",   // yıkım: eğitim kuyruğu bitince

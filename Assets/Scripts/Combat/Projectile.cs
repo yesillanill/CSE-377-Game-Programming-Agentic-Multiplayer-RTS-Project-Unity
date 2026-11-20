@@ -252,7 +252,7 @@ namespace RTS.Combat
             }
         }
 
-        /// <summary>Editör kurulum aracı (RTSDefenseTowerSetupTools) prefab'ı oluştururken referansları ve ayarları bağlar.</summary>
+        /// <summary>Prefab kurulumunda referansları ve ayarları bağlar.</summary>
         public void SetupPrefab(
             ProjectileKind projectileKind,
             Transform bodyTransform,

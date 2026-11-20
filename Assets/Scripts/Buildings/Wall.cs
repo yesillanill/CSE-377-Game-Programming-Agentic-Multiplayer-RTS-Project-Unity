@@ -278,7 +278,7 @@ namespace RTS.Buildings
             if (sr != null && sr.gameObject.activeSelf != active) sr.gameObject.SetActive(active);
         }
 
-        /// <summary>Editör kurulum aracı (RTSWallSetupTools) prefab'ı oluştururken referansları ve kademe tablolarını bağlar.</summary>
+        /// <summary>Prefab kurulumunda referansları ve kademe tablolarını bağlar.</summary>
         public void SetupPrefabReferences(
             SpriteRenderer fillRenderer,
             SpriteRenderer top,

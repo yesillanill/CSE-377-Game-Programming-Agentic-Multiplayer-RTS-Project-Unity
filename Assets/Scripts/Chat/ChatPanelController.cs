@@ -15,7 +15,7 @@ namespace RTS.Chat
     /// Alt HUD'un en sağındaki sohbet paneli: iki sekme
     ///   1) Oyuncu - rakiple Photon üzerinden yazışma (<see cref="PlayerChatService"/>)
     ///   2) AI Komutan - AI Gateway → MCP → LLM ajanına soru; cevap, araç/kaynak günlüğü ve onay bekleyen ActionPlan kartı.
-    /// Panel ve tüm alt objeleri sahneye kayıtlıdır (Tools/RTS/Setup Chat Panel); çalışma zamanında yalnızca mesaj satırları
+    /// Panel ve tüm alt objeleri sahneye kayıtlıdır; çalışma zamanında yalnızca mesaj satırları
     /// ve plan kartları (içerik) prefab'dan oluşturulur.
     /// Kısayollar: Enter = yazmaya başla / gönder, Esc = yazmayı bırak, Tab (yazarken değil) = sekme değiştir.
     /// </summary>
@@ -97,7 +97,7 @@ namespace RTS.Chat
 
         // ------------------------------------------------------------------------------------- kurulum
 
-        /// <summary>Editör aracı (RTSChatSetupTools) sahneye kurduğu objeleri buraya bağlar.</summary>
+        /// <summary>Sahneye kayıtlı panel objelerini buraya bağlar.</summary>
         public void AssignReferences(Button playerTab, Button aiTab, Image aiDot,
             GameObject playerBadge, GameObject aiBadge, TMP_Text playerBadgeText, TMP_Text aiBadgeText,
             ScrollRect playerScroll, ScrollRect aiScroll, TMP_InputField inputField, Button send, TMP_Text sendText,
@@ -131,7 +131,7 @@ namespace RTS.Chat
             if (launcher == null) launcher = AiGatewayLauncher.Instance;
             if (playerLog == null || aiLog == null || input == null || messagePrefab == null)
             {
-                Debug.LogWarning("[ChatPanelController] Sohbet paneli referansları eksik. Tools/RTS/Setup Chat Panel aracını çalıştırın.");
+                Debug.LogWarning("[ChatPanelController] Sohbet paneli referansları eksik; Game sahnesindeki ChatPanel objesini ve Inspector referanslarını kontrol edin.");
                 enabled = false;
                 return;
             }

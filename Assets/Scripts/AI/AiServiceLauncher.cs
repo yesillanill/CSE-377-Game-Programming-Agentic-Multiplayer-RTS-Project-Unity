@@ -9,7 +9,7 @@ namespace RTS.AI
     /// <summary>
     /// AI servislerini (Laya'yı yükleyen Python gateway + AI Commander'ın Llama/Ollama sunucusu) oyun açılınca otomatik
     /// ayağa kaldıran kalıcı singleton (DontDestroyOnLoad). MainMenu sahnesinde "AI_ServiceLauncher" objesinde hazır bulunur
-    /// (Tools/RTS/Setup Vs AI Lobby UI kurar); Game sahnesi doğrudan açılırsa <see cref="EnsureInstance"/> ile oluşur.
+    /// ve Game sahnesinin kökünde de hazırdır (Game doğrudan açılırsa o kullanılır); sahnede yoksa <see cref="EnsureInstance"/> ile oluşur.
     ///
     ///  - Yapılandırma: StreamingAssets/ai_services.json (<see cref="AiServicesConfig"/>); yoksa varsayılanlar.
     ///  - Loglar: Application.persistentDataPath/Logs (ai_gateway.log, ollama.log).

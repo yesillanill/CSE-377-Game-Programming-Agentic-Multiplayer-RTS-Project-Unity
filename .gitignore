@@ -116,3 +116,25 @@ InitTestScene*.unity*
 # Photon AppId secret settings
 **/PhotonServerSettings.asset
 **/PhotonServerSettings.asset.meta
+
+# ---------------------------------------------------------------------------
+# Tests: kept locally only, not versioned (EditMode + PlayMode test scripts)
+# ---------------------------------------------------------------------------
+/[Aa]ssets/[Tt]ests/
+/[Aa]ssets/[Tt]ests.meta
+/[Tt]est[Rr]esults/
+TestResults*.xml
+*.trx
+
+# Editor-tool run-once request files (normally under Temp/, which is already ignored)
+*.request
+
+# IDE / OS junk
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local agent settings
+.claude/settings.local.json

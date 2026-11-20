@@ -8,7 +8,7 @@ namespace RTS.UI
     /// <summary>
     /// Çok oyunculu maçta bağlantı koptuğunda ekranı kaplayan geri sayım penceresi
     /// ("Ağa bağlanılmaya çalışılıyor... 10" / "Rakibin bağlantısı koptu... 10"). Oyun bu sırada duraklatılır.
-    /// Görünüm editörde HUD_Canvas altına kalıcı olarak yazılır (Tools ▸ RTS ▸ Apply UI Theme → RTSVsAiSetupTools.WireGameScene);
+    /// Görünüm editörde HUD_Canvas altına kalıcı olarak yazılır (sahne dosyasına kayıtlı);
     /// sahnede yoksa <see cref="FindOrBuild"/> aynı kurucuyla çalışma zamanında oluşturur.
     /// </summary>
     public class ConnectionLostOverlay : MonoBehaviour

@@ -54,6 +54,84 @@ namespace RTS.AI
         private static ActionResult Ok(string msg) => new ActionResult { Ok = true, Message = msg };
         private static ActionResult Fail(string msg) => new ActionResult { Ok = false, Message = msg };
 
+        // ------------------------------------------------------------------------------------------ plan maddeleri arası birim sahipliği
+        /// <summary>
+        /// Önceki bir plan maddesinin birime verdiği görev. Sonraki maddeler bu birimleri ÇEKMEZ (Attack) veya yalnızca son
+        /// çare olarak kullanır (Work): aksi halde ikinci madde birincinin birimlerini alıp birinci görevi yarım bırakırdı
+        /// (ör. ikinci ATTACK birinci saldırının askerlerini, MOVE_GROUP saldıran askerleri geri çekerdi).
+        /// </summary>
+        public enum UnitClaim { Attack, Work }
+
+        private static readonly Dictionary<Unit, UnitClaim> claims = new Dictionary<Unit, UnitClaim>();
+        private static readonly List<Unit> staleClaims = new List<Unit>();
+
+        private static void Claim(IEnumerable<Unit> units, UnitClaim kind)
+        {
+            staleClaims.Clear();
+            foreach (KeyValuePair<Unit, UnitClaim> kv in claims)
+                if (kv.Key == null || !kv.Key.IsAlive) staleClaims.Add(kv.Key);
+            for (int i = 0; i < staleClaims.Count; i++) claims.Remove(staleClaims[i]);
+
+            foreach (Unit u in units)
+                if (u != null) claims[u] = kind;
+        }
+
+        /// <summary>
+        /// Birim önceki bir plan maddesinin verdiği <paramref name="kind"/> görevini HÂLÂ yapıyor mu? Görev bittiyse (hedef
+        /// öldü → Idle, oyuncu başka emir verdi...) sahiplik kendiliğinden düşer ve birim yeniden kullanılabilir.
+        /// </summary>
+        public static bool IsClaimed(Unit u, UnitClaim kind)
+        {
+            if (u == null || !claims.TryGetValue(u, out UnitClaim k) || k != kind) return false;
+            if (!IsClaimStillActive(kind, u.IsAlive, u.State))
+            {
+                claims.Remove(u);
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>Sahiplik geçerli mi: saldırı görevi birim saldırırken, iş görevi (toplama / tarla) birim çalışırken sürer.</summary>
+        public static bool IsClaimStillActive(UnitClaim kind, bool alive, UnitState state)
+        {
+            if (!alive) return false;
+            return kind == UnitClaim.Attack ? state == UnitState.Attacking : state == UnitState.Gathering;
+        }
+
+        /// <summary>
+        /// İşçi seçim önceliği (küçük olan önce): 0 boştaki, 1 başka işteki (oyuncunun verdiği toplama vb.),
+        /// 2 önceki plan maddesinin işe gönderdiği işçi (yalnızca başka işçi yoksa alınır).
+        /// </summary>
+        public static int WorkerTier(bool idle, bool claimedByEarlierItem)
+        {
+            if (idle) return 0;
+            return claimedByEarlierItem ? 2 : 1;
+        }
+
+        /// <summary>Yeni bir inşaat / bakım işi için uygun işçi adayları (inşa eden, bakım yapan, yangın söndüren hariç).</summary>
+        private static List<Unit> FreeWorkers(int localId, bool excludeMining, out bool anyWorker)
+        {
+            anyWorker = false;
+            List<Unit> list = new List<Unit>();
+            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(localId);
+            for (int i = 0; i < units.Count; i++)
+            {
+                Unit u = units[i];
+                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || UnitHealSeeker.IsUnitBusyHealing(u) || u.Data == null) continue;
+                bool isWorker = u.Data.canGatherAndBuild || u.Data.unitType == UnitType.Worker;
+                if (!isWorker) continue;
+                anyWorker = true;
+                WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+                if (wg == null) continue;
+                if (!IsFreeForNewConstruction(wg.ConstructionTarget != null, wg.IsDoingMaintenance, wg.IsFirefighting)) continue;
+                if (excludeMining && wg.IsMining) continue;
+                list.Add(u);
+            }
+            return list;
+        }
+
+        private static int TierOf(Unit u) => WorkerTier(u.State == UnitState.Idle, IsClaimed(u, UnitClaim.Work));
+
         private static PlayerState CurrentState(int extraQueuedPop = 0)
         {
             return ResourceManager.Instance != null
@@ -145,8 +223,11 @@ namespace RTS.AI
             if (state.Wood < spec.WoodCost || state.Food < spec.FoodCost || state.Gold < spec.GoldCost)
                 return Fail($"Not enough resources to build! Required: {spec.WoodCost} Wood, {spec.FoodCost} Food, {spec.GoldCost} Gold.");
 
-            List<Unit> workers = PickWorkers(localId, 2);
-            if (workers.Count == 0) return Fail("At least one Worker must be selected to build.");
+            // İnşaat / bakım işindeki işçiler alınmaz (önceki BUILD maddesinin işçileri şantiyesinde kalır); hepsi meşgulse
+            // madde bekler ve bir işçi boşa çıkınca uygulanır
+            List<Unit> workers = PickWorkers(localId, 2, out bool anyWorker);
+            if (workers.Count == 0)
+                return Fail(anyWorker ? NoFreeBuilderMessage : "At least one Worker must be selected to build.");
 
             Building tc = null;
             IReadOnlyList<Building> own = Building.GetBuildingsByOwner(localId);
@@ -189,8 +270,9 @@ namespace RTS.AI
                         ValidationResult r = GameCommands.RequestPlaceFarm(cell);
                         if (!r.Ok) return Fail(r.Reason);
                         List<Unit> idle = IdleWorkers();
-                        if (idle.Count > 0 && farms.TryGetPlot(cell, out RTS.Farming.FarmPlot plot))
-                            GameCommands.RequestFarmWork(new List<Unit> { idle[0] }, plot);
+                        if (idle.Count > 0 && farms.TryGetPlot(cell, out RTS.Farming.FarmPlot plot) &&
+                            GameCommands.RequestFarmWork(new List<Unit> { idle[0] }, plot).Ok)
+                            Claim(new[] { idle[0] }, UnitClaim.Work);
                         return Ok($"Construction started: {RTS.Farming.FarmManager.FarmDisplayName}.");
                     }
                 }
@@ -198,22 +280,60 @@ namespace RTS.AI
             return Fail("No free place to build near your base.");
         }
 
-        private static List<Unit> PickWorkers(int localId, int max)
+        /// <summary>Tüm işçiler başka bir inşaat / bakım işindeyken BUILD maddesinin (geçici, bekleyen) ret nedeni.</summary>
+        public const string NoFreeBuilderMessage = "No available Worker to build.";
+
+        /// <summary>MOVE_GROUP'un tüm uygun askerleri önceki bir ATTACK maddesinin saldırısındayken (geçici, bekleyen) ret nedeni.</summary>
+        public const string UnitsBusyAttackingMessage = "Combat units are busy with an earlier attack.";
+
+        /// <summary>
+        /// İşçi yeni bir AI inşaatına alınabilir mi? Başka bir binayı inşa etmeye giden / inşa eden, tamir / yıkım yapan veya
+        /// yangın söndüren işçi alınmaz: aksi halde plandaki ikinci BUILD birincinin işçilerini çeker ve ilk şantiye
+        /// işçisiz yarım kalırdı. Toplayan işçiler alınabilir (oyuncunun inşa komutundaki gibi).
+        /// </summary>
+        public static bool IsFreeForNewConstruction(bool hasConstructionTarget, bool doingMaintenance, bool firefighting)
         {
-            List<Unit> idle = new List<Unit>();
-            List<Unit> busy = new List<Unit>();
-            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(localId);
-            for (int i = 0; i < units.Count; i++)
+            return !hasConstructionTarget && !doingMaintenance && !firefighting;
+        }
+
+        private static List<Unit> PickWorkers(int localId, int max, out bool anyWorker)
+        {
+            List<Unit> free = FreeWorkers(localId, false, out anyWorker);
+            // Öncelik: boştaki → oyuncunun işindeki → önceki plan maddesinin işe gönderdiği (sıra içinde liste sırası korunur)
+            List<Unit> picked = new List<Unit>(max);
+            for (int tier = 0; tier <= 2 && picked.Count < max; tier++)
             {
-                Unit u = units[i];
-                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || UnitHealSeeker.IsUnitBusyHealing(u) || u.Data == null) continue;
-                bool isWorker = u.Data.canGatherAndBuild || u.Data.unitType == UnitType.Worker;
-                if (!isWorker || WorkerGatherer.IsUnitFirefighting(u)) continue;
-                (u.State == UnitState.Idle ? idle : busy).Add(u);
+                for (int i = 0; i < free.Count && picked.Count < max; i++)
+                    if (TierOf(free[i]) == tier) picked.Add(free[i]);
             }
-            idle.AddRange(busy);
-            if (idle.Count > max) idle.RemoveRange(max, idle.Count - max);
-            return idle;
+            return picked;
+        }
+
+        /// <summary>
+        /// Tamir / yıkım işçisi: önceliği en yüksek kademedeki (<see cref="WorkerTier"/>) işçilerden binaya en yakını.
+        /// İnşaattaki, başka bakım işindeki, yangın söndüren ve madende çalışan işçiler alınmaz; uygun işçi yoksa null.
+        /// </summary>
+        private static Unit PickMaintenanceWorker(Building building)
+        {
+            List<Unit> free = FreeWorkers(ResourceManager.LocalPlayerActorNumber, true, out _);
+            Vector2 from = building.transform.position;
+            Unit best = null;
+            int bestTier = int.MaxValue;
+            float bestSq = float.MaxValue;
+            for (int i = 0; i < free.Count; i++)
+            {
+                Unit u = free[i];
+                if (!u.HasAuthority) continue;
+                int tier = TierOf(u);
+                float sq = ((Vector2)u.transform.position - from).sqrMagnitude;
+                if (tier < bestTier || (tier == bestTier && sq < bestSq))
+                {
+                    best = u;
+                    bestTier = tier;
+                    bestSq = sq;
+                }
+            }
+            return best;
         }
 
         /// <summary>Şehir merkezinin etrafında, 1 hücre boşluk bırakan ve validator'dan geçen en yakın yeri arar.</summary>
@@ -291,7 +411,7 @@ namespace RTS.AI
                 return null;
             }
 
-            if (GameCommands.PickMaintenanceWorker(best) == null)
+            if (PickMaintenanceWorker(best) == null)
             {
                 reason = job == BuildingMaintenanceJob.Repair ? "No available Worker to repair." : "No available Worker to demolish.";
                 return null;
@@ -305,9 +425,11 @@ namespace RTS.AI
             Building target = FindMaintenanceTarget(job, type, out string reason);
             if (target == null) return Fail(reason);
 
+            // İşçi burada seçilir ve komuta "seçili işçi" olarak verilir: GameCommands'ın kendi seçimi inşaattaki işçiyi alabilirdi
+            List<Unit> worker = new List<Unit> { PickMaintenanceWorker(target) };
             ValidationResult r = job == BuildingMaintenanceJob.Repair
-                ? GameCommands.RequestRepair(target)
-                : GameCommands.RequestDemolish(target);
+                ? GameCommands.RequestRepair(target, worker)
+                : GameCommands.RequestDemolish(target, worker);
             if (!r.Ok) return Fail(r.Reason);
             return Ok(job == BuildingMaintenanceJob.Repair ? $"Repair started: {type}." : $"Demolition started: {type}.");
         }
@@ -320,6 +442,7 @@ namespace RTS.AI
             if (filter == UnitType.Worker) return Fail("Workers are not moved by the AI Commander.");
 
             List<Unit> group = new List<Unit>();
+            int attacking = 0;
             IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(localId);
             for (int i = 0; i < units.Count; i++)
             {
@@ -328,9 +451,11 @@ namespace RTS.AI
                 if (u.Data.unitType == UnitType.Worker || u.Data.canGatherAndBuild) continue;
                 if (filter != UnitType.None && u.Data.unitType != filter) continue;
                 if (DefenseTower.FindTowerAssignedTo(u) != null) continue; // kule görevindeki askerler yerinde kalır
+                // Önceki maddenin saldırısındaki askerler saldırıdan çekilmez; saldırı bitince bu madde onları da taşır
+                if (IsClaimed(u, UnitClaim.Attack)) { attacking++; continue; }
                 group.Add(u);
             }
-            if (group.Count == 0) return Fail("No units selected to move.");
+            if (group.Count == 0) return Fail(attacking > 0 ? UnitsBusyAttackingMessage : "No units selected to move.");
 
             Vector2Int cell = ZoneCenterCell(zone);
             if (GridManager.Instance != null) cell = GridManager.Instance.GetNearestWalkable(cell);
@@ -364,10 +489,15 @@ namespace RTS.AI
             army.RemoveRange(count, army.Count - count);
 
             ValidationResult r = GameCommands.RequestAttack(army, target);
-            return r.Ok ? Ok($"{army.Count} units attacking {target.DisplayName} in {zone}.") : Fail(r.Reason);
+            if (!r.Ok) return Fail(r.Reason);
+            Claim(army, UnitClaim.Attack); // sonraki ATTACK / MOVE_GROUP maddeleri bu askerleri saldırıdan çekmez
+            return Ok($"{army.Count} units attacking {target.DisplayName} in {zone}.");
         }
 
-        /// <summary>Yerel oyuncunun kullanılabilir savaşçıları (işçi, binadaki ve kule görevindeki birimler hariç).</summary>
+        /// <summary>
+        /// Yerel oyuncunun kullanılabilir savaşçıları (işçi, binadaki ve kule görevindeki birimler ile önceki bir plan
+        /// maddesinin saldırısında olan birimler hariç; saldırı bitince yeniden sayılırlar).
+        /// </summary>
         public static List<Unit> CombatUnits(UnitType filter)
         {
             List<Unit> list = new List<Unit>();
@@ -379,6 +509,7 @@ namespace RTS.AI
                 if (!AiPlanSchema.IsCombatUnit(u.Data.unitType) || u.Data.canGatherAndBuild) continue;
                 if (filter != UnitType.None && u.Data.unitType != filter) continue;
                 if (DefenseTower.FindTowerAssignedTo(u) != null) continue;
+                if (IsClaimed(u, UnitClaim.Attack)) continue;
                 list.Add(u);
             }
             return list;
@@ -433,7 +564,9 @@ namespace RTS.AI
             if (node == null) return Fail($"No explored {type} source found.");
 
             ValidationResult r = GameCommands.RequestGather(idle, node);
-            return r.Ok ? Ok($"{idle.Count} workers gathering {type}.") : Fail(r.Reason);
+            if (!r.Ok) return Fail(r.Reason);
+            Claim(idle, UnitClaim.Work); // sonraki BUILD / tamir bu işçileri ancak başka işçi yoksa alır
+            return Ok($"{idle.Count} workers gathering {type}.");
         }
 
         /// <summary>Yerel oyuncunun boştaki işçileri (yangın söndüren / binadakiler hariç).</summary>

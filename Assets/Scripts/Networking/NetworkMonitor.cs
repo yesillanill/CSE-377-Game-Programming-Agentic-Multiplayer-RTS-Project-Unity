@@ -8,7 +8,9 @@ using UnityEngine.Networking;
 namespace RTS.Networking
 {
     /// <summary>
-    /// İnternet bağlantısının gelip gitmesini anlık yakalayan kalıcı servis (DontDestroyOnLoad, ilk sahne yüklenince kendiliğinden oluşur).
+    /// İnternet bağlantısının gelip gitmesini anlık yakalayan kalıcı servis (DontDestroyOnLoad). MainMenu ve Game sahnelerinin
+    /// kökünde "NetworkMonitor" objesi hazır bulunur; ilk kopya kalıcı olur, sonrakiler kendini siler.
+    /// Sahnede yoksa yedek olarak <see cref="EnsureInstance"/> çalışma zamanında oluşturur.
     /// Üç sinyal birleştirilir:
     ///  1) <see cref="Application.internetReachability"/>: ağ bağdaştırıcısı / Wi-Fi kapanınca aynı karede "yok" der.
     ///  2) Photon bağlıyken sunucudan gelen trafik: PUN saniyede bir ping atar; <see cref="PhotonSilenceSeconds"/> boyunca
@@ -44,12 +46,12 @@ namespace RTS.Networking
             EnsureInstance();
         }
 
+        public const string SceneObjectName = "NetworkMonitor";
+
         public static NetworkMonitor EnsureInstance()
         {
             if (Instance != null) return Instance;
-            GameObject go = new GameObject("NetworkMonitor");
-            DontDestroyOnLoad(go);
-            return go.AddComponent<NetworkMonitor>();
+            return new GameObject(SceneObjectName).AddComponent<NetworkMonitor>();
         }
 
         private void Awake()
@@ -60,6 +62,8 @@ namespace RTS.Networking
                 return;
             }
             Instance = this;
+            if (transform.parent != null) transform.SetParent(null, true);
+            DontDestroyOnLoad(gameObject);
             online = Application.internetReachability != NetworkReachability.NotReachable;
         }
 

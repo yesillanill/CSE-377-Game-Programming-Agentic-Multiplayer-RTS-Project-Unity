@@ -10,6 +10,9 @@ namespace RTS.Audio
     /// MainMenu (ana menü / lobi / oda) sahnesinde UI müziğini, Game sahnesinde ise odanın seçili
     /// moduna göre Medieval veya Sci-Fi müziğini çalar; parçalar arasında yumuşak geçiş (crossfade) yapar.
     /// Ses seviyesi ve açık/kapalı durumu PlayerPrefs'e kaydedilir.
+    /// MainMenu ve Game sahnelerinin kökünde "[MusicManager]" objesi (iki AudioSource + yedek AudioListener ile) hazır
+    /// bulunur (sahne dosyalarına kayıtlı). İlk yüklenen kopya
+    /// DontDestroyOnLoad olur, sonraki sahnelerdeki kopyalar kendini siler. Sahnede yoksa yedek olarak çalışma zamanında oluşur.
     /// </summary>
     public class MusicManager : MonoBehaviour
     {
@@ -48,28 +51,59 @@ namespace RTS.Audio
 
         public MusicTrack CurrentTrack { get; private set; } = MusicTrack.Menu;
 
-        private readonly AudioSource[] sources = new AudioSource[2];
+        public const string SceneObjectName = "[MusicManager]";
+
+        [Tooltip("Çapraz geçiş için iki kaynak (sahnede hazır; boşsa çalışma zamanında eklenir).")]
+        [SerializeField] private AudioSource[] sources = new AudioSource[2];
+        [Tooltip("Boşsa Resources/" + MusicLibrary.ResourcesPath + " yüklenir.")]
+        [SerializeField] private MusicLibrary library;
+        [Tooltip("Sahnede başka AudioListener yoksa açılan yedek listener (varsayılan kapalı).")]
+        [SerializeField] private AudioListener fallbackListener;
+
         private readonly float[] weights = new float[2];
         private int activeIndex;
-        private MusicLibrary library;
-        private AudioListener fallbackListener;
 
         private static float OutputVolume => MusicEnabled ? Mathf.Clamp01(Volume) * MaxOutputVolume : 0f;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-        private static void Bootstrap()
+        private static void LoadPrefsOnStartup()
         {
             LoadPrefs();
+        }
 
-            if (Instance != null)
+        /// <summary>Yedek: ilk sahnede hazır "[MusicManager]" yoksa (ör. test sahnesi) çalışma zamanında oluşturur.</summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        private static void EnsureInstanceFallback()
+        {
+            if (Instance != null) return;
+            new GameObject(SceneObjectName).AddComponent<MusicManager>();
+        }
+
+        /// <summary>Kaynak dizisinin geçerli olduğunu garanti eder (sahnede eksikse yedek olarak ekler).</summary>
+        public void EnsureAudioSources()
+        {
+            if (sources == null || sources.Length != 2) sources = new AudioSource[2];
+            AudioSource[] existing = GetComponents<AudioSource>();
+            for (int i = 0; i < sources.Length; i++)
             {
-                return;
+                if (sources[i] == null)
+                {
+                    sources[i] = i < existing.Length ? existing[i] : gameObject.AddComponent<AudioSource>();
+                }
+                AudioSource src = sources[i];
+                src.playOnAwake = false;
+                src.loop = true;
+                src.spatialBlend = 0f;      // 2D: kameranın konumundan bağımsız
+                src.priority = 0;           // Müzik diğer seslerce susturulmasın
+                src.ignoreListenerPause = true;
+                src.volume = 0f;
             }
 
-            GameObject go = new GameObject("[MusicManager]");
-            DontDestroyOnLoad(go);
-            go.AddComponent<MusicManager>();
+            if (fallbackListener == null) fallbackListener = GetComponent<AudioListener>();
+            if (fallbackListener == null) fallbackListener = gameObject.AddComponent<AudioListener>();
+            fallbackListener.enabled = false;
         }
+
 
         private static void LoadPrefs()
         {
@@ -113,20 +147,11 @@ namespace RTS.Audio
             }
 
             Instance = this;
+            if (transform.parent != null) transform.SetParent(null, true);
+            DontDestroyOnLoad(gameObject);
 
-            for (int i = 0; i < sources.Length; i++)
-            {
-                AudioSource src = gameObject.AddComponent<AudioSource>();
-                src.playOnAwake = false;
-                src.loop = true;
-                src.spatialBlend = 0f;      // 2D: kameranın konumundan bağımsız
-                src.priority = 0;           // Müzik diğer seslerce susturulmasın
-                src.ignoreListenerPause = true;
-                src.volume = 0f;
-                sources[i] = src;
-            }
-
-            library = UnityEngine.Resources.Load<MusicLibrary>(MusicLibrary.ResourcesPath);
+            EnsureAudioSources();
+            if (library == null) library = UnityEngine.Resources.Load<MusicLibrary>(MusicLibrary.ResourcesPath);
             SceneManager.sceneLoaded += OnSceneLoaded;
         }
 
@@ -247,11 +272,7 @@ namespace RTS.Audio
         /// </summary>
         private void EnsureAudioListener()
         {
-            if (fallbackListener == null)
-            {
-                fallbackListener = gameObject.AddComponent<AudioListener>();
-                fallbackListener.enabled = false;
-            }
+            if (fallbackListener == null) EnsureAudioSources();
 
             AudioListener[] listeners = FindObjectsByType<AudioListener>(FindObjectsInactive.Exclude);
             bool hasOther = false;

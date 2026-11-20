@@ -85,7 +85,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     [SerializeField] private TMP_Text roomCodeText;
 
     [Header("AI Plan Uygulama Ayarı (Bekleme Odası)")]
-    [Tooltip("RoomPanel'deki 'AI planlarını uygulamaya izin ver' toggle'ı (Tools/RTS/Setup AI Plan Approval kurar)")]
+    [Tooltip("RoomPanel'deki 'AI planlarını uygulamaya izin ver' toggle'ı (sahneye kayıtlı)")]
     [SerializeField] private Toggle aiExecToggle;
     [SerializeField] private TMP_Text aiExecLabel;
     [SerializeField] private TMP_Text aiExecHint;
@@ -307,7 +307,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks
     #region Oda Kodu ve Public / Private Yardımcıları
 
     /// <summary>
-    /// Sahne, editör aracıyla (Tools/RTS/Apply UI Theme To Scenes) henüz yeniden temalanmadıysa
+    /// Sahnede ilgili obje yoksa
     /// Public/Private açılır listesi, kodla katılma satırı ve oda kodu rozeti çalışma zamanında oluşturulur.
     /// </summary>
     private void EnsureRoomAccessUI()

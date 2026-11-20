@@ -91,7 +91,7 @@ namespace RTS.UI
 
         /// <summary>
         /// Üretilen doku/sprite/malzemeleri kalıcı asset'e çeviren çözümleyici.
-        /// Editör aracı (Tools/RTS/Apply UI Theme To Scenes) tarafından atanır; böylece sahneye kaydedilen
+        /// Editörde atanırsa üretilen görseller asset olarak yazılır; böylece sahneye kaydedilen
         /// arayüz, proje içindeki PNG/.mat dosyalarına referans verir.
         /// </summary>
         public interface IAssetResolver

@@ -8,7 +8,7 @@ namespace RTS.Units
 {
     /// <summary>
     /// Birimin sağlık merkezine (BuildingType.HealthCenter) kendiliğinden gidip iyileşmesini yönetir. Tüm birim
-    /// prefab'larında hazır bulunur (RTSHealthCenterSetupTools); yalnızca birimi simüle eden client'ta çalışır.
+    /// prefab'larında hazır bulunur; yalnızca birimi simüle eden client'ta çalışır.
     ///
     /// Kural (HealthCenterRules): canı %30'un ALTINA düşen ve o an aktif bir işle uğraşmayan (kaynak toplama, inşa,
     /// yangın söndürme, tarla / maden, savaş, kule görevi, yürüme emri) birim, kısa bir bekleme payından sonra kendi

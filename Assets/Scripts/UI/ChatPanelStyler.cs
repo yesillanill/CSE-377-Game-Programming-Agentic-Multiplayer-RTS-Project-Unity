@@ -7,8 +7,8 @@ namespace RTS.UI
 {
     /// <summary>
     /// Alt paneldeki sohbet alanının (ChatPanel) ve prefab şablonlarının (ChatMessage, AiPlanCard) görünümünü ve
-    /// obje yapısını kurar. HUDStyler.Apply üzerinden editör aracında (Tools/RTS/Setup Chat Panel veya
-    /// Apply UI Theme To Scenes) çalışır ve sahneye / prefab'a kaydedilir; oyun sırasında çağrılmaz.
+    /// obje yapısını kurar. HUDStyler.Apply üzerinden kurulan sonuç sahneye / prefab'a kaydedilmiştir;
+    /// oyun sırasında yalnızca isim sabitleri ve yedek kurulum için kullanılır.
     /// Tüm metotlar idempotenttir: tekrar çalıştırıldığında mevcut objeleri günceller.
     /// </summary>
     public static class ChatPanelStyler

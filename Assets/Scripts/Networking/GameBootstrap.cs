@@ -244,7 +244,7 @@ namespace RTS.Networking
                 RTS.Bot.BotController bot = FindAnyObjectByType<RTS.Bot.BotController>();
                 if (bot == null)
                 {
-                    Debug.LogWarning("[GameBootstrap] Sahnede BotController yok (Tools/RTS/Setup Vs AI Lobby UI); çalışma zamanında ekleniyor.");
+                    Debug.LogWarning("[GameBootstrap] Sahnede BotController (VsAI_Systems) yok; çalışma zamanında ekleniyor.");
                     bot = new GameObject("VsAI_Systems").AddComponent<RTS.Bot.BotController>();
                 }
                 bot.BeginMatch(TeamContext.BotTeam);

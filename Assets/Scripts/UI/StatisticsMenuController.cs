@@ -10,7 +10,7 @@ namespace RTS.UI
     /// <summary>
     /// Ana menüdeki Statistics penceresini yönetir: açma/kapama, değerleri <see cref="PlayerStats"/>'tan doldurma
     /// ve iki adımlı onayla istatistikleri sıfırlama. Pencerenin görünümü sahneye kayıtlıdır
-    /// (Tools/RTS/Apply UI Theme To Scenes); bu sınıf yalnızca veriyi yazar.
+    /// (sahneye kayıtlı); bu sınıf yalnızca veriyi yazar.
     /// </summary>
     public class StatisticsMenuController : MonoBehaviour
     {

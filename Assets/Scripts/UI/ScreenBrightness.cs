@@ -8,6 +8,8 @@ namespace RTS.UI
     /// Oyunun genel parlaklığını ayarlar. Tüm sahnelerin (UI dahil) üstünde duran, raycast almayan
     /// tam ekran bir katman, arkadaki görüntüyü parlaklık katsayısıyla çarpar.
     /// Değer PlayerPrefs'e kaydedilir ve sahneler arasında korunur.
+    /// MainMenu ve Game sahnelerinin kökünde "[ScreenBrightness]" (Canvas + "BrightnessOverlay" Image) hazır bulunur
+    /// (sahne dosyalarına kayıtlı); ilk kopya DontDestroyOnLoad olur. Sahnede yoksa yedek olarak çalışma zamanında oluşur.
     /// </summary>
     public class ScreenBrightness : MonoBehaviour
     {
@@ -17,7 +19,9 @@ namespace RTS.UI
         public const float DefaultBrightness = 1f;
 
         private const string ShaderResourcePath = "Shaders/BrightnessOverlay";
-        private const int OverlaySortingOrder = 32760;
+        public const int OverlaySortingOrder = 32760;
+        public const string SceneObjectName = "[ScreenBrightness]";
+        public const string OverlayObjectName = "BrightnessOverlay";
 
         private static ScreenBrightness instance;
 
@@ -26,20 +30,57 @@ namespace RTS.UI
 
         public static event Action BrightnessChanged;
 
-        private Image overlay;
+        [SerializeField] private Image overlay;
         private Material overlayMaterial;
         private bool usesShader;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-        private static void Bootstrap()
+        private static void LoadPrefsOnStartup()
         {
             Brightness = Mathf.Clamp(PlayerPrefs.GetFloat(BrightnessPrefKey, DefaultBrightness), MinBrightness, MaxBrightness);
+        }
 
+        /// <summary>Yedek: ilk sahnede hazır "[ScreenBrightness]" yoksa çalışma zamanında oluşturur.</summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        private static void EnsureInstanceFallback()
+        {
             if (instance != null) return;
+            new GameObject(SceneObjectName).AddComponent<ScreenBrightness>();
+        }
 
-            GameObject go = new GameObject("[ScreenBrightness]");
-            DontDestroyOnLoad(go);
-            go.AddComponent<ScreenBrightness>();
+        /// <summary>
+        /// Tam ekran katmanın hiyerarşisini (Canvas + BrightnessOverlay Image) garanti eder; mevcutsa yeniden kullanır.
+        /// Editör kurulum aracı sahneye yazmak için de çağırır.
+        /// </summary>
+        public void EnsureHierarchy()
+        {
+            Canvas canvas = GetComponent<Canvas>();
+            if (canvas == null) canvas = gameObject.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = OverlaySortingOrder;
+            canvas.overrideSorting = true;
+
+            if (overlay == null)
+            {
+                Transform existing = transform.Find(OverlayObjectName);
+                if (existing != null) overlay = existing.GetComponent<Image>();
+            }
+            if (overlay == null)
+            {
+                GameObject overlayGo = new GameObject(OverlayObjectName, typeof(RectTransform));
+                overlayGo.layer = gameObject.layer;
+                overlayGo.transform.SetParent(transform, false);
+                overlay = overlayGo.AddComponent<Image>();
+            }
+
+            RectTransform rt = overlay.rectTransform;
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+            overlay.raycastTarget = false;
+            overlay.color = Color.white;
+            overlay.enabled = false; // nötr parlaklıkta kapalı; Apply() açar
         }
 
         public static void SetBrightness(float value)
@@ -65,22 +106,10 @@ namespace RTS.UI
                 return;
             }
             instance = this;
+            if (transform.parent != null) transform.SetParent(null, true);
+            DontDestroyOnLoad(gameObject);
 
-            Canvas canvas = gameObject.AddComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = OverlaySortingOrder;
-            canvas.overrideSorting = true;
-
-            GameObject overlayGo = new GameObject("BrightnessOverlay", typeof(RectTransform));
-            overlayGo.transform.SetParent(transform, false);
-            RectTransform rt = (RectTransform)overlayGo.transform;
-            rt.anchorMin = Vector2.zero;
-            rt.anchorMax = Vector2.one;
-            rt.offsetMin = Vector2.zero;
-            rt.offsetMax = Vector2.zero;
-
-            overlay = overlayGo.AddComponent<Image>();
-            overlay.raycastTarget = false;
+            EnsureHierarchy();
 
             Shader shader = UnityEngine.Resources.Load<Shader>(ShaderResourcePath);
             usesShader = shader != null && shader.isSupported;

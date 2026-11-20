@@ -6,7 +6,7 @@ namespace RTS.Localization
     /// <summary>
     /// Sahnede sabit duran (kodla değiştirilmeyen) bir TextMeshPro metnini etkin dile çevirir.
     /// <see cref="key"/> metnin İngilizce halidir; dil değiştiğinde metin anında güncellenir.
-    /// Editör aracı (Tools/RTS/Apply UI Theme To Scenes) bu bileşeni sahnedeki metinlere kalıcı olarak ekler.
+    /// Bu bileşen sahnedeki metinlere kalıcı olarak eklenmiştir.
     /// <para>
     /// Güvenlik: Metin kod tarafından başka bir şeye çevrildiyse (ör. "Waiting... (1/2)") bileşen ona dokunmaz;
     /// yalnızca metin hâlâ anahtarın bir dildeki karşılığını gösteriyorsa günceller.

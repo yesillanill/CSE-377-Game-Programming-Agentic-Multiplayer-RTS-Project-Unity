@@ -6,8 +6,8 @@ namespace RTS.UI
     /// <summary>
     /// HUD panel renginin TEK kaynağı (Assets/Resources/HudStyle.asset). Sohbet sekme butonlarının (AI / Oyuncu) zemini,
     /// hover / basılı / pasif tonları ve pasif ikon opaklığı buradan türetilir; rengi değiştirmek için yalnızca bu
-    /// asset'i düzenlemek yeterlidir. Asset ilk kez Tools/RTS/Fix Chat Tab Buttons ile oluşturulurken renk, alt HUD
-    /// panelinin (BottomPanel) gerçekte görünen arka plan renginden okunur.
+    /// asset'i düzenlemek yeterlidir. Renk ilk oluşturulurken alt HUD
+    /// panelinin (BottomPanel) gerçekte görünen arka plan renginden okunmuştur.
     /// </summary>
     [CreateAssetMenu(fileName = "HudStyle", menuName = "RTS/HUD Style")]
     public class HudStyle : ScriptableObject
@@ -18,7 +18,7 @@ namespace RTS.UI
                  "sekme butonlarının normal zemini.")]
         public Color panelColor = new Color(0.09f, 0.11f, 0.15f, 1f);
 
-        [Tooltip("Açıkken Tools/RTS menüleri rengi her çalıştırmada HUD panelinden yeniden okur. " +
+        [Tooltip("Açıkken renk HUD panelinden yeniden okunur (eski kurulum araçları kullanıyordu). " +
                  "Rengi elle sabitlemek için kapatın.")]
         public bool autoSampleFromHud = true;
 

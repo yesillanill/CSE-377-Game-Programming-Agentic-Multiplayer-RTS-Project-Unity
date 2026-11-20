@@ -9,7 +9,7 @@ using Debug = UnityEngine.Debug;
 namespace RTS.Bot
 {
     /// <summary>
-    /// VsAI rakip botunun orkestratörü (Game sahnesinde "VsAI_Systems" objesi; Tools/RTS/Setup Vs AI Lobby UI kurar).
+    /// VsAI rakip botunun orkestratörü (Game sahnesinde hazır "VsAI_Systems" objesi).
     /// Normal (çok oyunculu) maçta hiçbir şey yapmaz: GameBootstrap yalnızca VsAI maçında <see cref="BeginMatch"/> çağırır.
     ///
     /// İki katman:

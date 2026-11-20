@@ -796,7 +796,7 @@ namespace RTS.Buildings
             return pv != null ? pv.GetComponent<Unit>() : null;
         }
 
-        /// <summary>Editör kurulum aracı (RTSDefenseTowerSetupTools) prefab'ı oluştururken alt obje referanslarını bağlar.</summary>
+        /// <summary>Prefab kurulumunda alt obje referanslarını bağlar.</summary>
         public void SetupPrefabReferences(
             SpriteRenderer medievalSoldierRenderer,
             Transform medievalMuzzlePoint,

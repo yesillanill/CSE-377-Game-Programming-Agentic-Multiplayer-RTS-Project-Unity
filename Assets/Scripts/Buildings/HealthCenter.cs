@@ -348,7 +348,7 @@ namespace RTS.Buildings
             }
         }
 
-        /// <summary>Editör kurulum aracı (RTSHealthCenterSetupTools) prefab'ı oluştururken alt obje referansını bağlar.</summary>
+        /// <summary>Prefab kurulumunda alt obje referansını bağlar.</summary>
         public void SetupPrefabReferences(TextMeshPro indicator)
         {
             healingIndicator = indicator;

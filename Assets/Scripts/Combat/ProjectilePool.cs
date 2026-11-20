@@ -6,7 +6,7 @@ namespace RTS.Combat
 {
     /// <summary>
     /// Ok ve roket mermilerinin havuzu. Game sahnesinde yalnızca prefab referanslarını tutan boş bir obje olarak bulunur
-    /// (RTSDefenseTowerSetupTools kurar). Mermiler sahneye önceden konmaz: bir türden boşta mermi yoksa ilk atışta
+    /// (sahneye kayıtlı). Mermiler sahneye önceden konmaz: bir türden boşta mermi yoksa ilk atışta
     /// prefab'dan çalışma zamanında oluşturulur, uçuşu bitince kapatılıp sonraki atışlarda yeniden kullanılır.
     /// Mermiler yalnızca görseldir; hasarı, saldıranın client'ında çarpma geri çağrısı uygular.
     /// </summary>
@@ -133,12 +133,12 @@ namespace RTS.Combat
         {
             if (Instance != null) return Instance;
 
-            // Güvenlik ağı: Game sahnesine havuz eklenmemişse (Tools/RTS/Setup Defense Towers çalıştırılmamış) boş bir havuz açılır.
+            // Güvenlik ağı: Game sahnesine havuz eklenmemişse boş bir havuz açılır.
             if (!warnedMissingPool)
             {
                 warnedMissingPool = true;
                 Debug.LogWarning("[ProjectilePool] Sahnede ProjectilePool bulunamadı; geçici havuz oluşturuluyor. " +
-                                 "Tools/RTS/Setup Defense Towers ile sahneye hazır havuz ekleyin.");
+                                 "Game sahnesine ProjectilePool objesi ekleyin.");
             }
 
             GameObject go = new GameObject("ProjectilePool (Runtime)");

@@ -370,7 +370,7 @@ namespace RTS.Buildings
             popupRoutine = null;
         }
 
-        /// <summary>Editör kurulum aracı (RTSMineSetupTools) prefab'ı oluştururken alt obje referanslarını bağlar.</summary>
+        /// <summary>Prefab kurulumunda alt obje referanslarını bağlar.</summary>
         public void SetupPrefabReferences(SpriteRenderer indicator, TextMeshPro popup)
         {
             workingIndicator = indicator;

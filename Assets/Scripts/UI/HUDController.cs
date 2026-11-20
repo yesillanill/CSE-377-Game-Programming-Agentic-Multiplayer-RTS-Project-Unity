@@ -80,7 +80,7 @@ namespace RTS.UI
         {
             Instance = this;
 
-            // Görünüm sahneye kaydedilidir (Tools/RTS/Apply UI Theme To Scenes); burada sadece referanslar bağlanır.
+            // Görünüm sahneye kaydedilidir; burada sadece referanslar bağlanır.
             AutoBindHUDByNames();
         }
 

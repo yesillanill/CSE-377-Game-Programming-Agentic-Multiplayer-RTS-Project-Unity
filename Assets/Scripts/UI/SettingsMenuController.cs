@@ -384,10 +384,10 @@ namespace RTS.UI
                 && FindDeepChild(root, MainMenuStyler.LanguageTurkishButtonName) != null;
             if (hasControls) return;
 
-            // Sahne, dil seçimi eklenmeden önce kaydedildiyse (editör aracı henüz çalıştırılmadıysa) yedek olarak
+            // Sahne, dil seçimi eklenmeden önce kaydedildiyse yedek olarak
             // çalışma zamanında kurulur. Normalde bu kontroller sahnede hazır bulunur.
             Debug.LogWarning("[SettingsMenuController] SettingsPanel sahnede eksik kontrollerle kayıtlı; çalışma zamanında tamamlanıyor. " +
-                             "Kalıcı hale getirmek için Tools/RTS/Apply UI Theme To Scenes çalıştırın.");
+                             "Kalıcı hale getirmek için kontrolleri sahneye ekleyip kaydedin.");
 
             TMP_Text anyText = root.GetComponentInChildren<TMP_Text>(true);
             TMP_FontAsset font = anyText != null ? anyText.font : TMP_Settings.defaultFontAsset;

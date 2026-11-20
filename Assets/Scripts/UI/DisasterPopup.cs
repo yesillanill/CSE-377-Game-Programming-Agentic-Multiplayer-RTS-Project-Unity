@@ -15,7 +15,8 @@ namespace RTS.UI
     /// - Felaket sürdüğü sürece kapatılamaz (kapatma butonu gizlidir).
     /// - Felaket bittikten sonra belirtilen süre (3 sn) içinde kendiliğinden kapanır.
     /// - Çerçeve rengi: yangında kırmızı, salgında koyu yeşil.
-    /// Çalışma zamanında HUD_Canvas altında oluşturulur; sahneye kayıt gerektirmez.
+    /// Game sahnesinde HUD_Canvas altında "DisasterPopup_Fire" / "DisasterPopup_Plague" olarak (kapalı) hazır bulunur
+    /// (<see cref="BuildInScene"/> ile kurulup sahneye kaydedildi); sahnede yoksa yedek olarak çalışma zamanında oluşturulur.
     /// </summary>
     public class DisasterPopup : MonoBehaviour
     {
@@ -33,16 +34,19 @@ namespace RTS.UI
         private const float FadeSpeed = 6f;
         private const float SlideSpeed = 12f;
 
-        private RectTransform rootRect;
-        private CanvasGroup canvasGroup;
-        private Image borderImage;
-        private Image glowImage;
-        private Image iconImage;
-        private TextMeshProUGUI titleText;
-        private TextMeshProUGUI statusText;
-        private RectTransform progressTrack;
-        private Image progressFill;
-        private Button closeButton;
+        [SerializeField] private DisasterType popupType = DisasterType.Fire;
+        [SerializeField] private RectTransform rootRect;
+        [SerializeField] private CanvasGroup canvasGroup;
+        [SerializeField] private Image borderImage;
+        [SerializeField] private Image glowImage;
+        [SerializeField] private Image iconImage;
+        [SerializeField] private TextMeshProUGUI titleText;
+        [SerializeField] private TextMeshProUGUI statusText;
+        [SerializeField] private RectTransform progressTrack;
+        [SerializeField] private Image progressFill;
+        [SerializeField] private Button closeButton;
+
+        private bool runtimeAttached;
 
         private static float topOffset = 68f;
         private bool isShowing;
@@ -70,6 +74,9 @@ namespace RTS.UI
             return instances.TryGetValue(type, out DisasterPopup popup) && popup != null ? popup : null;
         }
 
+        /// <summary>Sahnedeki (HUD_Canvas altındaki) popup objesinin adı.</summary>
+        public static string ObjectNameFor(DisasterType type) => $"DisasterPopup_{type}";
+
         public static DisasterPopup GetOrCreate(DisasterType type)
         {
             DisasterPopup existing = Get(type);
@@ -87,15 +94,70 @@ namespace RTS.UI
                 return null;
             }
 
-            GameObject go = new GameObject($"DisasterPopup_{type}", typeof(RectTransform), typeof(CanvasGroup));
-            go.layer = canvasGo.layer;
-            go.transform.SetParent(canvasGo.transform, false);
-            DisasterPopup popup = go.AddComponent<DisasterPopup>();
-            popup.currentType = type;
-            popup.currentColor = type == DisasterType.Fire ? FireBorderColor : PlagueBorderColor;
-            popup.Build(canvasGo.transform);
+            // Sahnede hazır (kapalı) popup varsa onu kullan; yoksa / eksikse yedek olarak kur
+            Transform baked = UIStyler.FindDeep(canvasGo.transform, ObjectNameFor(type));
+            DisasterPopup popup = baked != null ? baked.GetComponent<DisasterPopup>() : null;
+            if (popup == null || popup.closeButton == null || popup.canvasGroup == null)
+            {
+                Debug.LogWarning($"[DisasterPopup] '{ObjectNameFor(type)}' sahnede hazır değil; çalışma zamanında kuruluyor.");
+                popup = BuildInScene(canvasGo.transform, type);
+            }
+
+            popup.AttachRuntime(canvasGo.transform);
             instances[type] = popup;
             return popup;
+        }
+
+        /// <summary>
+        /// Popup hiyerarşisini HUD kökü altında kurar / günceller (idempotent) ve kapalı bırakır.
+        /// Editör kurulum aracı sahneye yazmak için çağırır; sahnede yoksa çalışma zamanı yedeği de kullanır.
+        /// </summary>
+        public static DisasterPopup BuildInScene(Transform canvasRoot, DisasterType type)
+        {
+            string objectName = ObjectNameFor(type);
+            Transform existing = UIStyler.FindDeep(canvasRoot, objectName);
+            GameObject go = existing != null ? existing.gameObject : new GameObject(objectName, typeof(RectTransform));
+            if (existing == null)
+            {
+                go.layer = canvasRoot.gameObject.layer;
+                go.transform.SetParent(canvasRoot, false);
+            }
+            UIStyler.GetOrAdd<CanvasGroup>(go);
+            DisasterPopup popup = UIStyler.GetOrAdd<DisasterPopup>(go);
+            popup.popupType = type;
+            popup.Build(canvasRoot);
+            return popup;
+        }
+
+        /// <summary>Çalışma zamanı bağları: tür rengi, top-bar ofseti, uyarı bildirimi ve kapatma butonu dinleyicisi.</summary>
+        private void AttachRuntime(Transform canvasRoot)
+        {
+            currentType = popupType;
+            currentColor = popupType == DisasterType.Fire ? FireBorderColor : PlagueBorderColor;
+            if (runtimeAttached) return;
+            runtimeAttached = true;
+
+            if (rootRect == null) rootRect = (RectTransform)transform;
+            if (canvasGroup == null) canvasGroup = GetComponent<CanvasGroup>();
+
+            Transform topBar = UIStyler.FindDeep(canvasRoot, "TopBar");
+            if (topBar is RectTransform topRt)
+            {
+                float h = topRt.rect.height > 1f ? topRt.rect.height : topRt.sizeDelta.y;
+                if (h > 1f) topOffset = h + GapBelowTopBar;
+            }
+
+            if (toastRect == null)
+            {
+                toastRect = UIStyler.FindDeep(canvasRoot, "WarningToastText") as RectTransform;
+                toastShifted = false;
+            }
+
+            if (closeButton != null)
+            {
+                closeButton.onClick.RemoveListener(HideImmediate);
+                closeButton.onClick.AddListener(HideImmediate);
+            }
         }
 
         /// <summary>Maç bittiğinde tüm popup'ları (felaket sürse bile) anında kapatır.</summary>
@@ -165,12 +227,6 @@ namespace RTS.UI
             UIStyler.Place(rootRect, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -topOffset),
                 new Vector2(PopupWidth, PopupHeight));
 
-            if (toastRect == null)
-            {
-                toastRect = UIStyler.FindDeep(canvasRoot, "WarningToastText") as RectTransform;
-                toastShifted = false;
-            }
-
             TMP_FontAsset font = null;
             TMP_Text anyText = canvasRoot.GetComponentInChildren<TMP_Text>(true);
             if (anyText != null) font = anyText.font;
@@ -185,7 +241,8 @@ namespace RTS.UI
             UIStyler.Stretch(bg.rectTransform);
 
             // Renkli çerçeve
-            borderImage = UIStyler.EnsureImage(rootRect, "Border", UITheme.RoundedOutline(UIStyler.RadiusMedium, 3f), FireBorderColor);
+            Color typeColor = popupType == DisasterType.Fire ? FireBorderColor : PlagueBorderColor;
+            borderImage = UIStyler.EnsureImage(rootRect, "Border", UITheme.RoundedOutline(UIStyler.RadiusMedium, 3f), typeColor);
             UIStyler.Stretch(borderImage.rectTransform);
 
             // İkon
@@ -230,7 +287,7 @@ namespace RTS.UI
             progressTrack.offsetMin = new Vector2(textLeft, 14f);
             progressTrack.offsetMax = new Vector2(-textRight, 20f);
 
-            progressFill = UIStyler.EnsureImage(progressTrack, "Fill", UITheme.Rounded(3), FireBorderColor);
+            progressFill = UIStyler.EnsureImage(progressTrack, "Fill", UITheme.Rounded(3), typeColor);
             RectTransform frt = progressFill.rectTransform;
             frt.anchorMin = new Vector2(0f, 0f);
             frt.anchorMax = new Vector2(0f, 1f);
@@ -243,8 +300,7 @@ namespace RTS.UI
                 UITheme.WithAlpha(UITheme.SurfaceRaised, 0.95f), raycast: true);
             UIStyler.Place(closeImg.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-10f, -10f), new Vector2(26f, 26f));
             closeButton = UIStyler.GetOrAdd<Button>(closeImg.gameObject);
-            closeButton.targetGraphic = closeImg;
-            closeButton.onClick.AddListener(HideImmediate);
+            closeButton.targetGraphic = closeImg;  // tıklama dinleyicisi AttachRuntime'da eklenir
             TextMeshProUGUI closeLabel = UIStyler.EnsureText(closeImg.rectTransform, "Label", "X", 14f, UITheme.TextSecondary,
                 FontStyles.Bold, TextAlignmentOptions.Center, font);
             UIStyler.Stretch(closeLabel.rectTransform);
