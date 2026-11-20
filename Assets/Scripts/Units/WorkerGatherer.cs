@@ -278,7 +278,10 @@ namespace RTS.Units
 
                 // Oyuncu işçiyi bir kaynağın yanına yürüttüğünde (veya işçi kaynağın dibinde Idle kaldığında)
                 // otomatik olarak o kaynağı toplamaya başla; yakında kaynak yoksa boş tarlaya ekim / olgun buğday hasadı yap
-                if (unit.State == UnitState.Idle && !movement.IsMoving)
+                // Canı eşiğin altındaki boştaki işçi, kendisini kabul edecek bir sağlık merkezi varsa kendiliğinden yeni iş
+                // almaz: aksi halde UnitHealSeeker'ın boşta bekleme süresi dolmadan yakındaki kaynağa geri dönüyor ve
+                // "boştaki yaralı birim merkeze gider" kuralı hiç işlemiyordu. Merkez yoksa / doluysa çalışmaya devam eder.
+                if (unit.State == UnitState.Idle && !movement.IsMoving && !UnitHealSeeker.WantsToHeal(unit))
                 {
                     idleTimeForAutoFarm += Time.deltaTime;
                     autoGatherCheckTimer -= Time.deltaTime;

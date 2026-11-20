@@ -78,6 +78,11 @@ namespace RTS.Bot
             scanner.Subscribe(); // yalnızca botun kendi felaket / bina kaybı olayları
             rules = new BotRuleLayer(team, scanner) { Config = config };
             running = true;
+            if (!isActiveAndEnabled)
+            {
+                scanner.Unsubscribe(); // devre dışıyken başlatıldı: abonelik ve döngüler OnEnable'da kurulur
+                return;
+            }
             GameCommands.OnTeamActionRejected += HandleRejected;
 
             StartCoroutine(RuleLoop());
@@ -85,10 +90,26 @@ namespace RTS.Bot
             Debug.Log($"[Bot] VsAI botu başladı (takım {team}, karar aralığı {decisionInterval:0.0} sn, zaman aşımı {requestTimeout:0.0} sn).");
         }
 
+        /// <summary>
+        /// Bileşen devre dışı bırakılınca bot GERÇEKTEN durur: Unity, MonoBehaviour devre dışıyken coroutine'leri durdurmaz;
+        /// önceden "kapalı" bot, olay abonelikleri kaldırılmış halde komut vermeye devam ediyordu. Yeniden etkinleşince
+        /// (maç sürüyorsa) abonelikler ve döngüler kaldığı yerden başlar.
+        /// </summary>
+        private void OnEnable()
+        {
+            if (!running) return; // BeginMatch henüz çağrılmadı: abonelik ve döngüler orada başlar
+            GameCommands.OnTeamActionRejected += HandleRejected;
+            scanner?.Subscribe();
+            StartCoroutine(RuleLoop());
+            StartCoroutine(DecisionLoop());
+        }
+
         private void OnDisable()
         {
             GameCommands.OnTeamActionRejected -= HandleRejected;
             scanner?.Unsubscribe();
+            StopAllCoroutines();
+            requestInFlight = false; // bekleyen /bot/decide yanıtı gelirse yalnızca son kararı günceller
         }
 
         private void HandleRejected(int rejectedTeam, string reason)

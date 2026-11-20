@@ -34,6 +34,8 @@ namespace RTS.AI
         private readonly List<Entry> entries = new List<Entry>(Capacity);
         private readonly Dictionary<string, float> throttle = new Dictionary<string, float>();
         private readonly HashSet<Unit> trackedOwnUnits = new HashSet<Unit>();
+        // Unit.OnDamaged her can senkronunda (iyileşme dahil) tetiklenir; UNDER_ATTACK yalnızca can AZALDIĞINDA kaydedilir
+        private readonly Dictionary<Unit, int> lastOwnHealth = new Dictionary<Unit, int>();
         private readonly HashSet<string> lastVisibleEnemyKeys = new HashSet<string>();
 
         private void Awake()
@@ -84,6 +86,7 @@ namespace RTS.AI
                 if (u != null) u.OnDamaged -= HandleOwnUnitDamaged;
             }
             trackedOwnUnits.Clear();
+            lastOwnHealth.Clear();
         }
 
         private void OnDestroy()
@@ -153,11 +156,27 @@ namespace RTS.AI
         private void HandleOwnUnitDamaged(Unit u)
         {
             if (u == null) return;
+            if (!IsAttackDamage(u)) return;
             string region = AiSnapshotBuilder.RegionOf(u.GridCell);
             if (!Throttled("attack:" + region, AttackThrottleSeconds))
             {
                 Record("UNDER_ATTACK", UnitTypeName(u), region);
             }
+        }
+
+        /// <summary>
+        /// Can senkronu gerçek bir hasar mı? Can önceki değerden (ilk kayıtta azami candan) DÜŞMÜŞ olmalı. Sağlık merkezindeki
+        /// iyileşme (can artışı) ve salgının öldürmesi (DISASTER olarak ayrıca kaydedilir) saldırı sayılmaz.
+        /// </summary>
+        private bool IsAttackDamage(Unit u)
+        {
+            int previous = lastOwnHealth.TryGetValue(u, out int p) ? p : u.MaxHealth;
+            int current = u.CurrentHealth;
+            lastOwnHealth[u] = current;
+            if (current >= previous) return false;
+            if (current <= 0 && RTS.Disasters.DisasterManager.Instance != null &&
+                RTS.Disasters.DisasterManager.Instance.IsPlagueActiveFor(ResourceManager.LocalPlayerActorNumber)) return false;
+            return true;
         }
 
         private void HandleUnitDied(Unit u)
@@ -167,6 +186,7 @@ namespace RTS.AI
             {
                 u.OnDamaged -= HandleOwnUnitDamaged;
                 trackedOwnUnits.Remove(u);
+                lastOwnHealth.Remove(u);
                 Record("UNIT_LOST", UnitTypeName(u), u.GridCell);
                 return;
             }

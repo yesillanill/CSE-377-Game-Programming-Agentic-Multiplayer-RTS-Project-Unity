@@ -54,6 +54,18 @@ namespace RTS.Units
             return s != null && s.IsBusyHealing;
         }
 
+        /// <summary>
+        /// Birim iyileşmeye gitmeli mi / gidiyor mu? Canı eşiğin altında ve (zaten iyileşme yolundaysa ya da) kendisini
+        /// kabul edecek bir merkez varsa true. Boştaki işçiye kendiliğinden (WorkerGatherer) veya bot kural katmanınca yeni
+        /// iş verilmeden önce sorulur; aksi halde birim boşta bekleme süresi dolmadan yeniden işe döner ve hiç iyileşemezdi.
+        /// </summary>
+        public static bool WantsToHeal(Unit u)
+        {
+            if (u == null || !u.IsAlive || !HealthCenterRules.IsBelowThreshold(u.CurrentHealth, u.MaxHealth)) return false;
+            if (IsUnitBusyHealing(u)) return true;
+            return HealthCenter.FindBestFor(u) != null;
+        }
+
         private void Awake()
         {
             unit = GetComponent<Unit>();

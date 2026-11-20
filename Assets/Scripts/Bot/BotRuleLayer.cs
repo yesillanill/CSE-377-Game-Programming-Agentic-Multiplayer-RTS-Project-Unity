@@ -231,6 +231,8 @@ namespace RTS.Bot
             foreach (Unit u in units)
             {
                 if (!IsWorker(u) || u.State != UnitState.Idle) continue;
+                // Yaralı işçi (kabul eden bir sağlık merkezi varsa) iyileşmeye gidecek: 0.5 sn'lik turda yeniden işe verilmez
+                if (UnitHealSeeker.WantsToHeal(u)) continue;
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
                 if (wg == null || wg.IsFirefighting) continue;
 
@@ -329,10 +331,22 @@ namespace RTS.Bot
                         break;
                 }
                 if (type == null) continue;
+                // Kaynak yetmiyorsa komut hiç verilmez: validator zaten reddederdi, ama her 0.5 sn'lik turda tekrarlanan
+                // retler bot günlüğünü ve "validator reddi" metriğini anlamsız kayıtlarla dolduruyordu
+                if (!CanAffordUnit(type.Value)) continue;
                 ValidationResult r = GameCommands.RequestTrainUnit(b, type.Value, 1);
                 Track(r, $"TRAIN {type.Value}@{b.Data.buildingType}");
                 if (r.Ok) view.QueuedPopulation++;
             }
+        }
+
+        /// <summary>Botun GÜNCEL takım ekonomisi bu birimin maliyetini karşılıyor mu (view tahmini değil, gerçek stok).</summary>
+        private bool CanAffordUnit(UnitType type)
+        {
+            ResourceManager rm = ResourceManager.Instance;
+            UnitData data = rm != null ? rm.GetUnitData(type) : null;
+            if (rm == null || data == null) return true; // bilinmiyorsa karar validator'ındır
+            return rm.ForTeam(team).CanAfford(data.woodCost, data.foodCost, data.goldCost);
         }
 
         private bool NeedsGarrisonSoldier()

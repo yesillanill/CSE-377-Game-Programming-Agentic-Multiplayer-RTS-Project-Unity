@@ -15,10 +15,14 @@ namespace RTS.Tests
     public class PlayerStatsTests
     {
         private string tempPath;
+        private string previousOverride; // ör. PlayModeTestEnvironment'ın oturum yolu; null = varsayılan (gerçek) dosya
 
         [SetUp]
         public void SetUp()
         {
+            string current = PlayerStats.FilePath;
+            string realPath = Path.Combine(UnityEngine.Application.persistentDataPath, PlayerStats.FileName);
+            previousOverride = current == realPath ? null : current;
             tempPath = Path.Combine(Path.GetTempPath(), "rts_stats_test_" + System.Guid.NewGuid().ToString("N") + ".json");
             PlayerStats.SetFilePathOverride(tempPath);
         }
@@ -26,7 +30,8 @@ namespace RTS.Tests
         [TearDown]
         public void TearDown()
         {
-            PlayerStats.SetFilePathOverride(null);
+            // null'a değil ÖNCEKİ yola döner: aynı test koşusunda sonra gelen PlayMode testleri gerçek dosyaya yazmasın
+            PlayerStats.SetFilePathOverride(previousOverride);
             if (File.Exists(tempPath)) File.Delete(tempPath);
         }
 

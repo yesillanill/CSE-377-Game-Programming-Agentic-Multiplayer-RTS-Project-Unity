@@ -291,6 +291,37 @@ namespace RTS.Tests
         }
 
         [UnityTest]
+        public IEnumerator Healing_IsNotReportedToTheAiCommanderAsAnAttack()
+        {
+            yield return LoadGame(vsAi: false);
+            Assert.IsNotNull(RTS.AI.AiEventRecorder.Instance, "AiEventRecorder in the Game scene");
+            Unit u = OwnUnits(LocalId, UnitType.Spearman)[0];
+
+            int Attacks()
+            {
+                int n = 0;
+                foreach (RTS.AI.AiRecentEvent e in RTS.AI.AiEventRecorder.Instance.GetRecent()) if (e.type == "UNDER_ATTACK") n++;
+                return n;
+            }
+
+            RTS.AI.AiEventRecorder.Instance.Clear();
+            Wound(u, 0.2f);
+            yield return null;
+            Assert.AreEqual(1, Attacks(), "real damage is recorded");
+
+            // Clear() sıfırlar ve throttle'ı kaldırır: iyileşme (can artışı) saldırı sayılsaydı yeni bir kayıt görünürdü
+            RTS.AI.AiEventRecorder.Instance.Clear();
+            u.SetHealthByHealing(u.MaxHealth);
+            yield return null;
+            Assert.AreEqual(u.MaxHealth, u.CurrentHealth);
+            Assert.AreEqual(0, Attacks(), "healing is not an attack (UNDER_ATTACK would mislead the AI Commander)");
+
+            u.RequestDamageFromAttacker(5);
+            yield return null;
+            Assert.AreEqual(1, Attacks(), "damage after healing is recorded again");
+        }
+
+        [UnityTest]
         public IEnumerator VsAi_BotUnitsAlsoHealInTheirOwnHealthCenter()
         {
             yield return LoadGame(vsAi: true);
