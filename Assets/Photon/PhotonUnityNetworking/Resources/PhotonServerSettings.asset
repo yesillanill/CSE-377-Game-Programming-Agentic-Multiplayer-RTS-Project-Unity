@@ -60,6 +60,7 @@ MonoBehaviour:
   - RPC_PlayTankRocket
   - RPC_SetHiddenInBuilding
   - RPC_SetWallTier
+  - RPC_SetPatientCount
   DisableAutoOpenWizard: 1
   ShowSettings: 1
   DevRegionSetOnce: 0

@@ -12,7 +12,7 @@ GameObject:
   - component: {fileID: 989726721371571265}
   - component: {fileID: 5030696267390658786}
   - component: {fileID: 1899864412601127192}
-  - component: {fileID: 9044408515178803530}
+  - component: {fileID: 6767599751874563286}
   m_Layer: 8
   m_Name: GoldNode
   m_TagString: Untagged
@@ -148,7 +148,7 @@ MonoBehaviour:
   maxAmount: 30
   remainingAmount: 30
   gridCell: {x: 0, y: 0}
---- !u!114 &9044408515178803530
+--- !u!114 &6767599751874563286
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

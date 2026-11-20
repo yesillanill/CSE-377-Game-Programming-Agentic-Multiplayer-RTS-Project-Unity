@@ -36,12 +36,16 @@ namespace RTS.AI
         /// listede olmayan her tür bu katmanda, gateway şemasında ve LLM çıktı şemasında reddedilir.
         /// JSON Schema (action_plan.schema.json), gateway doğrulaması ve bu liste birebir aynıdır.
         /// </summary>
-        public static readonly string[] ActionTypes = { "TRAIN_UNIT", "BUILD", "MOVE_GROUP", "RESEARCH", "ATTACK", "GATHER" };
+        public static readonly string[] ActionTypes = { "TRAIN_UNIT", "BUILD", "MOVE_GROUP", "RESEARCH", "ATTACK", "GATHER", "REPAIR", "DEMOLISH" };
         public static readonly string[] UnitTypes = { "Worker", "Spearman", "Archer", "Cavalry" };
         public static readonly string[] CombatUnitTypes = { "Spearman", "Archer", "Cavalry" };
         // Wall = tek 1x1 segment, Farm = tek 1x1 tarla (BuildingType değil; GameCommands.RequestPlaceFarm ile kurulur)
-        public static readonly string[] BuildingTypes = { "House", "Barracks", "Stable", "Blacksmith", "Mine", "DefenseTower", "Wall", "Farm" };
+        public static readonly string[] BuildingTypes = { "House", "Barracks", "Stable", "Blacksmith", "Mine", "DefenseTower", "Wall", "HealthCenter", "Farm" };
         public const string FarmBuildingId = "Farm";
+        /// <summary>REPAIR: hasarlı kendi binası (Town Center dahil; tarla bina değildir).</summary>
+        public static readonly string[] RepairBuildingTypes = { "TownCenter", "House", "Barracks", "Stable", "Blacksmith", "Mine", "DefenseTower", "Wall", "HealthCenter" };
+        /// <summary>DEMOLISH: Town Center yıkılamaz (BuildingMaintenanceRules.CanDemolishType).</summary>
+        public static readonly string[] DemolishBuildingTypes = { "House", "Barracks", "Stable", "Blacksmith", "Mine", "DefenseTower", "Wall", "HealthCenter" };
         public static readonly string[] TechLines = { "weapon", "armor", "wall" };
         public static readonly string[] Zones = { "NorthWest", "North", "NorthEast", "West", "Center", "East", "SouthWest", "South", "SouthEast" };
         public static readonly string[] ResourceTypes = { "Wood", "Food", "Gold" };
@@ -50,7 +54,7 @@ namespace RTS.AI
         public static readonly string[] TargetTypes =
         {
             "Worker", "Spearman", "Archer", "Cavalry",
-            "TownCenter", "House", "Barracks", "Stable", "Blacksmith", "Mine", "DefenseTower", "Wall"
+            "TownCenter", "House", "Barracks", "Stable", "Blacksmith", "Mine", "DefenseTower", "Wall", "HealthCenter"
         };
 
         public struct Rejection
@@ -99,6 +103,13 @@ namespace RTS.AI
                 case "GATHER":
                     if (Array.IndexOf(ResourceTypes, a.resource_type) < 0) return $"Unknown resource type '{a.resource_type}'.";
                     return CountError(a.count);
+                case "REPAIR":
+                    if (Array.IndexOf(RepairBuildingTypes, a.building_type) < 0) return $"Unknown building type '{a.building_type}'.";
+                    break;
+                case "DEMOLISH":
+                    if (a.building_type == "TownCenter") return "The Town Center cannot be demolished.";
+                    if (Array.IndexOf(DemolishBuildingTypes, a.building_type) < 0) return $"Unknown building type '{a.building_type}'.";
+                    break;
             }
             return null;
         }

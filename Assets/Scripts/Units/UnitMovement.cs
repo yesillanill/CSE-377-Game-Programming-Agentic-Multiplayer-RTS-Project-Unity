@@ -444,6 +444,63 @@ namespace RTS.Units
         }
 
         /// <summary>
+        /// Birimi binanın DİBİNE (footprint'e bitişik 1. halka hücrelerinden birine; önce kenarlar, sonra köşeler) yürütür.
+        /// Hücre rezerve edilir ve oraya yol bulunabildiği doğrulanır. Bitişik hücrelerin hepsi doluysa / ulaşılamazsa birim
+        /// yakındaki (2-3. halka) boş bir hücrede bekler ve false döner; çağıran taraf kısa aralıklarla yeniden dener.
+        /// </summary>
+        public bool MoveToBuildingSide(Vector2Int bottomLeftCell, Vector2Int footprint)
+        {
+            if (unit == null || !unit.HasAuthority) return false;
+
+            Vector2Int? side = FindAndReserveAdjacent(bottomLeftCell, footprint);
+            if (side.HasValue)
+            {
+                currentTargetCell = side.Value;
+                RecalculatePath(side.Value);
+                return true;
+            }
+
+            MoveToFootprintNeighbor(bottomLeftCell, footprint, changeUnitStateToMoving: false);
+            return false;
+        }
+
+        private Vector2Int? FindAndReserveAdjacent(Vector2Int bottomLeftCell, Vector2Int footprint)
+        {
+            ReleaseReservation();
+            if (GridManager.Instance == null) return null;
+
+            Vector2Int fromCell = unit.GridCell;
+            List<Vector2Int> cells = BuildingAdjacency.AdjacentCells(bottomLeftCell, footprint);
+            List<(Vector2Int cell, int rank)> free = new List<(Vector2Int, int)>(cells.Count);
+            for (int i = 0; i < cells.Count; i++)
+            {
+                Vector2Int c = cells[i];
+                if (!GridManager.Instance.IsWalkable(c)) continue;
+                if (reservedTargetCells.TryGetValue(c, out UnitMovement holder) && holder != null && holder != this &&
+                    holder.gameObject.activeInHierarchy) continue;
+                // Kenar hücreleri köşelerden önce; aynı türde en yakını önce
+                int rank = (BuildingAdjacency.IsSideAdjacent(c, bottomLeftCell, footprint) ? 0 : 100000) + (c - fromCell).sqrMagnitude;
+                free.Add((c, rank));
+            }
+            free.Sort((a, b) => a.rank.CompareTo(b.rank));
+
+            for (int i = 0; i < free.Count; i++)
+            {
+                Vector2Int c = free[i].cell;
+                // Ulaşılamayan hücre (ör. duvarla çevrili kenar) seçilmez; aksi halde işçi sonsuza dek beklerdi
+                if (c != fromCell)
+                {
+                    List<Vector2Int> path = Pathfinder.FindPath(fromCell, c);
+                    if (path == null || path.Count == 0) continue;
+                }
+                reservedTargetCells[c] = this;
+                myReservedCell = c;
+                return c;
+            }
+            return null;
+        }
+
+        /// <summary>
         /// Birimi yürütmeden doğrudan verilen dünya konumuna taşır (ör. işçinin madene girmesi / çıkması).
         /// Hareket durur ve hedef hücre rezervasyonu bırakılır; diğer client'lar konumu PhotonTransformView ile alır.
         /// </summary>

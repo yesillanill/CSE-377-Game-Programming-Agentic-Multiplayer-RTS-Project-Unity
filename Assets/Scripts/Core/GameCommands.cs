@@ -753,6 +753,174 @@ namespace RTS.Core
             return ValidationResult.Success();
         }
 
+        /// <summary>
+        /// 4i. SAĞLIK MERKEZİNDE İYİLEŞ (RequestHeal):
+        /// Sağ tıkla kendi sağlık merkezimize tıklandığında seçili YARALI birimler (eşiğe bakılmaksızın) merkeze gider,
+        /// içeri girip tam canla çıkar. Merkezin yeri dolarsa kalanlar ve tam canlı birimler binanın yanına yürür.
+        /// (Canı %30'un altına düşen boştaki birimler bunu zaten kendiliğinden yapar: UnitHealSeeker.)
+        /// </summary>
+        public static ValidationResult RequestHeal(List<Unit> units, HealthCenter center)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (units == null || units.Count == 0)
+                return Reject("No unit selected.");
+            if (center == null || center.Building == null || !center.Building.IsAlive)
+                return Reject("Invalid building.");
+            if (!OwnsBuilding(center.Building))
+                return Reject($"You can only use your own {HealthCenterRules.DisplayName}.");
+            if (!center.Building.IsConstructed)
+                return Reject($"The {HealthCenterRules.DisplayName} is not finished yet.");
+
+            int sent = 0;
+            bool anyWounded = false;
+            List<Unit> others = new List<Unit>();
+            for (int i = 0; i < units.Count; i++)
+            {
+                Unit u = units[i];
+                if (u == null || !u.IsAlive || !Owns(u)) continue;
+                UnitHealSeeker seeker = u.GetComponent<UnitHealSeeker>();
+                bool wounded = u.CurrentHealth < u.MaxHealth;
+                anyWounded |= wounded;
+                if (wounded && seeker != null && seeker.RequestHealAt(center)) sent++;
+                else others.Add(u);
+            }
+
+            if (others.Count > 0)
+            {
+                RequestMove(others, center.transform.position);
+            }
+
+            if (sent == 0 && anyWounded)
+                return Reject($"The {HealthCenterRules.DisplayName} is full ({HealthCenterRules.Capacity}/{HealthCenterRules.Capacity}).");
+            return ValidationResult.Success();
+        }
+
+        // =====================================================================
+        // 4j-4l. BAKIM: TAMİR / YIKIM / İPTAL (BuildingMaintenanceRules; her iş için tek işçi)
+        // =====================================================================
+
+        /// <summary>
+        /// 4j. BİNA TAMİRİ (RequestRepair):
+        /// Hasarlı kendi tamamlanmış binamızı tamir eder. Tamir ücreti (eksik can oranıyla orantılı) hemen ödenir; seçili
+        /// işçilerden binaya en yakını (seçim yoksa / uygun değilse en yakın boştaki işçi) gidip iş süresi boyunca çalışır.
+        /// İş yarıda kalırsa yapılmamış kısmın ücreti iade edilir.
+        /// </summary>
+        public static ValidationResult RequestRepair(Building building, List<Unit> workers = null)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (building == null || !building.IsAlive)
+                return Reject("Invalid building.");
+            if (!OwnsBuilding(building))
+                return Reject("You can only repair your own buildings.");
+
+            ResourceCost cost = building.RepairCost;
+            TeamEconomy eco = ActingEconomy;
+            PlayerState state = GetCurrentPlayerState();
+            string error = BuildingMaintenanceRules.ValidateRepair(building.IsAlive, building.IsConstructed, building.IsOnFire,
+                building.MaintenanceJob, building.CurrentHealth, building.MaxHealth, cost, state.Wood, state.Food, state.Gold);
+            if (error != null) return Reject(error);
+
+            WorkerGatherer worker = PickMaintenanceWorker(building, workers);
+            if (worker == null)
+                return Reject("No available Worker to repair.");
+
+            if (eco != null && !eco.Spend(cost.Wood, cost.Food, cost.Gold))
+                return Reject("Not enough resources to repair!");
+
+            worker.NotifyPlayerMoveCommand();
+            if (!worker.StartMaintenance(building, BuildingMaintenanceJob.Repair, cost))
+            {
+                if (eco != null) eco.Add(cost.Wood, cost.Food, cost.Gold);
+                return Reject("The worker could not start the repair.");
+            }
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// 4k. BİNA YIKIMI (RequestDemolish):
+        /// Town Center dışındaki kendi tamamlanmış binamızı yıkar: bir işçi gidip iş süresi boyunca çalışır, bitince
+        /// kurulum maliyetinin %50'si iade edilir ve bina kaldırılır. İş bitmeden iptal edilirse bina olduğu gibi kalır.
+        /// </summary>
+        public static ValidationResult RequestDemolish(Building building, List<Unit> workers = null)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (building == null || !building.IsAlive)
+                return Reject("Invalid building.");
+            if (!OwnsBuilding(building))
+                return Reject("You can only demolish your own buildings.");
+
+            BuildingType type = building.Data != null ? building.Data.buildingType : BuildingType.None;
+            string error = BuildingMaintenanceRules.ValidateDemolish(type, building.IsAlive, building.IsConstructed,
+                building.IsOnFire, building.MaintenanceJob, building.TrainingQueue.Count);
+            if (error != null) return Reject(error);
+
+            WorkerGatherer worker = PickMaintenanceWorker(building, workers);
+            if (worker == null)
+                return Reject("No available Worker to demolish.");
+
+            worker.NotifyPlayerMoveCommand();
+            if (!worker.StartMaintenance(building, BuildingMaintenanceJob.Demolish, new ResourceCost(0, 0, 0)))
+                return Reject("The worker could not start the demolition.");
+
+            return ValidationResult.Success();
+        }
+
+        /// <summary>4l. BAKIM İPTALİ: yürüyen tamir (kalan ücret iade) veya yıkım (bina kalır) iptal edilir; işçi boşta kalır.</summary>
+        public static ValidationResult RequestCancelMaintenance(Building building)
+        {
+            if (CheckMatchLock()) return ValidationResult.Fail("Match ended.");
+            if (building == null || !building.IsAlive)
+                return Reject("Invalid building.");
+            if (!OwnsBuilding(building))
+                return Reject("You can only manage your own buildings.");
+            if (!building.HasMaintenanceJob)
+                return Reject("No repair or demolition is in progress.");
+
+            building.CancelMaintenance();
+            return ValidationResult.Success();
+        }
+
+        /// <summary>
+        /// Bakım işçisi seçimi: verilen (seçili) işçilerden binaya en yakın uygun olan; uygun yoksa komutu veren takımın en
+        /// yakın boştaki, o da yoksa en yakın meşgul işçisi. Yangın söndüren, madende çalışan, başka bakım işi yapan,
+        /// iyileşmeye giden ve binanın içindeki işçiler seçilmez.
+        /// </summary>
+        public static WorkerGatherer PickMaintenanceWorker(Building building, List<Unit> preferred = null)
+        {
+            if (building == null) return null;
+            Vector2 from = building.transform.position;
+
+            WorkerGatherer Best(IEnumerable<Unit> pool, bool idleOnly)
+            {
+                WorkerGatherer best = null;
+                float bestDistSq = float.MaxValue;
+                foreach (Unit u in pool)
+                {
+                    WorkerGatherer wg = GetOwnWorkerGatherer(u);
+                    if (wg == null || !u.HasAuthority || wg.IsMining || wg.IsDoingMaintenance || u.IsHiddenInBuilding) continue;
+                    if (UnitHealSeeker.IsUnitBusyHealing(u)) continue;
+                    if (idleOnly && u.State != UnitState.Idle) continue;
+                    float dSq = ((Vector2)u.transform.position - from).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        best = wg;
+                    }
+                }
+                return best;
+            }
+
+            if (preferred != null && preferred.Count > 0)
+            {
+                WorkerGatherer chosen = Best(preferred, idleOnly: false);
+                if (chosen != null) return chosen;
+            }
+
+            IReadOnlyList<Unit> own = Unit.GetUnitsByOwner(ActingTeam);
+            return Best(own, idleOnly: true) ?? Best(own, idleOnly: false);
+        }
+
         private static ValidationResult ValidateOwnOperationalTower(DefenseTower tower)
         {
             if (tower == null || tower.Building == null || !tower.Building.IsAlive)
@@ -868,6 +1036,8 @@ namespace RTS.Core
                 return Reject("No building selected for training.");
             if (!IsActingLocal && !Owns(producerBuilding))
                 return Reject("This building does not belong to you.");
+            if (producerBuilding.IsBeingDemolished)
+                return Reject("This building is being demolished.");
 
             if (producerBuilding.TrainingQueue.Count + count > Building.MaxTrainingQueueSize)
             {
@@ -920,6 +1090,8 @@ namespace RTS.Core
                 return Reject("No building selected for research.");
             if (!Owns(researcherBuilding) || !researcherBuilding.IsConstructed)
                 return Reject("Building must belong to you and be completed.");
+            if (researcherBuilding.IsBeingDemolished)
+                return Reject("This building is being demolished.");
 
             PlayerState state = GetCurrentPlayerState();
             BuildingType bType = researcherBuilding.Data != null ? researcherBuilding.Data.buildingType : BuildingType.None;

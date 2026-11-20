@@ -31,7 +31,7 @@ namespace RTS.Bot
             public string error;           // timeout | unreachable | http_503 ... (yoksa boş)
             public string[] questions = Array.Empty<string>();
             public AnswerRecord[] answers = Array.Empty<AnswerRecord>();
-            public string strategy, next_unit, threat_level, target_zone, build_next, economy_focus;
+            public string strategy, next_unit, threat_level, target_zone, build_next, economy_focus, maintenance;
             public float attack_now_p;
             public string[] commands = Array.Empty<string>();
             public string[] validator_rejections = Array.Empty<string>();

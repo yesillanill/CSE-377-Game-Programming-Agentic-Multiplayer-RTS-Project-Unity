@@ -239,6 +239,13 @@ namespace RTS.Core
                     displayName = WallRules.DisplayNameDefault,
                     spriteScale = 1f
                 });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = HealthCenterRules.BuildingId,
+                    buildingType = BuildingType.HealthCenter,
+                    displayName = HealthCenterRules.SciFiDisplayName,
+                    spriteScale = 1f
+                });
             }
             else
             {
@@ -333,6 +340,13 @@ namespace RTS.Core
                     buildingId = WallRules.BuildingId,
                     buildingType = BuildingType.Wall,
                     displayName = WallRules.DisplayNameDefault,
+                    spriteScale = 1f
+                });
+                themeData.buildingVisuals.Add(new BuildingVisual
+                {
+                    buildingId = HealthCenterRules.BuildingId,
+                    buildingType = BuildingType.HealthCenter,
+                    displayName = HealthCenterRules.MedievalDisplayName,
                     spriteScale = 1f
                 });
             }

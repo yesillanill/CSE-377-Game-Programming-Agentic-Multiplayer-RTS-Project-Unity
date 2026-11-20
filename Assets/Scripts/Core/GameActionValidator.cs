@@ -171,6 +171,14 @@ namespace RTS.Core
                 Footprint = WallRules.Footprint
             };
 
+            // Sağlık merkezi: yaralı birimler (%30 altı) kendiliğinden gelip iyileşir (bkz. HealthCenterData.asset)
+            state.KnownBuildings[BuildingType.HealthCenter] = new BuildingSpec
+            {
+                BuildingType = BuildingType.HealthCenter, WoodCost = HealthCenterRules.DefaultWoodCost,
+                FoodCost = HealthCenterRules.DefaultFoodCost, GoldCost = HealthCenterRules.DefaultGoldCost,
+                Footprint = HealthCenterRules.DefaultFootprint
+            };
+
             // Silah (3 kademe) ve zırh (4 kademe) yükseltmeleri
             UpgradeCatalog.RegisterAll(state.KnownTechs);
 

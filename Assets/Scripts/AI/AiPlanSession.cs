@@ -35,6 +35,27 @@ namespace RTS.AI
         bool HasExploredResource(ResourceType type);
     }
 
+    /// <summary>REPAIR / DEMOLISH maddesi için bulunan hedef bina özeti (bulunamadıysa Reason dolu).</summary>
+    public struct AiMaintenanceTarget
+    {
+        public bool Found;
+        public string Reason;           // İngilizce ret nedeni (Found = false)
+        public ResourceCost RepairCost; // REPAIR: seçilen binanın tamir ücreti
+    }
+
+    /// <summary>
+    /// REPAIR / DEMOLISH doğrulaması için ek dünya sorgusu (ayrı arayüz: eski sahte gateway'ler değişmeden derlenir;
+    /// bu arayüzü uygulamayan gateway'de bakım maddeleri reddedilir).
+    /// </summary>
+    public interface IAiMaintenanceGateway
+    {
+        /// <summary>
+        /// Repair: türün tamir edilebilir EN hasarlı tamamlanmış binası; Demolish: türün yıkılabilir binası (en hasarlısı).
+        /// İkisinde de işi yapacak uygun bir işçi olmalıdır.
+        /// </summary>
+        AiMaintenanceTarget FindMaintenanceTarget(BuildingMaintenanceJob job, BuildingType type);
+    }
+
     /// <summary>Görünür hedefin doğrulama için gereken özeti.</summary>
     public struct AiTargetInfo
     {
@@ -137,6 +158,19 @@ namespace RTS.AI
                     if (world == null || !AiPlanSchema.TryToResourceType(a.resource_type, out ResourceType res))
                         return ValidationResult.Fail($"Unknown resource type '{a.resource_type}'.");
                     return GameActionValidator.ValidateGatherOrder(state, res, a.count, world.CountIdleWorkers(), world.HasExploredResource(res));
+                }
+                case "REPAIR":
+                case "DEMOLISH":
+                {
+                    if (!(world is IAiMaintenanceGateway maintenance))
+                        return ValidationResult.Fail("Repair and demolition are not available.");
+                    bool repair = a.action_type == "REPAIR";
+                    AiMaintenanceTarget t = maintenance.FindMaintenanceTarget(
+                        repair ? BuildingMaintenanceJob.Repair : BuildingMaintenanceJob.Demolish, AiPlanSchema.ToBuildingType(a.building_type));
+                    if (!t.Found) return ValidationResult.Fail(t.Reason);
+                    if (repair && (state.Wood < t.RepairCost.Wood || state.Food < t.RepairCost.Food || state.Gold < t.RepairCost.Gold))
+                        return ValidationResult.Fail($"Not enough resources to repair! Required: {t.RepairCost.Wood} Wood, {t.RepairCost.Food} Food, {t.RepairCost.Gold} Gold.");
+                    return ValidationResult.Success();
                 }
                 default:
                     return ValidationResult.Fail($"Unknown action type '{a.action_type}'.");
@@ -327,6 +361,10 @@ namespace RTS.AI
             "Building construction is not finished yet",
             "Not enough combat units",          // önceki maddede eğitilen birimler çıkınca
             "At least one Worker must be selected to build",
+            "No available Worker to repair",    // tamir / yıkım: bir işçi boşa çıkınca
+            "No available Worker to demolish",
+            "Empty the training queue first",   // yıkım: eğitim kuyruğu bitince
+            "Put out the fire first",           // tamir / yıkım: yangın sönünce
         };
 
         /// <summary>Planı reddeder: hiçbir oyun durumu değişmez, yalnızca kayıt düşülür.</summary>

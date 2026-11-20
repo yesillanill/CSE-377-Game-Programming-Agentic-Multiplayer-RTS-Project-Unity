@@ -36,8 +36,14 @@ namespace RTS.Bot
         public static readonly string[] Strategies = { "economy", "defend", "attack", "tech" };
         public static readonly string[] Units = { "worker", "spearman", "archer", "cavalry" };
         public static readonly string[] Threats = { "low", "medium", "high" };
-        public static readonly string[] Builds = { "none", "house", "farm", "mine", "barracks", "stable", "tower", "wall" };
+        public static readonly string[] Builds = { "none", "house", "farm", "mine", "barracks", "stable", "tower", "wall", "health_center" };
         public static readonly string[] Focus = { "food", "wood", "gold" };
+        public static readonly string[] Maintenance = { "none", "repair", "demolish" };
+
+        /// <summary>Bot için "hasarlı" bina eşiği (%60; Python REPAIR_BELOW_PCT).</summary>
+        public const int RepairBelowPercent = 60;
+        /// <summary>Yıkılabilecek "kritik" bina eşiği (%25; Python CRITICAL_BELOW_PCT). Yangın canı bunun altına indiremez.</summary>
+        public const int CriticalBelowPercent = 25;
 
         // Medieval temel değerler (rag/knowledge/units.json ile aynı). Oyunda BotWorldScanner gerçek UnitData değerleriyle
         // OwnPower / EnemyPower'ı hesaplayıp view'a yazar; bu tablo yalnızca değer verilmemişse (testler, parite) kullanılır.
@@ -57,7 +63,7 @@ namespace RTS.Bot
         {
             { "worker", (0, 50, 0) }, { "spearman", (0, 60, 20) }, { "archer", (30, 40, 0) }, { "cavalry", (0, 80, 40) },
             { "house", (30, 0, 0) }, { "farm", (10, 0, 0) }, { "mine", (0, 0, 75) }, { "barracks", (100, 0, 0) },
-            { "stable", (120, 0, 20) }, { "tower", (0, 0, 100) }, { "wall", (60, 0, 0) },
+            { "stable", (120, 0, 20) }, { "tower", (0, 0, 100) }, { "wall", (60, 0, 0) }, { "health_center", (100, 0, 50) },
         };
 
         /// <summary>
@@ -70,6 +76,11 @@ namespace RTS.Bot
             {
                 GameTime = r.game_time_seconds, Wood = r.resources.wood, Food = r.resources.food, Gold = r.resources.gold,
                 Population = r.population.current, PopulationCap = r.population.max, IdleWorkers = r.idle_workers,
+                WoundedUnits = r.wounded_units,
+                DamagedBuildings = r.damaged_buildings, CriticalBuildings = r.critical_buildings,
+                RepairWood = r.repair_cost != null ? r.repair_cost.wood : 0,
+                RepairFood = r.repair_cost != null ? r.repair_cost.food : 0,
+                RepairGold = r.repair_cost != null ? r.repair_cost.gold : 0,
                 WeaponLevel = r.weapon_level, ArmorLevel = r.armor_level, OwnPower = r.own_power, EnemyPower = r.enemy_power,
             };
             foreach (BotUnitCountDto u in r.own_units ?? Array.Empty<BotUnitCountDto>())
@@ -93,6 +104,7 @@ namespace RTS.Bot
                     case "Farm": v.Farms += b.count; break;
                     case "DefenseTower": v.Towers += b.count; break;
                     case "Wall": v.Walls += b.count; break;
+                    case "HealthCenter": v.HealthCenters += b.count; break;
                 }
             }
             foreach (BotVisibleEnemyDto e in r.visible_enemies ?? Array.Empty<BotVisibleEnemyDto>())
@@ -120,6 +132,7 @@ namespace RTS.Bot
             }
             if (r.allowed_units != null && r.allowed_units.Length > 0) v.AllowedUnits = new List<string>(r.allowed_units);
             if (r.allowed_build != null && r.allowed_build.Length > 0) v.AllowedBuild = new List<string>(r.allowed_build);
+            if (r.allowed_maintenance != null && r.allowed_maintenance.Length > 0) v.AllowedMaintenance = new List<string>(r.allowed_maintenance);
             return v;
         }
 
@@ -206,11 +219,26 @@ namespace RTS.Bot
                     case "stable": rule = v.BarracksReady && v.StableCount == 0; break;
                     case "tower": rule = v.Towers < cfg.MaxTowers; break;
                     case "wall": rule = v.Walls == 0 && v.Workers >= 10; break;
+                    case "health_center": rule = v.HealthCenters == 0 && v.BarracksReady; break;
                     default: rule = true; break;
                 }
                 if (rule && Affordable(v, b)) outList.Add(b);
             }
             if (v.AllowedBuild != null) outList.RemoveAll(b => b != "none" && !v.AllowedBuild.Contains(b));
+            return outList;
+        }
+
+        /// <summary>
+        /// Bakım adayları: repair = hasarlı bina var ve tamir ücreti karşılanıyor; demolish = kritik (Town Center olmayan)
+        /// bina var. "none" her zaman (Python candidate_maintenance ile aynı).
+        /// </summary>
+        public static List<string> CandidateMaintenance(BotWorldView v)
+        {
+            List<string> outList = new List<string> { "none" };
+            if (v.DamagedBuildings > 0 && v.Wood >= v.RepairWood && v.Food >= v.RepairFood && v.Gold >= v.RepairGold)
+                outList.Add("repair");
+            if (v.CriticalBuildings > 0) outList.Add("demolish");
+            if (v.AllowedMaintenance != null) outList.RemoveAll(m => m != "none" && !v.AllowedMaintenance.Contains(m));
             return outList;
         }
 
@@ -319,10 +347,13 @@ namespace RTS.Bot
             if (b.ContainsKey("stable") && v.Workers >= 12) b["stable"] += 1.4f;
             if (b.ContainsKey("tower") && (v.RecentAttacks >= 2 || threat == "high")) b["tower"] += 3.2f;
             if (b.ContainsKey("wall") && (v.RecentAttacks >= 1 || v.EnemySeen) && v.Workers >= 12) b["wall"] += 1.3f;
+            // Sağlık merkezi: ordu varken yaralılar / kayıplar / saldırı varsa (yaralı birimler orada kendiliğinden iyileşir)
+            if (b.ContainsKey("health_center") && v.CombatUnits >= 4 && (v.WoundedUnits >= 2 || v.RecentAttacks >= 1 || v.UnitsLost >= 1))
+                b["health_center"] += 2.2f;
             foreach (string lost in v.LostBuildings) // yangın / saldırı ile kaybedileni yeniden kur
             {
                 string key = lost == "House" ? "house" : lost == "Barracks" ? "barracks" : lost == "Stable" ? "stable"
-                    : lost == "Mine" ? "mine" : lost == "DefenseTower" ? "tower" : null;
+                    : lost == "Mine" ? "mine" : lost == "DefenseTower" ? "tower" : lost == "HealthCenter" ? "health_center" : null;
                 if (key != null && b.ContainsKey(key)) b[key] += 3.5f;
             }
             outD["build_next"] = Normalize(b);
@@ -334,6 +365,14 @@ namespace RTS.Bot
             };
             if (v.Plagues > 0 || v.UnitsLost >= 2) e["food"] += 0.6f;
             outD["economy_focus"] = Normalize(e);
+
+            // maintenance: baskı yokken hasarlı binayı tamir et; ağır saldırıda zaten kaybedilecek kritik binayı %50 iade için yık
+            var m = new Dictionary<string, float>();
+            foreach (string k in CandidateMaintenance(v)) m[k] = 0f;
+            m["none"] = 0.6f;
+            if (m.ContainsKey("repair")) m["repair"] += threat != "high" ? 2.0f : 0.8f;
+            if (m.ContainsKey("demolish") && threat == "high" && v.RecentAttacks >= 1) m["demolish"] += 2.8f;
+            outD["maintenance"] = Normalize(m);
             return outD;
         }
 
@@ -405,6 +444,7 @@ namespace RTS.Bot
             d.BuildNext = Pick("build_next", "none");
             d.EconomyFocus = Pick("economy_focus", "food");
             d.TargetZone = Pick("target_zone", string.Empty);
+            d.Maintenance = Pick("maintenance", "none");
             if (heur.TryGetValue("attack_now", out var ah))
             {
                 Dictionary<string, float> al = null;

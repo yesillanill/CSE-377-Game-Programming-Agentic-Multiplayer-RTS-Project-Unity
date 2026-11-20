@@ -100,6 +100,12 @@ MonoBehaviour:
     sprite: {fileID: 21300000, guid: 331f25edf90878b418aa5daa23ee293b, type: 3}
     hudIcon: {fileID: 21300000, guid: 331f25edf90878b418aa5daa23ee293b, type: 3}
     spriteScale: 1
+  - buildingId: healthcenter
+    buildingType: 9
+    displayName: Med Bay
+    sprite: {fileID: 5596835424064348815, guid: 1081a39f9ffcb824389882f0e6e3f902, type: 3}
+    hudIcon: {fileID: 5596835424064348815, guid: 1081a39f9ffcb824389882f0e6e3f902, type: 3}
+    spriteScale: 1
   resourceNodeVisuals:
   - resourceType: 0
     displayName: Wood

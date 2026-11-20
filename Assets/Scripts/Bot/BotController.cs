@@ -217,7 +217,7 @@ namespace RTS.Bot
                 questions = resp != null ? Array.ConvertAll(resp.decisions ?? Array.Empty<BotAnswerDto>(), a => a.id) : Array.Empty<string>(),
                 answers = BotDecisionLog.FromResponse(resp),
                 strategy = d.Strategy, next_unit = d.NextUnit, threat_level = d.ThreatLevel, target_zone = d.TargetZone,
-                build_next = d.BuildNext, attack_now_p = d.AttackNowP,
+                build_next = d.BuildNext, maintenance = d.Maintenance, attack_now_p = d.AttackNowP,
                 commands = rules.AppliedCommands.ToArray(),
                 validator_rejections = rules.Rejections.ToArray(),
             };

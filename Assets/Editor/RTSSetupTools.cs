@@ -674,6 +674,8 @@ namespace RTS.EditorTools
                 root.AddComponent<WorkerGatherer>();
             }
             root.AddComponent<UnitCombat>();
+            // Canı %30'un altına düşen boştaki birim sağlık merkezine kendiliğinden gider (HealthCenterRules)
+            root.AddComponent<UnitHealSeeker>();
 
             PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
             Object.DestroyImmediate(root);

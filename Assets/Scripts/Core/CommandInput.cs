@@ -247,9 +247,12 @@ namespace RTS.Core
             // Seçimde kuleyi yönetebilecek asker varsa kendi kulemiz (asker görevlendirme) bağlamsal hedeftir
             if (ownTower != null && HasSelectedGarrisonCandidate()) return true;
 
-            // Seçimde işçi varsa kendi madenimiz (işçi ataması) ve tarlamız (ekim / hasat) da bağlamsal hedeftir
+            // Seçimde yaralı birim varsa kendi sağlık merkezimiz (iyileşmeye gönderme) bağlamsal hedeftir
+            if (HasSelectedWoundedUnit() && TryGetOwnHealthCenterAt(worldPoint, out _)) return true;
+
+            // Seçimde işçi varsa kendi madenimiz (işçi ataması), tarlamız (ekim / hasat) ve hasarlı binamız (tamir) da bağlamsal hedeftir
             bool hasWorkers = SelectionManager.Instance != null && SelectionManager.Instance.GetSelectedWorkers().Count > 0;
-            return hasWorkers && (ownMine != null || TryGetOwnFarmAt(worldPoint, out _));
+            return hasWorkers && (ownMine != null || TryGetOwnFarmAt(worldPoint, out _) || TryGetOwnDamagedBuildingAt(worldPoint, out _));
         }
 
         /// <summary>
@@ -307,6 +310,17 @@ namespace RTS.Core
             {
                 // Kendi kulemize tıklandı: en yakın uygun seçili asker kuleye görevlendirilir, diğerleri yanına yürür
                 GameCommands.RequestGarrisonTower(selectedUnits, ownTower);
+            }
+            else if (HasSelectedWoundedUnit() && TryGetOwnHealthCenterAt(worldPoint, out HealthCenter ownHealthCenter))
+            {
+                // Kendi sağlık merkezimize tıklandı: seçili yaralı birimler içeri girip iyileşir, diğerleri yanına yürür
+                GameCommands.RequestHeal(selectedUnits, ownHealthCenter);
+            }
+            else if (selectedWorkers.Count > 0 && TryGetOwnDamagedBuildingAt(worldPoint, out Building damagedBuilding))
+            {
+                // Kendi hasarlı binamıza tıklandı: seçili işçilerden binaya en yakını tamir eder (ücret hemen ödenir),
+                // diğer seçili birimler emir almaz. Hasarlı madene işçi atamak için madenin "İşçi Ata" butonu kullanılır.
+                GameCommands.RequestRepair(damagedBuilding, selectedWorkers);
             }
             else if (ownMine != null && selectedWorkers.Count > 0)
             {
@@ -375,6 +389,52 @@ namespace RTS.Core
                 Unit u = units[i];
                 if (u != null && u.IsAlive && u.IsMine && u.Data != null && DefenseTowerRules.CanGarrison(u.Data.unitType))
                     return true;
+            }
+            return false;
+        }
+
+        /// <summary>Seçimde canı eksik (yaralı) kendi birimimiz var mı?</summary>
+        private static bool HasSelectedWoundedUnit()
+        {
+            if (SelectionManager.Instance == null) return false;
+            List<Unit> units = SelectionManager.Instance.GetSelectedUnits();
+            for (int i = 0; i < units.Count; i++)
+            {
+                Unit u = units[i];
+                if (u != null && u.IsAlive && u.IsMine && u.CurrentHealth < u.MaxHealth) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Dünya noktasında yerel oyuncuya ait, kurulmuş bir sağlık merkezi var mı?</summary>
+        public static bool TryGetOwnHealthCenterAt(Vector2 worldPoint, out HealthCenter center)
+        {
+            center = null;
+            Collider2D[] hits = Physics2D.OverlapPointAll(worldPoint);
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Building b = hits[i] != null ? hits[i].GetComponentInParent<Building>() : null;
+                if (b == null || !b.IsMine || !b.IsAlive || !b.IsConstructed) continue;
+                center = HealthCenter.FromBuilding(b);
+                if (center != null) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Dünya noktasında yerel oyuncuya ait, tamamlanmış, hasarlı ve tamir işi başlatılabilecek (yanmayan, bakım işi
+        /// olmayan) bir bina var mı? (Seçili işçiyle sağ tık = tamir.)
+        /// </summary>
+        public static bool TryGetOwnDamagedBuildingAt(Vector2 worldPoint, out Building building)
+        {
+            building = null;
+            Collider2D[] hits = Physics2D.OverlapPointAll(worldPoint);
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Building b = hits[i] != null ? hits[i].GetComponentInParent<Building>() : null;
+                if (b == null || !b.IsMine || !b.IsAlive || !b.IsDamaged || b.IsOnFire || b.HasMaintenanceJob) continue;
+                building = b;
+                return true;
             }
             return false;
         }

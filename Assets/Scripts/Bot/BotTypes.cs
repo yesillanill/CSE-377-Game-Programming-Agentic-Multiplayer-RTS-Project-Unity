@@ -25,6 +25,14 @@ namespace RTS.Bot
         public BotPopulationDto population = new BotPopulationDto();
         public int combat_units;
         public int idle_workers;
+        /// <summary>Canı sağlık merkezi eşiğinin (%30) altında olan ve henüz iyileşmeyen kendi birimleri.</summary>
+        public int wounded_units;
+        /// <summary>Bakım: tamamlanmış, yanmayan, bakım işi olmayan ve canı %60'ın altındaki kendi binaları.</summary>
+        public int damaged_buildings;
+        /// <summary>Bakım: canı %25'in altında, eğitim kuyruğu boş, Town Center olmayan (yıkılabilir) kendi binaları.</summary>
+        public int critical_buildings;
+        /// <summary>En hasarlı tamir adayının tamir ücreti.</summary>
+        public BotResourcesDto repair_cost = new BotResourcesDto();
         public int weapon_level;
         public int armor_level;
         public float own_power = -1f;
@@ -37,6 +45,7 @@ namespace RTS.Bot
         /// <summary>Sert kısıtlar: GameActionValidator'ın şu an kabul edeceği seçenekler (diğerleri Laya'ya hiç sorulmaz).</summary>
         public string[] allowed_units = Array.Empty<string>();
         public string[] allowed_build = Array.Empty<string>();
+        public string[] allowed_maintenance = Array.Empty<string>();
     }
 
     [Serializable] public class BotOptionDto { public string label; public float p; }
@@ -75,8 +84,9 @@ namespace RTS.Bot
         public string ThreatLevel = "low";       // low | medium | high
         public float AttackNowP = 0f;            // harmanlanmış attack_now olasılığı
         public string TargetZone = string.Empty; // yalnızca botun görünür düşman gördüğü bölgelerden biri
-        public string BuildNext = "none";        // none | house | farm | mine | barracks | stable | tower | wall
+        public string BuildNext = "none";        // none | house | farm | mine | barracks | stable | tower | wall | health_center
         public string EconomyFocus = "food";     // food | wood | gold
+        public string Maintenance = "none";      // none | repair | demolish (BuildingMaintenanceRules)
         public string Source = "rules";          // laya (harman) | rules (yalnızca heuristic)
         public float LayaMs;
         public bool RagUsed;
@@ -89,7 +99,8 @@ namespace RTS.Bot
             BotDecision d = new BotDecision
             {
                 Strategy = Strategy, NextUnit = NextUnit, ThreatLevel = ThreatLevel, AttackNowP = AttackNowP,
-                TargetZone = TargetZone, BuildNext = BuildNext, EconomyFocus = EconomyFocus, Source = Source, LayaMs = LayaMs,
+                TargetZone = TargetZone, BuildNext = BuildNext, EconomyFocus = EconomyFocus, Maintenance = Maintenance,
+                Source = Source, LayaMs = LayaMs,
                 RagUsed = RagUsed, RagSourceIds = RagSourceIds, RagLatencyMs = RagLatencyMs
             };
             foreach (KeyValuePair<string, float> kv in Confidence) d.Confidence[kv.Key] = kv.Value;
@@ -110,7 +121,9 @@ namespace RTS.Bot
         public int Spearmen, Archers, Cavalry;
         public int CombatUnits => Spearmen + Archers + Cavalry;
         public int IdleCombatUnits;
-        public int TownCenters, Houses, BarracksCount, StableCount, Blacksmiths, Mines, StaffedMines, Farms, Towers, Walls;
+        public int TownCenters, Houses, BarracksCount, StableCount, Blacksmiths, Mines, StaffedMines, Farms, Towers, Walls, HealthCenters;
+        /// <summary>Canı sağlık merkezi eşiğinin (%30) altında olan, merkezde / yolda olmayan kendi birimleri.</summary>
+        public int WoundedUnits;
         public bool BarracksReady, StableReady;
         public bool HasTownCenter => TownCenters > 0;
         public bool HasBarracks => BarracksReady;
@@ -118,6 +131,10 @@ namespace RTS.Bot
         public bool HasBlacksmith => Blacksmiths > 0;
         public bool BarracksPending, StablePending, HousePending, BlacksmithPending;
         public int WeaponLevel, ArmorLevel;
+
+        /// <summary>Bakım adayları (Python facts(): damaged_buildings / critical_buildings / repair_cost).</summary>
+        public int DamagedBuildings, CriticalBuildings;
+        public int RepairWood, RepairFood, RepairGold;
 
         /// <summary>Görünür düşman BİRİMLERİ (tür → adet); bina sayılmaz.</summary>
         public readonly Dictionary<string, int> EnemyUnits = new Dictionary<string, int>();
@@ -138,5 +155,6 @@ namespace RTS.Bot
         /// <summary>Validator'ın şu an kabul edeceği seçenekler (null = kısıt yok; BotPolicy kendi kontrolünü de yapar).</summary>
         public List<string> AllowedUnits;
         public List<string> AllowedBuild;
+        public List<string> AllowedMaintenance;
     }
 }

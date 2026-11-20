@@ -181,7 +181,8 @@ namespace RTS.AI
 
         private void HandleBuildingDestroyed(Building b)
         {
-            if (b != null && b.IsMine && b.Data != null)
+            // Oyuncunun kendi yıktığı bina "kayıp" değildir (Commander yeniden kurmayı önermesin)
+            if (b != null && b.IsMine && b.Data != null && !b.IsDemolished)
             {
                 Record("BUILDING_LOST", b.Data.buildingType.ToString(), b.GridCell);
             }

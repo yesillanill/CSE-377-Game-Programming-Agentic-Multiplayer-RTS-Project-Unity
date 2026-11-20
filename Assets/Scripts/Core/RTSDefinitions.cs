@@ -59,7 +59,9 @@ namespace RTS.Core
         Building = 3,
         Attacking = 4,
         /// <summary>Birim bir savunma kulesinde görevli (kulenin içinde / üstünde); kendi başına hareket etmez ve saldırmaz.</summary>
-        Garrisoned = 5
+        Garrisoned = 5,
+        /// <summary>Birim bir sağlık merkezinin (Health Center / Med Bay) içinde iyileşiyor; haritada görünmez, emir almaz.</summary>
+        Healing = 6
     }
 
     /// <summary>
@@ -85,7 +87,12 @@ namespace RTS.Core
         /// 1x1 duvar (Medieval: Wood → Stone → Brick, Sci-Fi: Cement → Iron → Obsidian). Malzeme yükseltmeleri Blacksmith /
         /// Tech Lab'da araştırılır; araştırma bitince var olan tüm duvarlar can ve görünüş olarak yükseltilir.
         /// </summary>
-        Wall = 8
+        Wall = 8,
+        /// <summary>
+        /// Sağlık merkezi (Medieval: Health Center, Sci-Fi: Med Bay). Canı eşiğin (%30) altına düşen ve o an bir işle
+        /// uğraşmayan kendi birimlerimiz otomatik olarak buraya gelir, birkaç saniye içeride kalıp tam canla çıkar.
+        /// </summary>
+        HealthCenter = 9
     }
 
     /// <summary>

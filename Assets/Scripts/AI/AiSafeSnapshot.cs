@@ -42,6 +42,8 @@ namespace RTS.AI
         public int count;
         public string region = "Unknown";
         public int idle;
+        public int wounded;          // canı %30'un altında, henüz iyileşmeye gitmemiş (HealthCenterRules)
+        public int healing;          // sağlık merkezinde iyileşen veya merkeze yürüyen
     }
 
     [Serializable]
@@ -53,6 +55,12 @@ namespace RTS.AI
         public int under_construction;
         public int queued_units;
         public string region = "Unknown";
+        // Bakım (BuildingMaintenanceRules): tamir edilebilir hasarlı (bakım işi yok, yanmıyor), tamir / yıkım süren binalar
+        public int damaged;
+        public int repairing;
+        public int demolishing;
+        public int min_hp_pct = 100;                           // tamamlanmış binaların en düşük can yüzdesi
+        public AiResources repair_cost = new AiResources();    // en hasarlı tamir edilebilir binanın tamir ücreti (REPAIR bunu seçer)
     }
 
     [Serializable]

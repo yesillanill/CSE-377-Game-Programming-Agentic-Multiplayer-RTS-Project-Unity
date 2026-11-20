@@ -62,7 +62,8 @@ namespace RTS.Bot
 
         private void HandleBuildingDestroyed(Building b)
         {
-            if (b == null || b.OwnerId != team || b.Data == null || b.Data.buildingType == BuildingType.Wall) return;
+            // Botun kendi yıktığı bina kayıp sayılmaz (aksi halde heuristic onu hemen yeniden kurardı)
+            if (b == null || b.OwnerId != team || b.Data == null || b.Data.buildingType == BuildingType.Wall || b.IsDemolished) return;
             RecordEvent("BUILDING_LOST", b.GridCell, b.Data.buildingType.ToString());
         }
 
@@ -104,6 +105,7 @@ namespace RTS.Bot
             {
                 if (u == null || !u.IsAlive || u.Data == null) continue;
                 UnitType t = u.Data.unitType;
+                if (HealthCenterRules.IsBelowThreshold(u.CurrentHealth, u.MaxHealth) && !UnitHealSeeker.IsUnitBusyHealing(u)) w.WoundedUnits++;
                 if (t == UnitType.Worker || u.Data.canGatherAndBuild)
                 {
                     w.Workers++;
@@ -119,10 +121,30 @@ namespace RTS.Bot
                     (ownStats.TryGetValue(key, out var prev) ? prev.n : 0) + 1);
             }
 
+            float worstRepairRatio = float.MaxValue;
             foreach (Building b in Building.GetBuildingsByOwner(team))
             {
                 if (b == null || !b.IsAlive || b.Data == null) continue;
                 bool done = b.IsConstructed;
+                // Bakım adayları: tamamlanmış, yanmayan, bakım işi olmayan binalar (BuildingMaintenanceRules)
+                if (done && !b.IsOnFire && !b.HasMaintenanceJob && b.IsDamaged)
+                {
+                    long hpPct100 = (long)b.CurrentHealth * 100L;
+                    if (hpPct100 < (long)b.MaxHealth * BotPolicy.RepairBelowPercent)
+                    {
+                        w.DamagedBuildings++;
+                        float ratio = b.CurrentHealth / (float)Mathf.Max(1, b.MaxHealth);
+                        if (ratio < worstRepairRatio)
+                        {
+                            worstRepairRatio = ratio;
+                            ResourceCost rc = b.RepairCost;
+                            w.RepairWood = rc.Wood; w.RepairFood = rc.Food; w.RepairGold = rc.Gold;
+                        }
+                    }
+                    if (hpPct100 < (long)b.MaxHealth * BotPolicy.CriticalBelowPercent &&
+                        BuildingMaintenanceRules.CanDemolishType(b.Data.buildingType) && b.TrainingQueue.Count == 0)
+                        w.CriticalBuildings++;
+                }
                 switch (b.Data.buildingType)
                 {
                     case BuildingType.TownCenter: if (done) w.TownCenters++; break;
@@ -137,6 +159,7 @@ namespace RTS.Bot
                         break;
                     case BuildingType.DefenseTower: w.Towers++; break;
                     case BuildingType.Wall: w.Walls++; break;
+                    case BuildingType.HealthCenter: w.HealthCenters++; break;
                 }
             }
             if (RTS.Farming.FarmManager.Instance != null)
@@ -231,8 +254,15 @@ namespace RTS.Bot
             w.AllowedBuild = new List<string> { "none" };
             if (RTS.Farming.FarmManager.Instance != null && state.Wood >= RTS.Farming.FarmManager.PlotWoodCost) w.AllowedBuild.Add("farm");
             foreach (var (id, type) in new[] { ("house", BuildingType.House), ("mine", BuildingType.Mine), ("barracks", BuildingType.Barracks),
-                         ("stable", BuildingType.Stable), ("tower", BuildingType.DefenseTower), ("wall", BuildingType.Wall) })
+                         ("stable", BuildingType.Stable), ("tower", BuildingType.DefenseTower), ("wall", BuildingType.Wall),
+                         ("health_center", BuildingType.HealthCenter) })
                 if (GameActionValidator.ValidateBuildCost(state, type).Ok) w.AllowedBuild.Add(id);
+
+            // Bakım: tamir ücreti ödenebiliyorsa / yıkılabilir kritik bina varsa (işçi kontrolü kural katmanında)
+            w.AllowedMaintenance = new List<string> { "none" };
+            if (w.DamagedBuildings > 0 && state.Wood >= w.RepairWood && state.Food >= w.RepairFood && state.Gold >= w.RepairGold)
+                w.AllowedMaintenance.Add("repair");
+            if (w.CriticalBuildings > 0) w.AllowedMaintenance.Add("demolish");
         }
 
         /// <summary>/bot/decide istek gövdesi (kısa ve güvenli; bkz. ai/decision/bot_decider.py).</summary>
@@ -247,6 +277,10 @@ namespace RTS.Bot
                 population = new BotPopulationDto { current = w.Population, max = w.PopulationCap },
                 combat_units = w.CombatUnits,
                 idle_workers = w.IdleWorkers,
+                wounded_units = w.WoundedUnits,
+                damaged_buildings = w.DamagedBuildings,
+                critical_buildings = w.CriticalBuildings,
+                repair_cost = new BotResourcesDto { wood = w.RepairWood, food = w.RepairFood, gold = w.RepairGold },
                 weapon_level = Mathf.Clamp(w.WeaponLevel, 0, 3),
                 armor_level = Mathf.Clamp(w.ArmorLevel, 0, 4),
                 own_power = Mathf.Max(-1f, w.OwnPower),
@@ -260,6 +294,7 @@ namespace RTS.Bot
                 },
                 allowed_units = w.AllowedUnits != null ? w.AllowedUnits.ToArray() : new[] { "worker", "spearman", "archer", "cavalry" },
                 allowed_build = w.AllowedBuild != null ? w.AllowedBuild.ToArray() : BotPolicy.Builds,
+                allowed_maintenance = w.AllowedMaintenance != null ? w.AllowedMaintenance.ToArray() : new[] { "none" },
             };
             if (r.match_id.Length > 64) r.match_id = r.match_id.Substring(0, 64);
 
@@ -274,6 +309,7 @@ namespace RTS.Bot
             Add("DefenseTower", w.Towers, 0);
             Add("Wall", w.Walls, 0);
             Add("Farm", w.Farms, 0);
+            Add("HealthCenter", w.HealthCenters, 0);
             r.own_buildings = bl.ToArray();
 
             if (RTS.Combat.ResearchManager.Instance != null)

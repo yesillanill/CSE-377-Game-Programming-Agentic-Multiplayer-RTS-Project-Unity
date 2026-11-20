@@ -154,6 +154,10 @@ namespace RTS.UI
             GameCommands.OnActionRejected += ShowWarningToast;
             Mine.OnMineStateChanged += HandleMineStateChanged;
             DefenseTower.OnTowerStateChanged += HandleTowerStateChanged;
+            HealthCenter.OnHealthCenterChanged += HandleHealthCenterChanged;
+            Building.OnMaintenanceChanged += HandleMaintenanceChanged;
+            Building.OnDemolished += HandleBuildingDemolished;
+            UnitHealSeeker.OnHealStateChanged += HandleHealStateChanged;
             Loc.LanguageChanged += HandleLanguageChanged;
         }
 
@@ -191,6 +195,10 @@ namespace RTS.UI
             GameCommands.OnActionRejected -= ShowWarningToast;
             Mine.OnMineStateChanged -= HandleMineStateChanged;
             DefenseTower.OnTowerStateChanged -= HandleTowerStateChanged;
+            HealthCenter.OnHealthCenterChanged -= HandleHealthCenterChanged;
+            Building.OnMaintenanceChanged -= HandleMaintenanceChanged;
+            Building.OnDemolished -= HandleBuildingDemolished;
+            UnitHealSeeker.OnHealStateChanged -= HandleHealStateChanged;
             Loc.LanguageChanged -= HandleLanguageChanged;
             UnbindPrimarySelectedEvents();
         }
@@ -428,6 +436,7 @@ namespace RTS.UI
                 b.OnQueueChanged += OnPrimaryBuildingQueueChanged;
                 b.OnStateChanged += OnPrimaryBuildingStateChanged;
                 primaryBuildingWasConstructed = b.IsConstructed;
+                primaryMaintenanceKey = MaintenanceButtonKey(b);
             }
         }
 
@@ -469,7 +478,26 @@ namespace RTS.UI
                 }
             }
 
+            // Hasar / tamir ücreti / bakım işi değişti: Tamir - Yık - İptal butonları yeniden kurulsun
+            string key = MaintenanceButtonKey(b);
+            if (key != primaryMaintenanceKey && SelectionManager.Instance != null)
+            {
+                primaryMaintenanceKey = key;
+                RefreshSelectionUI(new List<ISelectable>(SelectionManager.Instance.CurrentSelection));
+                return;
+            }
+
             UpdatePrimarySelectionPanel(primarySelected);
+        }
+
+        private string primaryMaintenanceKey = string.Empty;
+
+        /// <summary>Bakım butonlarını etkileyen durum (değişince butonlar yeniden kurulur; ilerleme yüzdesi dahil değildir).</summary>
+        private static string MaintenanceButtonKey(Building b)
+        {
+            if (b == null || !b.IsMine || !b.IsConstructed) return string.Empty;
+            ResourceCost c = b.RepairCost;
+            return $"{b.IsDamaged}|{c.Wood}|{c.Food}|{c.Gold}|{(int)b.MaintenanceJob}|{b.IsMaintenanceWorkerWorking}|{b.IsOnFire}|{b.TrainingQueue.Count > 0}";
         }
 
         /// <summary>
@@ -510,6 +538,53 @@ namespace RTS.UI
             }
         }
 
+        /// <summary>Seçili sağlık merkezinin hasta / yolda sayısı değişti: durum satırı yenilensin.</summary>
+        private void HandleHealthCenterChanged(HealthCenter center)
+        {
+            if (center == null || primarySelected == null) return;
+            if (primarySelected is Building b && b == center.Building)
+            {
+                UpdatePrimarySelectionPanel(primarySelected);
+            }
+        }
+
+        /// <summary>
+        /// Seçili binada tamir / yıkım başladı, işçi vardı veya iş bitti: butonlar (Tamir / Yık / İptal) ve durum satırı
+        /// yenilensin. Seçili işçi bu işi yapıyorsa yalnızca paneli güncellenir.
+        /// </summary>
+        private void HandleMaintenanceChanged(Building building)
+        {
+            if (building == null || primarySelected == null || SelectionManager.Instance == null) return;
+            if (primarySelected is Building b && b == building)
+            {
+                if (building.IsDemolished) return; // bina kaldırılıyor; seçim OnDestroy'da bırakılır
+                RefreshSelectionUI(new List<ISelectable>(SelectionManager.Instance.CurrentSelection));
+            }
+            else if (primarySelected is Unit)
+            {
+                UpdatePrimarySelectionPanel(primarySelected);
+            }
+        }
+
+        /// <summary>Kendi binamızın yıkımı bitti: iade edilen kaynak kısa mesajla gösterilir.</summary>
+        private void HandleBuildingDemolished(Building building, ResourceCost refund)
+        {
+            if (building == null || !building.IsMine) return;
+            string name = Loc.T(building.DisplayName);
+            string amount = refund.IsZero ? Loc.T("nothing") : FormatCostShort(refund.Wood, refund.Food, refund.Gold);
+            ShowWarningToast(Loc.F("{0} demolished: +{1} refunded", name, amount));
+        }
+
+        /// <summary>Seçili birim iyileşmeye gitti / vazgeçti: durum satırı yenilensin.</summary>
+        private void HandleHealStateChanged(UnitHealSeeker seeker)
+        {
+            if (seeker == null || primarySelected == null) return;
+            if (primarySelected is Unit u && u == seeker.Unit)
+            {
+                UpdatePrimarySelectionPanel(primarySelected);
+            }
+        }
+
         private void OnPrimaryUnitDamaged(Unit u)
         {
             if (primarySelected == (ISelectable)u)
@@ -528,10 +603,8 @@ namespace RTS.UI
 
         private void OnPrimaryBuildingQueueChanged(Building b)
         {
-            if (primarySelected == (ISelectable)b)
-            {
-                UpdatePrimarySelectionPanel(primarySelected);
-            }
+            // Kuyruk boşalınca / dolunca "Yık" butonunun etkinliği değişir: bakım anahtarı kontrolü aynı yoldan yapılır
+            OnPrimaryBuildingStateChanged(b);
         }
 
         private void UpdatePrimarySelectionPanel(ISelectable sel)
@@ -636,6 +709,15 @@ namespace RTS.UI
                     string fireState = Loc.T(wg.IsExtinguishing ? "Extinguishing fire" : "Running to the fire");
                     lines.Add($"<color=#{fireHex}>{fireState}</color>");
                 }
+                else if (wg != null && wg.IsDoingMaintenance && wg.MaintenanceBuilding != null)
+                {
+                    Building mb = wg.MaintenanceBuilding;
+                    string jobLine = Loc.F(wg.MaintenanceStatusKey, Loc.T(mb.DisplayName));
+                    string pctText = wg.IsWorkingOnMaintenance
+                        ? $"  <color=#{muted}>{Mathf.FloorToInt(mb.MaintenanceProgress * 100f)}%</color>"
+                        : string.Empty;
+                    lines.Add($"<color=#{accent}>{jobLine}</color>{pctText}");
+                }
                 else if (wg != null && wg.IsMining)
                 {
                     string goldHex = ColorUtility.ToHtmlStringRGB(UITheme.Gold);
@@ -650,6 +732,14 @@ namespace RTS.UI
                 {
                     string resourceName = Loc.T(wg.ActiveResourceType.ToString());
                     lines.Add($"{Loc.F("Gathering {0}", resourceName)}  <color=#{muted}>({wg.CarriedAmount}/{wg.MaxCapacity})</color>");
+                }
+
+                // Sağlık merkezine giden yaralı birim (içerideyken seçilemez)
+                UnitHealSeeker healSeeker = u.IsMine ? u.GetComponent<UnitHealSeeker>() : null;
+                if (healSeeker != null && healSeeker.IsGoingToHeal)
+                {
+                    string healHex = ColorUtility.ToHtmlStringRGB(UITheme.Success);
+                    lines.Add($"<color=#{healHex}>{Loc.F("Going to the {0} to heal", Loc.T(HealthCenterRules.DisplayName))}</color>");
                 }
 
                 // Farklı türlerden birlikte taşınan yük (Town Center'da hepsi birlikte bırakılır)
@@ -688,6 +778,16 @@ namespace RTS.UI
                     lines.Add($"<color=#{muted}>{Loc.T("Training queue")}</color>  {b.TrainingQueue.Count} / {Building.MaxTrainingQueueSize}");
                 }
 
+                // Tamir / yıkım durumu (yalnızca kendi binamız; iş sahibin client'ında yürür)
+                if (b.IsMine && b.HasMaintenanceJob)
+                {
+                    string jobName = Loc.T(b.IsBeingRepaired ? "Repairing" : "Being demolished");
+                    string jobState = b.IsMaintenanceWorkerWorking
+                        ? $"{Mathf.FloorToInt(b.MaintenanceProgress * 100f)}%"
+                        : $"<color=#{muted}>{Loc.T("Worker on the way")}</color>";
+                    lines.Add($"<color=#{accent}>{jobName}</color>  {jobState}");
+                }
+
                 Mine mine = b.IsConstructed ? Mine.FromBuilding(b) : null;
                 if (mine != null)
                 {
@@ -708,6 +808,27 @@ namespace RTS.UI
                             lines.Add($"{workerLine}     <color=#{muted}>{Loc.F("Idle - assign a worker ({0})", rateText)}</color>");
                             break;
                     }
+                }
+
+                HealthCenter healthCenter = b.IsConstructed ? HealthCenter.FromBuilding(b) : null;
+                if (healthCenter != null)
+                {
+                    string healHex = ColorUtility.ToHtmlStringRGB(UITheme.Success);
+                    int pct = HealthCenterRules.LowHealthThresholdPercent;
+                    string patientLine = $"<color=#{muted}>{Loc.T("PATIENTS")}</color>  {healthCenter.PatientCount} / {HealthCenterRules.Capacity}";
+                    if (healthCenter.PatientCount > 0)
+                    {
+                        lines.Add($"{patientLine}     <color=#{healHex}>{Loc.T("Healing")}</color>");
+                    }
+                    else if (b.IsMine && healthCenter.ReservedCount > 0)
+                    {
+                        lines.Add($"{patientLine}     <color=#{accent}>{Loc.F("{0} on the way", healthCenter.ReservedCount)}</color>");
+                    }
+                    else
+                    {
+                        lines.Add(patientLine);
+                    }
+                    lines.Add($"<color=#{muted}>{Loc.F("Units below {0}% HP come here when idle ({1}s)", pct, HealthCenterRules.HealSeconds.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))}</color>");
                 }
 
                 Wall wall = Wall.FromBuilding(b);
@@ -805,6 +926,9 @@ namespace RTS.UI
                 // Savunma kulesi yalnızca altınla kurulur (Medieval: Archer Tower, Sci-Fi: Rocket Turret)
                 CreateBuildButton(BuildingType.DefenseTower, DefenseTowerRules.GetDefaultDisplayName(GameModeController.CurrentModeType),
                     0, 0, DefenseTowerRules.DefaultGoldCost);
+                // Sağlık merkezi: yaralı birimler (%30 altı) kendiliğinden gelip iyileşir (Medieval: Health Center, Sci-Fi: Med Bay)
+                CreateBuildButton(BuildingType.HealthCenter, HealthCenterRules.GetDefaultDisplayName(GameModeController.CurrentModeType),
+                    HealthCenterRules.DefaultWoodCost, HealthCenterRules.DefaultFoodCost, HealthCenterRules.DefaultGoldCost);
                 // Duvar: güncel malzemeyle (Wood / Stone / Brick, Cement / Iron / Obsidian) çizilir, maliyet hep aynıdır
                 CreateWallButton();
                 CreateFarmButton();
@@ -858,6 +982,9 @@ namespace RTS.UI
                     CreateUpgradeButton(b, UpgradeLine.Armor);
                     CreateUpgradeButton(b, UpgradeLine.Wall);
                 }
+
+                // Tamir / yıkım (tek işçi): Town Center yıkılamaz, tamir yalnızca hasarlı binada
+                CreateMaintenanceButtons(b);
 
                 if (b.Data.researchableTechs != null)
                 {
@@ -950,6 +1077,42 @@ namespace RTS.UI
             if (btn != null && busy)
             {
                 btn.interactable = false;
+            }
+        }
+
+        /// <summary>
+        /// Seçili binanın bakım butonları. İş yoksa: "Repair (ücret)" (hasarlıysa) ve "Demolish (+%50 iade)" (Town Center hariç).
+        /// İş sürüyorsa: "Cancel Repair / Cancel Demolition". İşi en yakın uygun işçi yapar (GameCommands.PickMaintenanceWorker).
+        /// </summary>
+        private void CreateMaintenanceButtons(Building b)
+        {
+            Building captured = b;
+            if (b.HasMaintenanceJob)
+            {
+                string label = Loc.T(b.IsBeingRepaired ? "Cancel Repair" : "Cancel Demolition");
+                // İlerleme yüzdesi durum satırında; buton yalnızca iş durumu değişince yeniden kurulur
+                string state = Loc.T(b.IsMaintenanceWorkerWorking ? "Working" : "On the way");
+                CreateCommandButton($"{label}\n({state})", () => GameCommands.RequestCancelMaintenance(captured));
+                return;
+            }
+
+            if (b.IsDamaged)
+            {
+                ResourceCost cost = b.RepairCost;
+                string costText = FormatCostShort(cost.Wood, cost.Food, cost.Gold);
+                if (string.IsNullOrEmpty(costText)) costText = Loc.T("Free");
+                Button repairBtn = CreateCommandButton($"{Loc.T("Repair")}\n({costText})", () => GameCommands.RequestRepair(captured));
+                if (repairBtn != null && b.IsOnFire) repairBtn.interactable = false;
+            }
+
+            BuildingType type = b.Data != null ? b.Data.buildingType : BuildingType.None;
+            if (BuildingMaintenanceRules.CanDemolishType(type))
+            {
+                ResourceCost refund = b.DemolishRefund;
+                string refundText = FormatCostShort(refund.Wood, refund.Food, refund.Gold);
+                string sub = string.IsNullOrEmpty(refundText) ? Loc.T("No refund") : "+" + refundText;
+                Button demolishBtn = CreateCommandButton($"{Loc.T("Demolish")}\n({sub})", () => GameCommands.RequestDemolish(captured));
+                if (demolishBtn != null && (b.IsOnFire || b.TrainingQueue.Count > 0)) demolishBtn.interactable = false;
             }
         }
 

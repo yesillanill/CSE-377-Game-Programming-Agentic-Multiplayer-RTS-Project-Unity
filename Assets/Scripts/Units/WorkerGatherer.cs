@@ -34,7 +34,9 @@ namespace RTS.Units
             MovingToFarm,
             WorkingFarm,
             MovingToMine,
-            WorkingMine
+            WorkingMine,
+            MovingToMaintenance,
+            DoingMaintenance
         }
 
         private Unit unit;
@@ -58,6 +60,9 @@ namespace RTS.Units
         private Vector2 lastNodePosition;
 
         private Building targetBuildingToConstruct;
+
+        // Bakım (tamir / yıkım): işin durumu binada (Building.MaintenanceJob), işçi yalnızca gidip çalışır
+        private Building targetMaintenanceBuilding;
 
         // Tarım: işçinin ekmek / biçmek için gittiği tarla
         private FarmPlot targetFarm;
@@ -140,6 +145,12 @@ namespace RTS.Units
         /// <summary>İşçi bir madene atanmış mı (yolda veya girişte çalışıyor)?</summary>
         public bool IsMining => stage == GatherStage.MovingToMine || stage == GatherStage.WorkingMine;
 
+        /// <summary>
+        /// İşçinin aktif bir işi var mı (toplama, bırakma, inşa, yangın söndürme, tarla veya maden)?
+        /// Sağlık merkezine kendiliğinden gitme kararı (UnitHealSeeker) yalnızca işi olmayan işçiler için verilir.
+        /// </summary>
+        public bool HasActiveJob => stage != GatherStage.None;
+
         /// <summary>İşçi maden girişine ulaşmış ve çalışıyor mu?</summary>
         public bool IsWorkingInMine => stage == GatherStage.WorkingMine;
 
@@ -163,6 +174,16 @@ namespace RTS.Units
             }
         }
         public bool IsExtinguishing => stage == GatherStage.ExtinguishingFire;
+
+        /// <summary>İşçi şantiyenin dibinde inşaat yapıyor mu? (Yolda değil.)</summary>
+        public bool IsConstructing => stage == GatherStage.ConstructingBuilding && targetBuildingToConstruct != null;
+
+        /// <summary>İnşa etmeye gittiği / inşa ettiği bina (yoksa null).</summary>
+        public Building ConstructionTarget =>
+            stage == GatherStage.MovingToBuildSite || stage == GatherStage.ConstructingBuilding ? targetBuildingToConstruct : null;
+
+        /// <summary>Söndürmeye gittiği / söndürdüğü bina (yangınla uğraşmıyorsa null).</summary>
+        public Building FirefightingTarget => IsFirefighting ? targetBurningBuilding : null;
 
         /// <summary>Birim yangın söndürmekle meşgul bir işçi mi? (Bu sırada oyuncu komutu alamaz.)</summary>
         public static bool IsUnitFirefighting(Unit u)
@@ -247,6 +268,7 @@ namespace RTS.Units
                 ClearFarmTarget();
                 ClearMineTarget();
                 ClearFirefightingState();
+                ClearMaintenanceTarget();
                 OnGatherStateChanged?.Invoke(this);
             }
 
@@ -281,7 +303,7 @@ namespace RTS.Units
             idleTimeForAutoFarm = 0f;
 
             if (stage != GatherStage.HarvestingAtNode && stage != GatherStage.ExtinguishingFire &&
-                stage != GatherStage.WorkingFarm && stage != GatherStage.WorkingMine)
+                stage != GatherStage.WorkingFarm && stage != GatherStage.WorkingMine && stage != GatherStage.DoingMaintenance)
             {
                 ResetVisualScale();
             }
@@ -321,6 +343,12 @@ namespace RTS.Units
                 case GatherStage.WorkingMine:
                     TickWorkingMine();
                     break;
+                case GatherStage.MovingToMaintenance:
+                    TickMovingToMaintenance();
+                    break;
+                case GatherStage.DoingMaintenance:
+                    TickDoingMaintenance();
+                    break;
             }
         }
 
@@ -329,6 +357,7 @@ namespace RTS.Units
             ResetVisualScale();
             ClearFarmTarget();
             ClearMineTarget(exitBuilding: false);
+            ClearMaintenanceTarget();
         }
 
         /// <summary>
@@ -386,6 +415,7 @@ namespace RTS.Units
             ClearFirefightingState();
             ClearFarmTarget();
             ClearMineTarget();
+            ClearMaintenanceTarget();
 
             // Zaten aynı düğümü topluyorsak zamanlayıcıyı sıfırlama
             if (targetNode == node && (stage == GatherStage.HarvestingAtNode || stage == GatherStage.MovingToNode))
@@ -471,10 +501,12 @@ namespace RTS.Units
             ClearFirefightingState();
             ClearFarmTarget();
             ClearMineTarget();
+            ClearMaintenanceTarget();
             targetNode = null;
             targetBuildingToConstruct = building;
 
-            movement.MoveToFootprintNeighbor(building.BottomLeftCell, building.Footprint, changeUnitStateToMoving: false);
+            repathTimer = 0.45f;
+            movement.MoveToBuildingSide(building.BottomLeftCell, building.Footprint);
             stage = GatherStage.MovingToBuildSite;
             unit.SetState(UnitState.Building);
         }
@@ -491,8 +523,171 @@ namespace RTS.Units
             ClearFarmTarget();
             ClearMineTarget();
             ClearFirefightingState();
+            ClearMaintenanceTarget();
             idleTimeForAutoFarm = 0f;
             OnGatherStateChanged?.Invoke(this);
+        }
+
+        // =====================================================================
+        // Bakım (tamir / yıkım): tek işçi binanın yanına gider ve iş süresi boyunca çalışır
+        // =====================================================================
+
+        /// <summary>İşçi bir binayı tamir etmeye / yıkmaya gidiyor ya da çalışıyor mu?</summary>
+        public bool IsDoingMaintenance => (stage == GatherStage.MovingToMaintenance || stage == GatherStage.DoingMaintenance) &&
+                                          targetMaintenanceBuilding != null;
+
+        /// <summary>İşçi binanın yanında tamir / yıkım işini yapıyor mu? (false: yolda.)</summary>
+        public bool IsWorkingOnMaintenance => stage == GatherStage.DoingMaintenance && targetMaintenanceBuilding != null;
+
+        /// <summary>Tamir / yıkım yapılan bina (yoksa null).</summary>
+        public Building MaintenanceBuilding => IsDoingMaintenance ? targetMaintenanceBuilding : null;
+
+        /// <summary>İşçi verilen binanın bakım işinde mi? (Building'in iş geçerliliği kontrolü için.)</summary>
+        public bool IsTargetingMaintenance(Building building)
+        {
+            return building != null && targetMaintenanceBuilding == building && IsDoingMaintenance && unit != null && unit.IsAlive;
+        }
+
+        /// <summary>Birim bakım işi yapan bir işçi mi?</summary>
+        public static bool IsUnitDoingMaintenance(Unit u)
+        {
+            if (u == null) return false;
+            WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+            return wg != null && wg.IsDoingMaintenance;
+        }
+
+        /// <summary>HUD için bakım işinin kısa açıklaması (İngilizce anahtar; Loc.T ile çevrilir).</summary>
+        public string MaintenanceStatusKey
+        {
+            get
+            {
+                Building b = MaintenanceBuilding;
+                if (b == null) return string.Empty;
+                bool repair = b.MaintenanceJob == BuildingMaintenanceJob.Repair;
+                if (stage == GatherStage.MovingToMaintenance)
+                    return repair ? "Going to repair {0}" : "Going to demolish {0}";
+                return repair ? "Repairing {0}" : "Demolishing {0}";
+            }
+        }
+
+        /// <summary>
+        /// İşçiyi binanın tamir / yıkım işine gönderir (GameCommands.RequestRepair / RequestDemolish; doğrulama ve ödeme
+        /// orada yapılır). İşçi önceki işini bırakır. Bina işi kabul etmezse false döner (çağıran ücreti iade eder).
+        /// </summary>
+        public bool StartMaintenance(Building building, BuildingMaintenanceJob job, ResourceCost paidRepairCost)
+        {
+            if (unit == null || !unit.HasAuthority || !unit.IsAlive || building == null || !building.IsAlive || IsFirefighting)
+                return false;
+            if (building.OwnerId != unit.OwnerId || job == BuildingMaintenanceJob.None)
+                return false;
+
+            hasReceivedMoveOrGatherCommand = true;
+            ResetVisualScale();
+            ClearFirefightingState();
+            ClearFarmTarget();
+            ClearMineTarget();
+            ClearMaintenanceTarget();
+            targetNode = null;
+            targetBuildingToConstruct = null;
+
+            if (!building.BeginMaintenance(job, this, paidRepairCost))
+            {
+                stage = GatherStage.None;
+                unit.SetState(UnitState.Idle);
+                OnGatherStateChanged?.Invoke(this);
+                return false;
+            }
+
+            targetMaintenanceBuilding = building;
+            repathTimer = 0.45f;
+            movement.MoveToBuildingSide(building.BottomLeftCell, building.Footprint);
+            stage = GatherStage.MovingToMaintenance;
+            unit.SetState(UnitState.Building);
+            OnGatherStateChanged?.Invoke(this);
+            return true;
+        }
+
+        /// <summary>Bakım işini bırakır; bina işi iptal eder (tamirde yapılmamış kısmın ücreti iade edilir).</summary>
+        private void ClearMaintenanceTarget()
+        {
+            if (targetMaintenanceBuilding == null) return;
+            Building b = targetMaintenanceBuilding;
+            targetMaintenanceBuilding = null;
+            if (b != null) b.CancelMaintenance(this);
+        }
+
+        /// <summary>Bina bakım işini bitirdi / iptal etti / yıkıldı: işçi boşta kalır (Building çağırır).</summary>
+        public void NotifyMaintenanceEnded(Building building)
+        {
+            if (building == null || targetMaintenanceBuilding != building) return;
+            targetMaintenanceBuilding = null;
+            if (stage == GatherStage.MovingToMaintenance || stage == GatherStage.DoingMaintenance)
+            {
+                ResetVisualScale();
+                stage = GatherStage.None;
+                if (movement != null) movement.StopMoving(setIdleState: false);
+                if (unit != null && unit.IsAlive) unit.SetState(UnitState.Idle);
+                idleTimeForAutoFarm = 0f;
+                OnGatherStateChanged?.Invoke(this);
+            }
+        }
+
+        private bool IsMaintenanceTargetValid()
+        {
+            Building b = targetMaintenanceBuilding;
+            return b != null && b.IsAlive && b.HasMaintenanceJob && b.MaintenanceWorker == this;
+        }
+
+        private void AbandonMaintenance()
+        {
+            ResetVisualScale();
+            ClearMaintenanceTarget();
+            stage = GatherStage.None;
+            unit.SetState(UnitState.Idle);
+            OnGatherStateChanged?.Invoke(this);
+        }
+
+        private void TickMovingToMaintenance()
+        {
+            if (!IsMaintenanceTargetValid())
+            {
+                AbandonMaintenance();
+                return;
+            }
+
+            Building b = targetMaintenanceBuilding;
+
+            // Tamir / yıkım yalnızca binanın dibinden (bitişik hücreden) yapılır
+            if (HasReachedBuildingSide(b))
+            {
+                stage = GatherStage.DoingMaintenance;
+                b.NotifyMaintenanceWorkerArrived(this);
+                OnGatherStateChanged?.Invoke(this);
+            }
+        }
+
+        private void TickDoingMaintenance()
+        {
+            if (!IsMaintenanceTargetValid())
+            {
+                AbandonMaintenance();
+                return;
+            }
+
+            Building b = targetMaintenanceBuilding;
+            Vector2 toBuilding = (Vector2)b.transform.position - (Vector2)transform.position;
+            if (movement != null && toBuilding.sqrMagnitude > 0.0025f)
+            {
+                movement.FaceTowards(toBuilding);
+            }
+
+            ApplyWorkPulse();
+
+            // İş bitince bina NotifyMaintenanceEnded ile işçiyi boşa çıkarır (yıkımda bina kaldırılır)
+            if (b.AddMaintenanceWork(this, Time.deltaTime) && targetMaintenanceBuilding != null)
+            {
+                NotifyMaintenanceEnded(targetMaintenanceBuilding);
+            }
         }
 
         // =====================================================================
@@ -519,6 +714,7 @@ namespace RTS.Units
             ClearFirefightingState();
             ClearFarmTarget();
             ClearMineTarget();
+            ClearMaintenanceTarget();
             targetNode = null;
             targetBuildingToConstruct = null;
 
@@ -754,6 +950,7 @@ namespace RTS.Units
             ClearFirefightingState();
             ClearFarmTarget();
             ClearMineTarget();
+            ClearMaintenanceTarget();
             targetNode = null;
             targetBuildingToConstruct = null;
             returnToFarmingAfterDropOff = false;
@@ -921,12 +1118,14 @@ namespace RTS.Units
             ClearFarmTarget();
             // Yangın sırasında maden boşalır (üretim durur); yangın bitince işçi madene geri döner
             ClearMineTarget();
+            // Tamir / yıkım işi bırakılır (tamirde yapılmamış kısmın ücreti iade edilir)
+            ClearMaintenanceTarget();
             targetNode = null;
             targetBuildingToConstruct = null;
             targetBurningBuilding = burningBuilding;
 
             repathTimer = 0.45f;
-            movement.MoveToFootprintNeighbor(burningBuilding.BottomLeftCell, burningBuilding.Footprint, changeUnitStateToMoving: false);
+            movement.MoveToBuildingSide(burningBuilding.BottomLeftCell, burningBuilding.Footprint);
             stage = GatherStage.MovingToFire;
             unit.SetState(UnitState.Building);
             OnGatherStateChanged?.Invoke(this);
@@ -949,35 +1148,11 @@ namespace RTS.Units
                 return;
             }
 
-            // İşçi binanın footprint'i içindeyse önce dışarı çıksın
-            if (b.ContainsCell(unit.GridCell))
+            // Söndürme yalnızca yanan binanın dibinden (bitişik hücreden) yapılır
+            if (HasReachedBuildingSide(b))
             {
-                if (!movement.IsMoving)
-                {
-                    movement.MoveToFootprintNeighbor(b.BottomLeftCell, b.Footprint, changeUnitStateToMoving: false);
-                }
-                return;
-            }
-
-            float reachDist = Mathf.Max(b.Footprint.x, b.Footprint.y) * 0.5f + 1.85f;
-            float dist = Vector2.Distance(transform.position, b.transform.position);
-
-            if (dist <= reachDist || HasArrivedAtAssignedCellNear(dist, reachDist))
-            {
-                movement.StopMoving(setIdleState: false);
                 stage = GatherStage.ExtinguishingFire;
                 OnGatherStateChanged?.Invoke(this);
-                return;
-            }
-
-            if (!movement.IsMoving)
-            {
-                repathTimer -= Time.deltaTime;
-                if (repathTimer <= 0f)
-                {
-                    repathTimer = 0.45f;
-                    movement.MoveToFootprintNeighbor(b.BottomLeftCell, b.Footprint, changeUnitStateToMoving: false);
-                }
             }
         }
 
@@ -1004,6 +1179,22 @@ namespace RTS.Units
         /// <summary>Yangın söndü (veya bina yıkıldı): işçi yangından önceki işine geri döner.</summary>
         private void FinishFirefighting()
         {
+            // Takımın başka yanan binası varsa en yakınına geç; önceki iş (resume*) yangın tamamen bitince sürdürülür
+            Building next = RTS.Disasters.DisasterManager.Instance != null
+                ? RTS.Disasters.DisasterManager.Instance.FindNearestBurningBuilding(unit.OwnerId, transform.position, targetBurningBuilding)
+                : null;
+            if (next != null)
+            {
+                ResetVisualScale();
+                targetBurningBuilding = next;
+                repathTimer = 0.45f;
+                movement.MoveToBuildingSide(next.BottomLeftCell, next.Footprint);
+                stage = GatherStage.MovingToFire;
+                unit.SetState(UnitState.Building);
+                OnGatherStateChanged?.Invoke(this);
+                return;
+            }
+
             ResourceNode node = resumeNodeAfterFire;
             Building construction = resumeConstructionAfterFire;
             Mine mine = resumeMineAfterFire;
@@ -1355,36 +1546,30 @@ namespace RTS.Units
                 return;
             }
 
-            // İşçi binanın footprint'i içindeyse önce dışarı çıksın (aksi halde binanın içinde inşa ederdi)
-            if (targetBuildingToConstruct.ContainsCell(unit.GridCell))
+            // İnşaat yalnızca şantiyenin dibinden (bitişik hücreden) yapılır; binanın içinde / uzakta kalan işçi oraya yürür
+            if (HasReachedBuildingSide(targetBuildingToConstruct))
             {
-                if (!movement.IsMoving)
-                {
-                    movement.MoveToFootprintNeighbor(targetBuildingToConstruct.BottomLeftCell, targetBuildingToConstruct.Footprint, changeUnitStateToMoving: false);
-                }
-                return;
-            }
-
-            float reachDist = Mathf.Max(targetBuildingToConstruct.Footprint.x, targetBuildingToConstruct.Footprint.y) * 0.5f + 1.85f;
-            float dist = Vector2.Distance(transform.position, targetBuildingToConstruct.transform.position);
-
-            if (dist <= reachDist || HasArrivedAtAssignedCellNear(dist, reachDist))
-            {
-                movement.StopMoving(setIdleState: false);
                 stage = GatherStage.ConstructingBuilding;
-                return;
             }
+        }
 
-            // Yol bitti ama şantiyeye ulaşılamadı: yeniden yol bul (uzaktan inşa edilmesin)
-            if (!movement.IsMoving)
+        /// <summary>
+        /// İşçi binanın DİBİNE (footprint'e bitişik bir hücreye) ulaşıp durdu mu? İnşa, tamir, yıkım ve yangın söndürme
+        /// yalnızca buradan yapılır (uzaktan değil). Bitişik hücrede değilse (yol bitti, binanın içinde kaldı, bitişik
+        /// hücrelerin hepsi doluydu) kısa aralıklarla boş bir bitişik hücreye yeniden yol aranır.
+        /// </summary>
+        private bool HasReachedBuildingSide(Building b)
+        {
+            if (b == null || movement.IsMoving) return false;
+            if (BuildingAdjacency.IsAdjacent(unit.GridCell, b.BottomLeftCell, b.Footprint)) return true;
+
+            repathTimer -= Time.deltaTime;
+            if (repathTimer <= 0f)
             {
-                repathTimer -= Time.deltaTime;
-                if (repathTimer <= 0f)
-                {
-                    repathTimer = 0.45f;
-                    movement.MoveToFootprintNeighbor(targetBuildingToConstruct.BottomLeftCell, targetBuildingToConstruct.Footprint, changeUnitStateToMoving: false);
-                }
+                repathTimer = 0.45f;
+                movement.MoveToBuildingSide(b.BottomLeftCell, b.Footprint);
             }
+            return false;
         }
 
         /// <summary>

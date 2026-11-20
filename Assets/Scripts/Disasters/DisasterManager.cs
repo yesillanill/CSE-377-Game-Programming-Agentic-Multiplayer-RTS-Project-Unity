@@ -20,8 +20,10 @@ namespace RTS.Disasters
     /// <summary>
     /// Her iki oyun modunda (Medieval / Sci-Fi) rastgele zamanlarda yerel oyuncunun başına gelen felaketleri yönetir.
     /// Game sahnesinde hazır bulunur; GameBootstrap dünya kurulumunu bitirince BeginMatch() ile zamanlayıcı başlar.
-    /// - Yangın: rastgele bir binada çıkar; yangın sürdükçe kaynakların toplam %10'u azar azar kaybolur.
-    ///   Tüm işçiler işini bırakıp yangını söndürmeye koşar ve yangın sönene kadar başka komut alamaz.
+    /// - Yangın: rastgele bir binada çıkar (Town Center daha düşük ağırlıkla; bkz. FireRules); yakındaki binalar da aynı anda
+    ///   tutuşabilir ve söndürülmeyen yangın komşu binaya sıçrayabilir (takım başına en fazla 3 bina). Yangın sürdükçe
+    ///   kaynakların toplam %10'u azar azar kaybolur. Tüm işçiler işini bırakıp yanan binalara dağılır (her binaya en az
+    ///   bir işçi) ve yangın tamamen sönene kadar başka komut alamaz.
     ///   Söndürme, en az bir işçi binanın başında çalışırken belirli bir süre alır (işçi yoksa yangın çok yavaş kendiliğinden söner).
     /// - Salgın: belirli bir süre sürer ve bu sürede birimlerin 1, 2 veya 3 tanesi ölür.
     /// Yangın ve salgın birbirinden bağımsız takip edilir: çok nadiren (simultaneousDisasterChance) bir felaket sürerken
@@ -83,10 +85,22 @@ namespace RTS.Disasters
             public DisasterType OverlapType;
             public float OverlapTimer;
 
-            // Yangın durumu
+            // Yangın durumu (aynı anda birden fazla bina yanabilir)
             public bool FireActive;
-            public Building FireBuilding;
-            public float FireRemainingWork;
+            public readonly List<FireSite> FireSites = new List<FireSite>();
+            public float FireSpreadTimer;
+            public int FireBuildingsLost;
+
+            /// <summary>Hâlâ yanan ilk bina (yoksa null; eski tek-bina API'si için).</summary>
+            public Building FireBuilding
+            {
+                get
+                {
+                    for (int i = 0; i < FireSites.Count; i++)
+                        if (!FireSites[i].Done && FireSites[i].Building != null) return FireSites[i].Building;
+                    return null;
+                }
+            }
             public readonly int[] FireLossPlanned = new int[3];   // Yangın sonunda ulaşılacak toplam kayıp (oyuncuya gösterilmez)
             public readonly int[] FireLossApplied = new int[3];   // Şu ana kadar silinmesi planlanan kısım
             public readonly int[] FireLossActual = new int[3];    // Gerçekten silinen (popup'ta gösterilen)
@@ -104,7 +118,20 @@ namespace RTS.Disasters
             public bool IsActive(DisasterType type) => type == DisasterType.Fire ? FireActive : PlagueActive;
         }
 
-        /// <summary>Felaket başladı: (takım, tür, hedef hücre, ayrıntı = yanan binanın türü). Bot ve AI Komutan kendi takımını dinler.</summary>
+        /// <summary>Yanan tek bir bina ve kalan söndürme işi.</summary>
+        private sealed class FireSite
+        {
+            public Building Building;
+            public string Type;
+            public float RemainingWork;
+            public bool Done;
+            public bool Lost;
+        }
+
+        /// <summary>
+        /// Felaket başladı: (takım, tür, hedef hücre, ayrıntı = yanan binanın türü). Bot ve AI Komutan kendi takımını dinler.
+        /// Yangında TUTUŞAN HER BİNA için ayrı tetiklenir (aynı anda tutuşanlar ve sonradan sıçrayanlar dahil).
+        /// </summary>
         public static event Action<int, DisasterType, Vector2Int, string> DisasterStarted;
 
         /// <summary>Felaket bitti: (takım, tür, binayı kaybettik mi / ölen birim sayısı, ayrıntı).</summary>
@@ -134,11 +161,39 @@ namespace RTS.Disasters
 
         public bool IsActive(DisasterType type) => Local.IsActive(type);
 
-        /// <summary>Takımın şu an yanan binası (yoksa null). Bot karşı önlem için kullanır (yalnızca kendi takımı).</summary>
+        /// <summary>Takımın şu an yanan (ilk) binası (yoksa null). Bot karşı önlem için kullanır (yalnızca kendi takımı).</summary>
         public Building GetBurningBuilding(int team)
         {
             TeamState s = Find(team);
             return s != null && s.FireActive ? s.FireBuilding : null;
+        }
+
+        /// <summary>Takımın şu an yanan tüm binaları.</summary>
+        public List<Building> GetBurningBuildings(int team)
+        {
+            List<Building> list = new List<Building>();
+            TeamState s = Find(team);
+            if (s == null || !s.FireActive) return list;
+            for (int i = 0; i < s.FireSites.Count; i++)
+            {
+                FireSite f = s.FireSites[i];
+                if (!f.Done && f.Building != null && f.Building.IsAlive && f.Building.IsOnFire) list.Add(f.Building);
+            }
+            return list;
+        }
+
+        /// <summary>Takımın verilen noktaya en yakın yanan binası (exclude hariç; yoksa null). Söndüren işçi bir yangın bitince buna geçer.</summary>
+        public Building FindNearestBurningBuilding(int team, Vector2 from, Building exclude = null)
+        {
+            Building best = null;
+            float bestSq = float.MaxValue;
+            foreach (Building b in GetBurningBuildings(team))
+            {
+                if (b == exclude) continue;
+                float sq = ((Vector2)b.transform.position - from).sqrMagnitude;
+                if (sq < bestSq) { bestSq = sq; best = b; }
+            }
+            return best;
         }
 
         public bool IsPlagueActiveFor(int team)
@@ -352,8 +407,49 @@ namespace RTS.Disasters
             List<Building> candidates = FireCandidates(s.Team);
             if (candidates.Count == 0) return false;
 
-            s.FireBuilding = candidates[UnityEngine.Random.Range(0, candidates.Count)];
-            s.FireRemainingWork = Mathf.Max(1f, fireExtinguishDuration);
+            // Rastgele bina (başka aday varken Town Center daha düşük ağırlıkla), ardından yakın binalar aynı anda tutuşabilir
+            bool hasNonTownCenter = candidates.Exists(b => b.Data == null || b.Data.buildingType != BuildingType.TownCenter);
+            List<float> weights = new List<float>(candidates.Count);
+            List<(Vector2Int bl, Vector2Int fp)> shapes = new List<(Vector2Int, Vector2Int)>(candidates.Count);
+            foreach (Building b in candidates)
+            {
+                weights.Add(FireRules.PickWeight(b.Data != null ? b.Data.buildingType : BuildingType.None, hasNonTownCenter));
+                shapes.Add((b.BottomLeftCell, b.Footprint));
+            }
+            int primary = FireRules.PickWeighted(weights, UnityEngine.Random.value);
+            if (primary < 0) return false;
+            List<int> cluster = FireRules.ChooseCluster(shapes, primary, () => UnityEngine.Random.value);
+            return BeginFire(s, cluster.ConvertAll(i => candidates[i]));
+        }
+
+        /// <summary>
+        /// Test / debug: verilen binalarda (takımın yangın adayları arasından) hemen yangın başlatır. Zaten yangın varsa
+        /// veya binaların hiçbiri aday değilse false.
+        /// </summary>
+        public bool StartFireAt(int team, params Building[] buildings)
+        {
+            if (!matchStarted) matchStarted = true;
+            if (Find(team) == null)
+            {
+                if (team == Local.Team) { }
+                else if (TeamContext.IsBotTeam(team)) RegisterTeam(team);
+                else return false;
+            }
+            TeamState s = Find(team);
+            if (s == null || s.FireActive) return false;
+            List<Building> candidates = FireCandidates(team);
+            List<Building> chosen = new List<Building>();
+            foreach (Building b in buildings)
+                if (b != null && candidates.Contains(b) && !chosen.Contains(b)) chosen.Add(b);
+            return chosen.Count > 0 && BeginFire(s, chosen);
+        }
+
+        private bool BeginFire(TeamState s, List<Building> buildings)
+        {
+            if (buildings == null || buildings.Count == 0) return false;
+            s.FireSites.Clear();
+            s.FireBuildingsLost = 0;
+            s.FireSpreadTimer = FireRules.SpreadIntervalSeconds;
 
             // Toplam kayıp yangın başında belirlenir ama hemen silinmez: yangın ilerledikçe azar azar silinir
             TeamEconomy eco = EconomyOf(s);
@@ -366,8 +462,8 @@ namespace RTS.Disasters
             }
 
             s.FireActive = true;
-            s.FireBuilding.SetOnFire(true);
-            DispatchWorkersToFire(s.Team, s.FireBuilding);
+            foreach (Building b in buildings) IgniteSite(s, b);
+            DispatchWorkersToFire(s);
 
             if (s.IsLocal)
             {
@@ -377,53 +473,117 @@ namespace RTS.Disasters
                     popup.ShowEvent(BuildFireTitle(s, false), BuildFireStatus(s), 0f);
                 }
             }
-
-            Debug.Log($"[DisasterManager] Fire at {s.FireBuilding.DisplayName} (team {s.Team})!");
-            DisasterStarted?.Invoke(s.Team, DisasterType.Fire, s.FireBuilding.GridCell,
-                s.FireBuilding.Data != null ? s.FireBuilding.Data.buildingType.ToString() : "Building");
             return true;
         }
 
-        /// <summary>Takımın tüm işçileri o anki işlerini bırakıp yanan binaya koşar (oyun mekaniği; bot için de aynı).</summary>
-        private static void DispatchWorkersToFire(int team, Building burning)
+        /// <summary>Bir binayı tutuşturur (yangın başında veya sıçramayla) ve olayı yayınlar.</summary>
+        private void IgniteSite(TeamState s, Building b)
         {
-            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(team);
+            string type = b.Data != null ? b.Data.buildingType.ToString() : "Building";
+            s.FireSites.Add(new FireSite { Building = b, Type = type, RemainingWork = Mathf.Max(1f, fireExtinguishDuration) });
+            b.SetOnFire(true);
+            Debug.Log($"[DisasterManager] Fire at {b.DisplayName} (team {s.Team})!");
+            DisasterStarted?.Invoke(s.Team, DisasterType.Fire, b.GridCell, type);
+        }
+
+        /// <summary>
+        /// Takımın tüm işçileri o anki işlerini bırakıp yanan binalara dağılır (oyun mekaniği; bot için de aynı):
+        /// her yanan binaya önce ona en yakın işçi, kalan işçiler kendilerine en yakın yanan binaya. Başka binaya
+        /// atanan söndürücü işçi oraya geçer (önceki işi yangın tamamen bitince sürdürülür).
+        /// </summary>
+        private void DispatchWorkersToFire(TeamState s)
+        {
+            List<Building> burning = GetBurningBuildings(s.Team);
+            if (burning.Count == 0) return;
+
+            List<WorkerGatherer> workers = new List<WorkerGatherer>();
+            IReadOnlyList<Unit> units = Unit.GetUnitsByOwner(s.Team);
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
                 if (u == null || !u.IsAlive || !u.HasAuthority) continue;
-
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
-                if (wg != null)
+                if (wg != null) workers.Add(wg);
+            }
+
+            Dictionary<WorkerGatherer, Building> assignment = new Dictionary<WorkerGatherer, Building>();
+            foreach (Building b in burning)
+            {
+                WorkerGatherer nearest = null;
+                float bestSq = float.MaxValue;
+                foreach (WorkerGatherer wg in workers)
                 {
-                    wg.StartFirefighting(burning);
+                    if (assignment.ContainsKey(wg)) continue;
+                    float sq = ((Vector2)wg.transform.position - (Vector2)b.transform.position).sqrMagnitude;
+                    if (sq < bestSq) { bestSq = sq; nearest = wg; }
                 }
+                if (nearest != null) assignment[nearest] = b;
+            }
+            foreach (WorkerGatherer wg in workers)
+            {
+                if (assignment.ContainsKey(wg)) continue;
+                Building nearestFire = FindNearestBurningBuilding(s.Team, wg.transform.position);
+                if (nearestFire != null) assignment[wg] = nearestFire;
+            }
+
+            foreach (KeyValuePair<WorkerGatherer, Building> kv in assignment)
+            {
+                if (kv.Key.FirefightingTarget != kv.Value) kv.Key.StartFirefighting(kv.Value);
             }
         }
 
         private void TickFire(TeamState s, float dt)
         {
-            if (s.FireBuilding == null || !s.FireBuilding.IsAlive)
+            float duration = Mathf.Max(1f, fireExtinguishDuration);
+            float progressSum = 0f;
+            bool anyBurning = false;
+            for (int i = 0; i < s.FireSites.Count; i++)
             {
-                string lostType = s.FireBuilding != null && s.FireBuilding.Data != null ? s.FireBuilding.Data.buildingType.ToString() : "Building";
-                ApplyFireLossUpTo(s, 1f);
-                EndFire(s, "The burning building was lost.", 1, lostType);
+                FireSite f = s.FireSites[i];
+                if (!f.Done)
+                {
+                    if (f.Building == null || !f.Building.IsAlive)
+                    {
+                        f.Done = true;
+                        f.Lost = true;
+                        s.FireBuildingsLost++;
+                    }
+                    else
+                    {
+                        float rate = f.Building.IsBeingExtinguished ? 1f : unattendedBurnOutRate;
+                        f.RemainingWork -= dt * rate;
+
+                        // Yangın binanın canını da azaltır (en fazla %75'ini; yangın tek başına binayı yıkmaz). Söndürülmeyen
+                        // yangın daha uzun sürdüğü için daha çok hasar verir; kaybedilen can tamirle geri kazanılır.
+                        f.Building.ApplyFireDamage(dt);
+
+                        if (f.RemainingWork <= 0f)
+                        {
+                            f.Done = true;
+                            f.Building.SetOnFire(false);
+                        }
+                    }
+                }
+                anyBurning |= !f.Done;
+                progressSum += f.Done ? 1f : 1f - Mathf.Max(0f, f.RemainingWork) / duration;
+            }
+
+            // Kayıp, yanan binaların ortalama ilerlemesiyle azar azar silinir
+            float progress = s.FireSites.Count > 0 ? progressSum / s.FireSites.Count : 1f;
+            ApplyFireLossUpTo(s, anyBurning ? progress : 1f);
+
+            if (!anyBurning)
+            {
+                int lost = s.FireBuildingsLost;
+                string status = lost == 0 ? "Fire extinguished!"
+                    : lost == s.FireSites.Count ? "The burning building was lost." : "The fire is out, but a building was lost.";
+                List<string> types = new List<string>();
+                foreach (FireSite f in s.FireSites) if (!types.Contains(f.Type)) types.Add(f.Type);
+                EndFire(s, status, lost, string.Join(",", types));
                 return;
             }
 
-            float rate = s.FireBuilding.IsBeingExtinguished ? 1f : unattendedBurnOutRate;
-            s.FireRemainingWork -= dt * rate;
-
-            float progress = 1f - Mathf.Max(0f, s.FireRemainingWork) / Mathf.Max(1f, fireExtinguishDuration);
-            ApplyFireLossUpTo(s, progress);
-
-            if (s.FireRemainingWork <= 0f)
-            {
-                string type = s.FireBuilding.Data != null ? s.FireBuilding.Data.buildingType.ToString() : "Building";
-                s.FireBuilding.SetOnFire(false);
-                EndFire(s, "Fire extinguished!", 0, type);
-                return;
-            }
+            TickFireSpread(s, dt);
 
             if (!s.IsLocal) return;
             DisasterPopup popup = DisasterPopup.Get(DisasterType.Fire);
@@ -478,8 +638,45 @@ namespace RTS.Disasters
 
         private static void ClearFireState(TeamState s)
         {
-            s.FireBuilding = null;
+            s.FireSites.Clear();
+            s.FireBuildingsLost = 0;
             s.FireActive = false;
+        }
+
+        /// <summary>
+        /// Başında söndüren işçi olmayan yanan bina, her FireRules.SpreadIntervalSeconds saniyede bir olasılıkla yakınındaki
+        /// (yanmayan, aday) en yakın binaya sıçrar. Takım başına en fazla FireRules.MaxBurningBuildings bina yanar.
+        /// </summary>
+        private void TickFireSpread(TeamState s, float dt)
+        {
+            s.FireSpreadTimer -= dt;
+            if (s.FireSpreadTimer > 0f) return;
+            s.FireSpreadTimer = FireRules.SpreadIntervalSeconds;
+
+            List<Building> burning = GetBurningBuildings(s.Team);
+            if (burning.Count == 0 || burning.Count >= FireRules.MaxBurningBuildings) return;
+
+            List<Building> candidates = FireCandidates(s.Team);
+            bool spread = false;
+            foreach (Building source in burning)
+            {
+                if (source.IsBeingExtinguished || UnityEngine.Random.value >= FireRules.SpreadChanceUnattended) continue;
+
+                Building target = null;
+                int bestGap = int.MaxValue;
+                foreach (Building c in candidates)
+                {
+                    if (c.IsOnFire) continue;
+                    int gap = FireRules.FootprintGap(source.BottomLeftCell, source.Footprint, c.BottomLeftCell, c.Footprint);
+                    if (gap <= FireRules.ClusterRadiusCells && gap < bestGap) { bestGap = gap; target = c; }
+                }
+                if (target == null) continue;
+
+                IgniteSite(s, target);
+                spread = true;
+                if (GetBurningBuildings(s.Team).Count >= FireRules.MaxBurningBuildings) break;
+            }
+            if (spread) DispatchWorkersToFire(s);
         }
 
         private string BuildFireTitle(TeamState s, bool ended)
@@ -495,9 +692,20 @@ namespace RTS.Disasters
 
         private string BuildFireStatus(TeamState s)
         {
-            int secondsLeft = Mathf.CeilToInt(Mathf.Max(0f, s.FireRemainingWork));
-            string where = Loc.T(s.FireBuilding != null ? s.FireBuilding.DisplayName : "Building");
-            bool working = s.FireBuilding != null && s.FireBuilding.IsBeingExtinguished;
+            // Birden fazla bina yanıyorsa adları virgülle, kalan süre en uzun süren yangına göre
+            float remaining = 0f;
+            bool working = false;
+            List<string> names = new List<string>();
+            foreach (FireSite f in s.FireSites)
+            {
+                if (f.Done || f.Building == null) continue;
+                remaining = Mathf.Max(remaining, f.RemainingWork);
+                working |= f.Building.IsBeingExtinguished;
+                string n = Loc.T(f.Building.DisplayName);
+                if (!names.Contains(n)) names.Add(n);
+            }
+            int secondsLeft = Mathf.CeilToInt(Mathf.Max(0f, remaining));
+            string where = names.Count > 0 ? string.Join(", ", names) : Loc.T("Building");
             return working
                 ? Loc.F("{0}  ·  Extinguishing: {1} left", where, FormatTime(secondsLeft))
                 : Loc.F("{0}  ·  Workers on the way ({1} to put it out)", where, FormatTime(secondsLeft));
@@ -703,7 +911,8 @@ namespace RTS.Disasters
                 TeamState s = teams[i];
                 if (!s.HasActive && !s.OverlapPending) continue;
                 any = true;
-                if (s.FireBuilding != null && s.FireBuilding.IsOnFire) s.FireBuilding.SetOnFire(false);
+                foreach (FireSite f in s.FireSites)
+                    if (f.Building != null && f.Building.IsOnFire) f.Building.SetOnFire(false);
                 ClearFireState(s);
                 ClearPlagueState(s);
                 s.OverlapPending = false;

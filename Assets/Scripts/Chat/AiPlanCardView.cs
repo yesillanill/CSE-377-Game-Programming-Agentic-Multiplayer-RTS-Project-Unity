@@ -279,7 +279,9 @@ namespace RTS.Chat
             if (buildingType == AiPlanSchema.FarmBuildingId) return Loc.T(RTS.Farming.FarmManager.FarmDisplayName);
             BuildingType t = AiPlanSchema.ToBuildingType(buildingType);
             ThemeData theme = GameModeController.CurrentTheme;
-            string fallback = t == BuildingType.DefenseTower ? DefenseTowerRules.GetDefaultDisplayName(GameModeController.CurrentModeType) : buildingType;
+            string fallback = t == BuildingType.DefenseTower ? DefenseTowerRules.GetDefaultDisplayName(GameModeController.CurrentModeType)
+                : t == BuildingType.HealthCenter ? HealthCenterRules.GetDefaultDisplayName(GameModeController.CurrentModeType)
+                : buildingType;
             return Loc.T(theme != null && t != BuildingType.None ? theme.GetBuildingDisplayName(t, fallback) : fallback);
         }
 
@@ -326,6 +328,8 @@ namespace RTS.Chat
                 }
                 case "GATHER":
                     return Loc.F("Send {0} idle workers to gather {1}", a.count, Loc.T(a.resource_type ?? string.Empty));
+                case "REPAIR": return Loc.F("Repair the most damaged {0}", BuildingName(a.building_type));
+                case "DEMOLISH": return Loc.F("Demolish a {0} (50% refund)", BuildingName(a.building_type));
                 default: return a.action_type;
             }
         }
@@ -358,6 +362,24 @@ namespace RTS.Chat
                 TechType tech = UpgradeCatalog.GetTech(line, level + 1);
                 if (tech == TechType.None) return string.Empty;
                 UpgradeCatalog.GetCost(tech, out w, out f, out g);
+            }
+            else if (a.action_type == "REPAIR" || a.action_type == "DEMOLISH")
+            {
+                // Uygulanacak bina AiPlanExecutor ile aynı kuralla seçilir: tamir ücreti / yıkım iadesi (+) gösterilir
+                bool repair = a.action_type == "REPAIR";
+                RTS.Buildings.Building target = AiPlanExecutor.FindMaintenanceTarget(
+                    repair ? BuildingMaintenanceJob.Repair : BuildingMaintenanceJob.Demolish, AiPlanSchema.ToBuildingType(a.building_type), out _);
+                if (target == null) return string.Empty;
+                ResourceCost c = repair ? target.RepairCost : target.DemolishRefund;
+                w = c.Wood; f = c.Food; g = c.Gold;
+                if (!repair)
+                {
+                    List<string> refund = new List<string>(3);
+                    if (w > 0) refund.Add(w + Loc.Pick("W", "O"));
+                    if (f > 0) refund.Add(f + Loc.Pick("F", "Y"));
+                    if (g > 0) refund.Add(g + Loc.Pick("G", "A"));
+                    return refund.Count > 0 ? "(+" + string.Join(" ", refund) + ")" : string.Empty;
+                }
             }
             else
             {

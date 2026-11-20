@@ -64,6 +64,7 @@ namespace RTS.Bot
                 QueueTraining(decision, view);
                 BuildWallSegments(units);
                 ConsiderBuilding(decision, view, units, tc);
+                ConsiderMaintenance(decision);
                 ConsiderResearch(decision, view);
                 DirectArmy(decision, view, units, tc);
             }
@@ -74,7 +75,8 @@ namespace RTS.Bot
         {
             List<Unit> list = new List<Unit>();
             foreach (Unit u in Unit.GetUnitsByOwner(team))
-                if (u != null && u.IsAlive && u.Data != null && !u.IsHiddenInBuilding) list.Add(u);
+                // Sağlık merkezinde / merkeze giden yaralı birimlere emir verilmez (iyileşme yolculuğu bozulmasın)
+                if (u != null && u.IsAlive && u.Data != null && !u.IsHiddenInBuilding && !UnitHealSeeker.IsUnitBusyHealing(u)) list.Add(u);
             return list;
         }
 
@@ -120,7 +122,7 @@ namespace RTS.Bot
                 List<Unit> defenders = new List<Unit>();
                 foreach (Unit d in units)
                 {
-                    if (IsWorker(d) || d.State == UnitState.Attacking || d.State == UnitState.Garrisoned) continue;
+                    if (IsWorker(d) || d.State == UnitState.Attacking || d.State == UnitState.Garrisoned || d.State == UnitState.Healing) continue;
                     if (((Vector2)d.transform.position - (Vector2)u.transform.position).sqrMagnitude <= 12f * 12f) defenders.Add(d);
                 }
                 if (defenders.Count > 0) Track(GameCommands.RequestAttack(defenders, attacker), $"RETALIATE {defenders.Count}->{attacker.Data?.unitType}");
@@ -146,33 +148,60 @@ namespace RTS.Bot
 
         // ------------------------------------------------------------------------------------------ 2) felaket tepkisi
         /// <summary>
-        /// Yangın: oyun mekaniği takımın işçilerini otomatik söndürmeye gönderir. Bot, yanan binaya hiçbir işçi gitmiyorsa
-        /// (ör. tüm işçiler madendeydi) en yakın işçiyi söndürmeye gönderir. Onarım mekaniği yoktur; yıkılan bina
-        /// BUILDING_LOST olayıyla heuristic'te yeniden inşa önceliği alır.
+        /// Yangın: oyun mekaniği takımın işçilerini otomatik olarak yanan binalara dağıtır. Bot, aynı anda birden fazla bina
+        /// yanarken başına hiçbir işçi gitmeyen HER yanan bina için (ör. işçiler madendeydi) en yakın, başka bir yangınla
+        /// uğraşmayan işçiyi gönderir; o yoksa en kalabalık yangından bir işçi alır. Hasar sonradan tamirle giderilir
+        /// (maintenance kararı); yıkılan bina BUILDING_LOST olayıyla heuristic'te yeniden inşa önceliği alır.
         /// </summary>
         public bool RespondToFire(List<Unit> units)
         {
-            Building burning = DisasterManager.Instance != null ? DisasterManager.Instance.GetBurningBuilding(team) : null;
-            if (burning == null || !burning.IsAlive) return false;
+            List<Building> burning = DisasterManager.Instance != null
+                ? DisasterManager.Instance.GetBurningBuildings(team)
+                : new List<Building>();
+            if (burning.Count == 0) return false;
+
+            Dictionary<Building, int> crews = new Dictionary<Building, int>();
             foreach (Unit u in units)
             {
                 WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
-                if (wg != null && wg.IsFirefighting) return false; // en az bir işçi söndürüyor
+                Building t = wg != null ? wg.FirefightingTarget : null;
+                if (t != null) crews[t] = (crews.TryGetValue(t, out int n) ? n : 0) + 1;
             }
-            Unit best = null;
-            float bestSq = float.MaxValue;
-            foreach (Unit u in units)
+
+            bool sent = false;
+            foreach (Building fire in burning)
             {
-                if (!IsWorker(u)) continue;
-                float sq = ((Vector2)u.transform.position - (Vector2)burning.transform.position).sqrMagnitude;
-                if (sq < bestSq) { bestSq = sq; best = u; }
+                if (fire == null || !fire.IsAlive || crews.ContainsKey(fire)) continue; // en az bir işçi söndürüyor
+
+                Unit best = null;
+                float bestSq = float.MaxValue;
+                bool bestIsFree = false;
+                foreach (Unit u in units)
+                {
+                    if (!IsWorker(u)) continue;
+                    WorkerGatherer wg = u.GetComponent<WorkerGatherer>();
+                    if (wg == null) continue;
+                    Building current = wg.FirefightingTarget;
+                    bool free = current == null;
+                    // Başka bir yangından ancak o yangında birden fazla işçi varsa işçi alınır
+                    if (!free && (!crews.TryGetValue(current, out int c) || c < 2)) continue;
+                    float sq = ((Vector2)u.transform.position - (Vector2)fire.transform.position).sqrMagnitude;
+                    if ((free && !bestIsFree) || ((free == bestIsFree) && sq < bestSq))
+                    {
+                        bestSq = sq; best = u; bestIsFree = free;
+                    }
+                }
+                if (best == null) continue;
+
+                WorkerGatherer g = best.GetComponent<WorkerGatherer>();
+                Building previous = g.FirefightingTarget;
+                if (previous != null) crews[previous]--;
+                g.StartFirefighting(fire);
+                crews[fire] = 1;
+                AppliedCommands.Add($"EXTINGUISH {fire.Data?.buildingType}");
+                sent = true;
             }
-            if (best == null) return false;
-            WorkerGatherer g = best.GetComponent<WorkerGatherer>();
-            if (g == null) return false;
-            g.StartFirefighting(burning);
-            AppliedCommands.Add($"EXTINGUISH {burning.Data?.buildingType}");
-            return true;
+            return sent;
         }
 
         // ------------------------------------------------------------------------------------------ 3) ekonomi
@@ -318,6 +347,36 @@ namespace RTS.Bot
         }
 
         // ------------------------------------------------------------------------------------------ 5) inşa (BotBuildPlanner)
+        // ------------------------------------------------------------------------------------------ bakım (tamir / yıkım)
+        /// <summary>
+        /// Karar "repair" ise canı %60'ın altındaki en hasarlı binayı, "demolish" ise canı %25'in altındaki (Town Center
+        /// olmayan) en hasarlı binayı oyuncuyla aynı yoldan (GameCommands.RequestRepair / RequestDemolish) bir işçiye verir.
+        /// Aynı anda en fazla bir bakım işi yürütülür; doğrulama ve ödeme GameCommands'ta yapılır.
+        /// </summary>
+        private void ConsiderMaintenance(BotDecision d)
+        {
+            if (d == null || d.Maintenance == "none" || string.IsNullOrEmpty(d.Maintenance)) return;
+            bool repair = d.Maintenance == "repair";
+            int threshold = repair ? BotPolicy.RepairBelowPercent : BotPolicy.CriticalBelowPercent;
+
+            Building best = null;
+            float bestRatio = float.MaxValue;
+            foreach (Building b in Building.GetBuildingsByOwner(team))
+            {
+                if (b == null || !b.IsAlive || b.Data == null) continue;
+                if (b.HasMaintenanceJob) return; // bir iş zaten sürüyor
+                if (!b.IsConstructed || b.IsOnFire || !b.IsDamaged) continue;
+                if ((long)b.CurrentHealth * 100L >= (long)b.MaxHealth * threshold) continue;
+                if (!repair && (!BuildingMaintenanceRules.CanDemolishType(b.Data.buildingType) || b.TrainingQueue.Count > 0)) continue;
+                float ratio = b.CurrentHealth / (float)Mathf.Max(1, b.MaxHealth);
+                if (ratio < bestRatio) { bestRatio = ratio; best = b; }
+            }
+            if (best == null) return;
+
+            ValidationResult r = repair ? GameCommands.RequestRepair(best) : GameCommands.RequestDemolish(best);
+            Track(r, (repair ? "repair " : "demolish ") + best.Data.buildingType);
+        }
+
         private void ConsiderBuilding(BotDecision d, BotWorldView view, List<Unit> units, Building tc)
         {
             if (tc == null || Time.timeSinceLevelLoad < nextBuildTime) return;
@@ -336,7 +395,8 @@ namespace RTS.Bot
 
             BuildingType type = choice == "house" ? BuildingType.House : choice == "mine" ? BuildingType.Mine
                 : choice == "barracks" ? BuildingType.Barracks : choice == "stable" ? BuildingType.Stable
-                : choice == "tower" ? BuildingType.DefenseTower : BuildingType.Blacksmith;
+                : choice == "tower" ? BuildingType.DefenseTower : choice == "health_center" ? BuildingType.HealthCenter
+                : BuildingType.Blacksmith;
 
             PlayerState state = ResourceManager.Instance != null ? ResourceManager.Instance.BuildPlayerState(team) : null;
             if (state == null || !state.KnownBuildings.TryGetValue(type, out BuildingSpec spec)) return;

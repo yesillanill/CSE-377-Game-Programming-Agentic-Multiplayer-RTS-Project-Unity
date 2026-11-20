@@ -127,6 +127,8 @@ namespace RTS.AI
                 }
                 g.count++;
                 if (u.State == UnitState.Idle) g.idle++;
+                if (UnitHealSeeker.IsUnitBusyHealing(u)) g.healing++;
+                else if (HealthCenterRules.IsBelowThreshold(u.CurrentHealth, u.MaxHealth)) g.wounded++;
             }
             return new List<AiUnitGroup>(groups.Values).ToArray();
         }
@@ -135,6 +137,7 @@ namespace RTS.AI
         {
             baseRegion = "Unknown";
             Dictionary<BuildingType, AiBuildingGroup> groups = new Dictionary<BuildingType, AiBuildingGroup>();
+            Dictionary<BuildingType, int> repairTargetPct = new Dictionary<BuildingType, int>();
             IReadOnlyList<Building> buildings = Building.GetBuildingsByOwner(localId);
             for (int i = 0; i < buildings.Count; i++)
             {
@@ -149,6 +152,24 @@ namespace RTS.AI
                 g.count++;
                 if (!b.IsConstructed) g.under_construction++;
                 g.queued_units += b.TrainingQueue.Count;
+                if (b.IsConstructed)
+                {
+                    int hpPct = b.MaxHealth > 0 ? Mathf.Clamp(b.CurrentHealth * 100 / b.MaxHealth, 0, 100) : 100;
+                    if (b.IsBeingRepaired) g.repairing++;
+                    else if (b.IsBeingDemolished) g.demolishing++;
+                    else if (b.IsDamaged && !b.IsOnFire)
+                    {
+                        // REPAIR aksiyonu bu türün EN hasarlı binasını seçer (AiPlanExecutor); ücreti o binanınki
+                        if (!repairTargetPct.TryGetValue(t, out int bestPct) || hpPct < bestPct)
+                        {
+                            repairTargetPct[t] = hpPct;
+                            ResourceCost c = b.RepairCost;
+                            g.repair_cost = new AiResources { wood = c.Wood, food = c.Food, gold = c.Gold };
+                        }
+                        g.damaged++;
+                    }
+                    g.min_hp_pct = Mathf.Min(g.min_hp_pct, hpPct);
+                }
                 if (t == BuildingType.TownCenter) baseRegion = RegionOf(b.GridCell);
             }
             return new List<AiBuildingGroup>(groups.Values).ToArray();

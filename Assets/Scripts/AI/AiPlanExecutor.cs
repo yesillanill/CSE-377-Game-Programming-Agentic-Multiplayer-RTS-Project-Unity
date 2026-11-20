@@ -45,6 +45,8 @@ namespace RTS.AI
                 case "MOVE_GROUP": return MoveGroup(a.target_zone, a.unit_type);
                 case "ATTACK": return Attack(a.target_zone, a.target_type, a.unit_type, a.count, AiPlanTargetResolver.GetHint(a));
                 case "GATHER": return Gather(a.resource_type, a.count);
+                case "REPAIR": return Maintain(BuildingMaintenanceJob.Repair, AiPlanSchema.ToBuildingType(a.building_type));
+                case "DEMOLISH": return Maintain(BuildingMaintenanceJob.Demolish, AiPlanSchema.ToBuildingType(a.building_type));
                 default: return Fail($"Unknown action type '{a.action_type}'.");
             }
         }
@@ -204,7 +206,7 @@ namespace RTS.AI
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
-                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || u.Data == null) continue;
+                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || UnitHealSeeker.IsUnitBusyHealing(u) || u.Data == null) continue;
                 bool isWorker = u.Data.canGatherAndBuild || u.Data.unitType == UnitType.Worker;
                 if (!isWorker || WorkerGatherer.IsUnitFirefighting(u)) continue;
                 (u.State == UnitState.Idle ? idle : busy).Add(u);
@@ -242,6 +244,74 @@ namespace RTS.AI
             return false;
         }
 
+        // ------------------------------------------------------------------------------------------ REPAIR / DEMOLISH
+        /// <summary>
+        /// Türün bakım hedefi: tamamlanmış, yanmayan, bakım işi olmayan kendi binaları arasından EN hasarlısı (deterministik;
+        /// eşitlikte listedeki ilk). Repair'de bina hasarlı olmalı; Demolish'te Town Center olamaz ve eğitim kuyruğu boş olmalı.
+        /// İşi yapacak uygun işçi yoksa null (reason dolu).
+        /// </summary>
+        public static Building FindMaintenanceTarget(BuildingMaintenanceJob job, BuildingType type, out string reason)
+        {
+            reason = null;
+            if (job == BuildingMaintenanceJob.Demolish && !BuildingMaintenanceRules.CanDemolishType(type))
+            {
+                reason = type == BuildingType.TownCenter ? "The Town Center cannot be demolished." : "This building cannot be demolished.";
+                return null;
+            }
+
+            int localId = ResourceManager.LocalPlayerActorNumber;
+            Building best = null;
+            float bestRatio = float.MaxValue;
+            string firstProblem = null;
+            bool anyOfType = false;
+            foreach (Building b in Building.GetBuildingsByOwner(localId))
+            {
+                if (b == null || !b.IsAlive || b.Data == null || b.Data.buildingType != type) continue;
+                anyOfType = true;
+                string problem = job == BuildingMaintenanceJob.Repair
+                    ? BuildingMaintenanceRules.ValidateRepair(true, b.IsConstructed, b.IsOnFire, b.MaintenanceJob, b.CurrentHealth,
+                        b.MaxHealth, new ResourceCost(0, 0, 0), 0, 0, 0)
+                    : BuildingMaintenanceRules.ValidateDemolish(type, true, b.IsConstructed, b.IsOnFire, b.MaintenanceJob, b.TrainingQueue.Count);
+                if (problem != null)
+                {
+                    if (firstProblem == null) firstProblem = problem;
+                    continue;
+                }
+                float ratio = b.MaxHealth > 0 ? b.CurrentHealth / (float)b.MaxHealth : 1f;
+                if (ratio < bestRatio)
+                {
+                    bestRatio = ratio;
+                    best = b;
+                }
+            }
+
+            if (best == null)
+            {
+                reason = !anyOfType ? $"You have no {type}." : (firstProblem ?? "Invalid building.");
+                return null;
+            }
+
+            if (GameCommands.PickMaintenanceWorker(best) == null)
+            {
+                reason = job == BuildingMaintenanceJob.Repair ? "No available Worker to repair." : "No available Worker to demolish.";
+                return null;
+            }
+            return best;
+        }
+
+        /// <summary>Bakım maddesini oyuncunun Tamir / Yık butonuyla aynı yoldan (GameCommands) uygular.</summary>
+        private static ActionResult Maintain(BuildingMaintenanceJob job, BuildingType type)
+        {
+            Building target = FindMaintenanceTarget(job, type, out string reason);
+            if (target == null) return Fail(reason);
+
+            ValidationResult r = job == BuildingMaintenanceJob.Repair
+                ? GameCommands.RequestRepair(target)
+                : GameCommands.RequestDemolish(target);
+            if (!r.Ok) return Fail(r.Reason);
+            return Ok(job == BuildingMaintenanceJob.Repair ? $"Repair started: {type}." : $"Demolition started: {type}.");
+        }
+
         // ------------------------------------------------------------------------------------------ MOVE_GROUP
         private static ActionResult MoveGroup(string zone, string unitTypeName)
         {
@@ -254,7 +324,7 @@ namespace RTS.AI
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
-                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || u.Data == null) continue;
+                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || UnitHealSeeker.IsUnitBusyHealing(u) || u.Data == null) continue;
                 if (u.Data.unitType == UnitType.Worker || u.Data.canGatherAndBuild) continue;
                 if (filter != UnitType.None && u.Data.unitType != filter) continue;
                 if (DefenseTower.FindTowerAssignedTo(u) != null) continue; // kule görevindeki askerler yerinde kalır
@@ -305,7 +375,7 @@ namespace RTS.AI
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
-                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || u.Data == null) continue;
+                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || UnitHealSeeker.IsUnitBusyHealing(u) || u.Data == null) continue;
                 if (!AiPlanSchema.IsCombatUnit(u.Data.unitType) || u.Data.canGatherAndBuild) continue;
                 if (filter != UnitType.None && u.Data.unitType != filter) continue;
                 if (DefenseTower.FindTowerAssignedTo(u) != null) continue;
@@ -374,7 +444,7 @@ namespace RTS.AI
             for (int i = 0; i < units.Count; i++)
             {
                 Unit u = units[i];
-                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || u.Data == null) continue;
+                if (u == null || !u.IsAlive || u.IsHiddenInBuilding || UnitHealSeeker.IsUnitBusyHealing(u) || u.Data == null) continue;
                 bool isWorker = u.Data.canGatherAndBuild || u.Data.unitType == UnitType.Worker;
                 if (!isWorker || u.State != UnitState.Idle || WorkerGatherer.IsUnitFirefighting(u)) continue;
                 list.Add(u);

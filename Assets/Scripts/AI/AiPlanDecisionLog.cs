@@ -38,8 +38,16 @@ namespace RTS.AI
     /// Gerçek oyun katmanı: durum ResourceManager'dan (GameCommands'ın kullandığı aynı PlayerState), uygulama
     /// AiPlanExecutor → GameCommands → GameActionValidator → Photon yolundan yapılır.
     /// </summary>
-    public sealed class GameCommandsAiGateway : IAiActionGateway
+    public sealed class GameCommandsAiGateway : IAiActionGateway, IAiMaintenanceGateway
     {
+        public AiMaintenanceTarget FindMaintenanceTarget(BuildingMaintenanceJob job, BuildingType type)
+        {
+            RTS.Buildings.Building b = AiPlanExecutor.FindMaintenanceTarget(job, type, out string reason);
+            return b != null
+                ? new AiMaintenanceTarget { Found = true, RepairCost = job == BuildingMaintenanceJob.Repair ? b.RepairCost : default }
+                : new AiMaintenanceTarget { Found = false, Reason = reason };
+        }
+
         public PlayerState CurrentState()
         {
             int localId = RTS.Resources.ResourceManager.LocalPlayerActorNumber;

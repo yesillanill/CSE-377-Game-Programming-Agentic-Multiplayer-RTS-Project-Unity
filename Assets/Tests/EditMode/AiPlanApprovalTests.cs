@@ -246,7 +246,7 @@ namespace RTS.Tests
         public void Schema_RejectsUnknownActionType()
         {
             Assert.IsNotNull(AiPlanSchema.ValidateAction(new AiAction { action_type = "SPAWN_ANYTHING", unit_type = "Cavalry", count = 5, reason = "r" }));
-            CollectionAssert.AreEqual(new[] { "TRAIN_UNIT", "BUILD", "MOVE_GROUP", "RESEARCH", "ATTACK", "GATHER" }, AiPlanSchema.ActionTypes);
+            CollectionAssert.AreEqual(new[] { "TRAIN_UNIT", "BUILD", "MOVE_GROUP", "RESEARCH", "ATTACK", "GATHER", "REPAIR", "DEMOLISH" }, AiPlanSchema.ActionTypes);
         }
 
         [Test]

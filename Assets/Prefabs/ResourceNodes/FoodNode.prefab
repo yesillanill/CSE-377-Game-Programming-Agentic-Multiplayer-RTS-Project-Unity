@@ -12,7 +12,7 @@ GameObject:
   - component: {fileID: 5860031162004815620}
   - component: {fileID: 2120173524519187249}
   - component: {fileID: 1632390788567702282}
-  - component: {fileID: 6366195548763386453}
+  - component: {fileID: 1757668757536695405}
   m_Layer: 8
   m_Name: FoodNode
   m_TagString: Untagged
@@ -148,7 +148,7 @@ MonoBehaviour:
   maxAmount: 20
   remainingAmount: 20
   gridCell: {x: 0, y: 0}
---- !u!114 &6366195548763386453
+--- !u!114 &1757668757536695405
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

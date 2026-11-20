@@ -88,6 +88,23 @@ namespace RTS.Buildings
         private float lastExtinguishWorkTime = -100f;
         private BuildingFireVisual fireVisual;
 
+        // Yangın hasarı (BuildingMaintenanceRules.FireDamage*): sahibin client'ında birikir, can RPC_SyncHealth ile yayılır
+        private float fireDamageRemainder;
+
+        // Bakım işi (tamir / yıkım; BuildingMaintenanceRules): tek işçi, iş sahibin client'ında yürür.
+        // Can değişimi tüm client'lara RPC_SyncHealth ile yayılır; iş durumu yalnızca sahibin HUD'u içindir.
+        private const float HealthSyncInterval = 0.25f;
+        private BuildingMaintenanceJob maintenanceJob = BuildingMaintenanceJob.None;
+        private WorkerGatherer maintenanceWorker;
+        private bool maintenanceWorkerArrived;
+        private float maintenanceProgress;
+        private float maintenanceDuration = 1f;
+        private int repairHealthToAdd;
+        private int repairHealthApplied;
+        private ResourceCost repairPaid;
+        private float nextHealthSyncTime;
+        private bool isDemolished;
+
         // Oyuncuya göre bina kayıtları (Kural 9: düşman binaları dışarıya sadece VisibilityService üzerinden açılır)
         private static readonly Dictionary<int, List<Building>> buildingsByOwner = new Dictionary<int, List<Building>>();
 
@@ -101,6 +118,12 @@ namespace RTS.Buildings
 
         /// <summary>Bina tutuştuğunda veya yangın söndüğünde (tüm client'larda) tetiklenir.</summary>
         public static event Action<Building> OnFireStateChanged;
+
+        /// <summary>Bakım işi başladı / işçi vardı / iş bitti veya iptal edildi (yalnızca sahibin client'ında).</summary>
+        public static event Action<Building> OnMaintenanceChanged;
+
+        /// <summary>Bina yıkım işiyle kaldırıldı (sahibin client'ında, yok edilmeden hemen önce): (bina, iade).</summary>
+        public static event Action<Building, ResourceCost> OnDemolished;
 
         public BuildingData Data => buildingData;
         public int OwnerId => ownerId;
@@ -163,6 +186,40 @@ namespace RTS.Buildings
 
         /// <summary>Son kısa süre içinde en az bir işçi bu binadaki yangını söndürmeye çalıştı mı?</summary>
         public bool IsBeingExtinguished => isOnFire && Time.time - lastExtinguishWorkTime <= 0.25f;
+
+        /// <summary>Yürüyen bakım işi (yalnızca sahibin client'ında anlamlıdır).</summary>
+        public BuildingMaintenanceJob MaintenanceJob => maintenanceJob;
+        public bool HasMaintenanceJob => maintenanceJob != BuildingMaintenanceJob.None;
+        public bool IsBeingRepaired => maintenanceJob == BuildingMaintenanceJob.Repair;
+        public bool IsBeingDemolished => maintenanceJob == BuildingMaintenanceJob.Demolish;
+
+        /// <summary>Bakım işçisi binaya ulaşıp çalışmaya başladı mı? (false: yolda.)</summary>
+        public bool IsMaintenanceWorkerWorking => HasMaintenanceJob && maintenanceWorkerArrived;
+
+        /// <summary>Bakım işi ilerlemesi 0-1 (işçi yoldayken 0).</summary>
+        public float MaintenanceProgress => HasMaintenanceJob ? maintenanceProgress : 0f;
+
+        /// <summary>İşin toplam çalışma süresi (saniye).</summary>
+        public float MaintenanceDuration => maintenanceDuration;
+
+        public WorkerGatherer MaintenanceWorker => HasMaintenanceJob ? maintenanceWorker : null;
+
+        /// <summary>Bina yıkım işiyle kaldırıldı mı? (OnBuildingDestroyed dinleyicileri "kayıp" saymasın diye.)</summary>
+        public bool IsDemolished => isDemolished;
+
+        /// <summary>Kurulum maliyeti (BuildingData; yoksa sıfır).</summary>
+        public ResourceCost BuildCost => buildingData != null
+            ? new ResourceCost(buildingData.woodCost, buildingData.foodCost, buildingData.goldCost)
+            : new ResourceCost(0, 0, 0);
+
+        /// <summary>Hasarlı mı (tamamlanmış ve canı azami canın altında)?</summary>
+        public bool IsDamaged => isConstructed && BuildingMaintenanceRules.IsDamaged(currentHealth, MaxHealth);
+
+        /// <summary>Şu anki hasarın tamir ücreti.</summary>
+        public ResourceCost RepairCost => BuildingMaintenanceRules.GetRepairCost(BuildCost, currentHealth, MaxHealth);
+
+        /// <summary>Yıkılırsa geri verilecek kaynak (%50).</summary>
+        public ResourceCost DemolishRefund => BuildingMaintenanceRules.GetDemolishRefund(BuildCost);
 
         public Vector2 WorldPosition => transform.position;
         public Vector2Int Footprint => buildingData != null ? buildingData.footprint : new Vector2Int(2, 2);
@@ -262,6 +319,11 @@ namespace RTS.Buildings
 
         private void OnDestroy()
         {
+            // Tamir sürerken bina yıkıldı / sahne kapandı: yapılmamış kısmın ücreti iade edilir, işçi serbest kalır
+            if (HasMaintenanceJob && !isDemolished)
+            {
+                EndMaintenance(refundRepair: true);
+            }
             UnregisterFootprintAndBuilding();
             if (isSelected && SelectionManager.Instance != null)
             {
@@ -272,9 +334,14 @@ namespace RTS.Buildings
 
         private void Update()
         {
-            if (!IsAlive || !HasAuthority || !isConstructed)
+            if (!IsAlive || !HasAuthority)
                 return;
 
+            FlushPendingHealthSync();
+            if (!isConstructed)
+                return;
+
+            ValidateMaintenanceWorker();
             TickUnitTrainingQueue();
         }
 
@@ -869,6 +936,238 @@ namespace RTS.Buildings
             }
         }
 
+        // =====================================================================
+        // Sahip tarafından değiştirilen can (yangın hasarı, tamir)
+        // =====================================================================
+
+        private bool healthSyncPending;
+
+        /// <summary>
+        /// Canı sahibin client'ında değiştirir; diğer client'lara RPC_SyncHealth ile en fazla 0.25 sn'de bir yayar
+        /// (forceSync: hemen). Ertelenen son değer Update'te gönderilir, böylece uzak client'lar eski canda kalmaz.
+        /// </summary>
+        private void SetHealthAuthoritative(int newHealth, bool forceSync)
+        {
+            newHealth = Mathf.Clamp(newHealth, 0, MaxHealth);
+            if (newHealth == currentHealth) return;
+
+            currentHealth = newHealth;
+            UpdateHealthBar();
+            OnStateChanged?.Invoke(this);
+
+            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null)
+            {
+                healthSyncPending = true;
+                if (forceSync) nextHealthSyncTime = 0f;
+                FlushPendingHealthSync();
+            }
+        }
+
+        private void FlushPendingHealthSync()
+        {
+            if (!healthSyncPending || Time.unscaledTime < nextHealthSyncTime) return;
+            healthSyncPending = false;
+            nextHealthSyncTime = Time.unscaledTime + HealthSyncInterval;
+            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null)
+            {
+                photonView.RPC(nameof(RPC_SyncHealth), RpcTarget.Others, currentHealth);
+            }
+        }
+
+        /// <summary>
+        /// DisasterManager yanan binanın sahibinin client'ında her karede çağırır: bina saniyede azami canının %1.5'i kadar
+        /// can kaybeder ama %25'in altına inmez (BuildingMaintenanceRules.HealthAfterFire).
+        /// </summary>
+        public void ApplyFireDamage(float deltaSeconds)
+        {
+            if (!HasAuthority || !IsAlive || !isOnFire || deltaSeconds <= 0f) return;
+
+            fireDamageRemainder += BuildingMaintenanceRules.FireDamageFor(MaxHealth, deltaSeconds);
+            int damage = Mathf.FloorToInt(fireDamageRemainder);
+            if (damage <= 0) return;
+
+            int next = BuildingMaintenanceRules.HealthAfterFire(currentHealth, MaxHealth, damage);
+            // Taban cana inildiyse biriken hasar silinir (aksi halde sınırsız birikirdi)
+            fireDamageRemainder = next == currentHealth ? 0f : fireDamageRemainder - damage;
+            SetHealthAuthoritative(next, forceSync: false);
+        }
+
+        // =====================================================================
+        // Bakım: tamir ve yıkım (tek işçi; GameCommands.RequestRepair / RequestDemolish doğrular ve öder)
+        // =====================================================================
+
+        private int lastNotifiedMaintenancePct = -1;
+
+        /// <summary>
+        /// Bakım işini başlatır (WorkerGatherer.StartMaintenance çağırır). Tamir ücreti çağıran tarafından ödenmiş olmalıdır
+        /// (<paramref name="paidRepairCost"/>; iş yarıda kalırsa yapılmamış kısmı iade edilir).
+        /// </summary>
+        public bool BeginMaintenance(BuildingMaintenanceJob job, WorkerGatherer worker, ResourceCost paidRepairCost)
+        {
+            if (!HasAuthority || !IsAlive || !isConstructed || job == BuildingMaintenanceJob.None || worker == null || HasMaintenanceJob)
+                return false;
+
+            float constructionTime = buildingData != null ? buildingData.constructionTime : 8f;
+            maintenanceJob = job;
+            maintenanceWorker = worker;
+            maintenanceWorkerArrived = false;
+            maintenanceProgress = 0f;
+            lastNotifiedMaintenancePct = -1;
+
+            if (job == BuildingMaintenanceJob.Repair)
+            {
+                repairHealthToAdd = Mathf.Max(0, MaxHealth - currentHealth);
+                repairHealthApplied = 0;
+                repairPaid = paidRepairCost;
+                maintenanceDuration = BuildingMaintenanceRules.GetRepairSeconds(constructionTime, currentHealth, MaxHealth);
+            }
+            else
+            {
+                repairHealthToAdd = 0;
+                repairHealthApplied = 0;
+                repairPaid = new ResourceCost(0, 0, 0);
+                maintenanceDuration = BuildingMaintenanceRules.GetDemolishSeconds(constructionTime);
+            }
+
+            OnMaintenanceChanged?.Invoke(this);
+            OnStateChanged?.Invoke(this);
+            return true;
+        }
+
+        /// <summary>Bakım işçisi binaya ulaştı (iş süresi bundan sonra işler).</summary>
+        public void NotifyMaintenanceWorkerArrived(WorkerGatherer worker)
+        {
+            if (!HasMaintenanceJob || worker != maintenanceWorker || maintenanceWorkerArrived) return;
+            maintenanceWorkerArrived = true;
+            OnMaintenanceChanged?.Invoke(this);
+            OnStateChanged?.Invoke(this);
+        }
+
+        /// <summary>
+        /// Bakım işçisi binanın yanında çalışırken her karede çağırır. İş bittiyse (veya bu işçi artık bu işte değilse)
+        /// true döner. Tamir: can ilerlemeyle orantılı eklenir. Yıkım: bitince %50 iade edilir ve bina kaldırılır.
+        /// </summary>
+        public bool AddMaintenanceWork(WorkerGatherer worker, float deltaSeconds)
+        {
+            if (!HasMaintenanceJob || worker != maintenanceWorker || !HasAuthority || !IsAlive)
+                return true;
+
+            maintenanceWorkerArrived = true;
+            maintenanceProgress = Mathf.Clamp01(maintenanceProgress + Mathf.Max(0f, deltaSeconds) / Mathf.Max(0.1f, maintenanceDuration));
+            bool done = maintenanceProgress >= 1f;
+
+            if (maintenanceJob == BuildingMaintenanceJob.Repair)
+            {
+                int target = BuildingMaintenanceRules.RepairHealthApplied(repairHealthToAdd, maintenanceProgress);
+                int delta = target - repairHealthApplied;
+                if (delta > 0)
+                {
+                    repairHealthApplied = target;
+                    SetHealthAuthoritative(Mathf.Min(MaxHealth, currentHealth + delta), forceSync: done);
+                }
+
+                if (done)
+                {
+                    EndMaintenance(refundRepair: false);
+                    return true;
+                }
+            }
+            else if (done)
+            {
+                CompleteDemolition();
+                return true;
+            }
+
+            int pct = Mathf.FloorToInt(maintenanceProgress * 100f);
+            if (pct != lastNotifiedMaintenancePct)
+            {
+                lastNotifiedMaintenancePct = pct;
+                OnStateChanged?.Invoke(this);
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Bakım işini iptal eder (işçi başka işe geçti / öldü, oyuncu "İptal" dedi). Tamirde yapılmamış kısmın ücreti iade
+        /// edilir; yıkımda bina olduğu gibi kalır. worker verilirse yalnızca o işçinin işiyse iptal edilir.
+        /// </summary>
+        public void CancelMaintenance(WorkerGatherer worker = null)
+        {
+            if (!HasMaintenanceJob) return;
+            if (worker != null && worker != maintenanceWorker) return;
+            EndMaintenance(refundRepair: true);
+        }
+
+        /// <summary>İşçi ölmüş / başka işe geçmiş ama binaya haber vermemişse iş kendiliğinden iptal edilir.</summary>
+        private void ValidateMaintenanceWorker()
+        {
+            if (!HasMaintenanceJob) return;
+            if (maintenanceWorker == null || !maintenanceWorker.IsTargetingMaintenance(this))
+            {
+                EndMaintenance(refundRepair: true);
+            }
+        }
+
+        private void EndMaintenance(bool refundRepair)
+        {
+            if (!HasMaintenanceJob) return;
+
+            if (refundRepair && maintenanceJob == BuildingMaintenanceJob.Repair && HasAuthority && ResourceManager.Instance != null)
+            {
+                ResourceCost refund = BuildingMaintenanceRules.GetRepairCancelRefund(repairPaid, maintenanceProgress);
+                if (!refund.IsZero)
+                {
+                    ResourceManager.Instance.EconomyFor(ownerId, IsMine).Add(refund.Wood, refund.Food, refund.Gold);
+                }
+            }
+
+            WorkerGatherer worker = maintenanceWorker;
+            ResetMaintenanceState();
+            if (worker != null) worker.NotifyMaintenanceEnded(this);
+
+            OnMaintenanceChanged?.Invoke(this);
+            OnStateChanged?.Invoke(this);
+        }
+
+        private void ResetMaintenanceState()
+        {
+            maintenanceJob = BuildingMaintenanceJob.None;
+            maintenanceWorker = null;
+            maintenanceWorkerArrived = false;
+            maintenanceProgress = 0f;
+            repairHealthToAdd = 0;
+            repairHealthApplied = 0;
+            repairPaid = new ResourceCost(0, 0, 0);
+            lastNotifiedMaintenancePct = -1;
+        }
+
+        /// <summary>Yıkım bitti: kurulum maliyetinin %50'si sahibin takım ekonomisine iade edilir ve bina kaldırılır.</summary>
+        private void CompleteDemolition()
+        {
+            ResourceCost refund = DemolishRefund;
+            WorkerGatherer worker = maintenanceWorker;
+            isDemolished = true;
+            ResetMaintenanceState();
+
+            if (ResourceManager.Instance != null && !refund.IsZero)
+            {
+                ResourceManager.Instance.EconomyFor(ownerId, IsMine).Add(refund.Wood, refund.Food, refund.Gold);
+            }
+
+            if (worker != null) worker.NotifyMaintenanceEnded(this);
+            OnMaintenanceChanged?.Invoke(this);
+            OnDemolished?.Invoke(this, refund);
+
+            if (PhotonNetwork.InRoom && photonView != null && photonView.IsMine)
+            {
+                PhotonNetwork.Destroy(gameObject);
+            }
+            else
+            {
+                Destroy(gameObject);
+            }
+        }
+
         public void SetSelected(bool selected)
         {
             isSelected = selected && isVisibleInFog;
@@ -926,6 +1225,7 @@ namespace RTS.Buildings
         {
             if (isOnFire == onFire) return;
             isOnFire = onFire;
+            fireDamageRemainder = 0f;
 
             if (onFire)
             {

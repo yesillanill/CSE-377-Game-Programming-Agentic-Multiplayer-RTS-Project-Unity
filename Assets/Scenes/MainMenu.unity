@@ -29557,6 +29557,7 @@ GameObject:
   - component: {fileID: 1905522721}
   - component: {fileID: 1905522718}
   - component: {fileID: 1905522717}
+  - component: {fileID: 1905522722}
   m_Layer: 0
   m_Name: VsAiModeDropdown
   m_TagString: Untagged
@@ -29727,6 +29728,21 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls: []
   m_AlphaFadeSpeed: 0.15
+--- !u!114 &1905522722
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1905522715}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 438407ea224640e45b19f83a1279d7e6, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Localization.LocalizedDropdown
+  optionKeys:
+  - Medieval
+  - Sci-Fi
 --- !u!1 &1905679608
 GameObject:
   m_ObjectHideFlags: 0

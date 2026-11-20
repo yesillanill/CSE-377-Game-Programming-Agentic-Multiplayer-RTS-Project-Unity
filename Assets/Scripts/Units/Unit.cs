@@ -409,12 +409,13 @@ namespace RTS.Units
         }
 
         /// <summary>
-        /// Birimi bir binanın içine sokar / çıkarır (yalnızca sahibin client'ı çağırır, diğerlerine RPC ile yayılır).
+        /// Birimi bir binanın içine sokar / çıkarır (yalnızca birimi simüle eden client çağırır, diğerlerine RPC ile yayılır).
         /// İçerideyken görsel, can barı ve collider kapanır; birim seçimden düşer.
+        /// HasAuthority: çok oyunculuda IsMine ile aynıdır; VsAI'da bot birimleri de (sağlık merkezi, kule, maden) binaya girebilir.
         /// </summary>
         public void SetHiddenInBuilding(bool hidden)
         {
-            if (!IsMine || isHiddenInBuilding == hidden) return;
+            if (!HasAuthority || isHiddenInBuilding == hidden) return;
 
             ApplyHiddenInBuilding(hidden);
 
@@ -512,6 +513,26 @@ namespace RTS.Units
             currentHealth = syncedHealth;
             UpdateHealthBar();
             OnDamaged?.Invoke(this);
+        }
+
+        /// <summary>
+        /// Sağlık merkezi iyileştirmesi: birimi simüle eden client çağırır. Can en fazla azami cana çıkar ve tüm
+        /// client'lara yayılır (RPC_SyncHealth). Ölü birim iyileştirilmez.
+        /// </summary>
+        public void SetHealthByHealing(int newHealth)
+        {
+            if (!HasAuthority || !IsAlive) return;
+            newHealth = Mathf.Clamp(newHealth, 1, MaxHealth);
+            if (newHealth <= currentHealth) return;
+
+            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && photonView != null && photonView.ViewID != 0)
+            {
+                photonView.RPC(nameof(RPC_SyncHealth), RpcTarget.All, newHealth);
+            }
+            else
+            {
+                RPC_SyncHealth(newHealth);
+            }
         }
 
         /// <summary>
