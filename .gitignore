@@ -118,10 +118,8 @@ InitTestScene*.unity*
 **/PhotonServerSettings.asset.meta
 
 # ---------------------------------------------------------------------------
-# Tests: kept locally only, not versioned (EditMode + PlayMode test scripts)
+# Tests: EditMode + PlayMode test scripts (Assets/Tests) are versioned; only runner outputs are ignored
 # ---------------------------------------------------------------------------
-/[Aa]ssets/[Tt]ests/
-/[Aa]ssets/[Tt]ests.meta
 /[Tt]est[Rr]esults/
 TestResults*.xml
 *.trx
