@@ -23,6 +23,15 @@ namespace RTS.Chat
         /// <summary>(gönderen adı, metin, yerel oyuncu mu)</summary>
         public event Action<string, string, bool> OnMessage;
 
+        /// <summary>
+        /// Rakipten küfür / hakaret içeren mesaj geldi ve gösterilmedi (gönderen adı). Normal istemci böyle mesajı
+        /// zaten göndermez; bu, değiştirilmiş bir istemciye karşı ikinci savunma hattıdır.
+        /// </summary>
+        public event Action<string> OnIncomingBlocked;
+
+        /// <summary>Küfür / hakaret yüzünden gönderilmeyen mesaj için uyarı (İngilizce kaynak metin, Loc ile çevrilir).</summary>
+        public const string ProfanityBlockedMessage = "Your message was not sent: profanity and insults are not allowed in chat.";
+
         private float lastSendTime = -10f;
 
         public static bool HasOpponentConnection =>
@@ -82,6 +91,12 @@ namespace RTS.Chat
                 error = "Message is empty.";
                 return false;
             }
+            if (ChatProfanityFilter.ContainsProfanity(clean))
+            {
+                // Mesaj rakibe hiç gönderilmez ve yerel günlüğe de yazılmaz; yalnızca uyarı gösterilir
+                error = ProfanityBlockedMessage;
+                return false;
+            }
             if (Time.unscaledTime - lastSendTime < MinSecondsBetweenMessages)
             {
                 error = "You are sending messages too fast.";
@@ -109,6 +124,11 @@ namespace RTS.Chat
 
             Player sender = PhotonNetwork.CurrentRoom != null ? PhotonNetwork.CurrentRoom.GetPlayer(photonEvent.Sender) : null;
             string name = sender != null && !string.IsNullOrWhiteSpace(sender.NickName) ? Sanitize(sender.NickName) : "Opponent";
+            if (ChatProfanityFilter.ContainsProfanity(text))
+            {
+                OnIncomingBlocked?.Invoke(name);
+                return;
+            }
             OnMessage?.Invoke(name, text, false);
         }
     }

@@ -147,7 +147,11 @@ namespace RTS.Chat
             sendButton.onClick.AddListener(Submit);
             input.characterLimit = PlayerChatService.MaxMessageLength;
             input.onSubmit.AddListener(_ => Submit());
-            if (chatService != null) chatService.OnMessage += HandlePlayerMessage;
+            if (chatService != null)
+            {
+                chatService.OnMessage += HandlePlayerMessage;
+                chatService.OnIncomingBlocked += HandleIncomingBlocked;
+            }
             Loc.LanguageChanged += RefreshStaticTexts;
             if (launcher != null) launcher.StateChanged += HandleLauncherState;
 
@@ -175,7 +179,11 @@ namespace RTS.Chat
 
         private void OnDisable()
         {
-            if (chatService != null) chatService.OnMessage -= HandlePlayerMessage;
+            if (chatService != null)
+            {
+                chatService.OnMessage -= HandlePlayerMessage;
+                chatService.OnIncomingBlocked -= HandleIncomingBlocked;
+            }
             Loc.LanguageChanged -= RefreshStaticTexts;
             AiPlanDecisionLog.Recorded -= ForwardDecisionToGateway;
             if (launcher != null) launcher.StateChanged -= HandleLauncherState;
@@ -367,6 +375,11 @@ namespace RTS.Chat
             log.verticalNormalizedPosition = 0f;
         }
 
+        private void HandleIncomingBlocked(string sender)
+        {
+            AddSystem(Tab.Player, Loc.F("A message from {0} was blocked because it contained profanity or insults.", sender), UITheme.Warning);
+        }
+
         private void HandlePlayerMessage(string sender, string text, bool isLocal)
         {
             Color c = isLocal ? UITheme.Accent : TeamColorHelper.GetColor(PlayerSlots.GetOpponentActor(RTS.Resources.ResourceManager.LocalPlayerActorNumber));
@@ -392,7 +405,8 @@ namespace RTS.Chat
                 string error = "No opponent is connected.";
                 if (chatService == null || !chatService.Send(text, out error))
                 {
-                    AddSystem(Tab.Player, Loc.T(error));
+                    AddSystem(Tab.Player, Loc.T(error),
+                        error == PlayerChatService.ProfanityBlockedMessage ? UITheme.Warning : (Color?)null);
                 }
             }
             else

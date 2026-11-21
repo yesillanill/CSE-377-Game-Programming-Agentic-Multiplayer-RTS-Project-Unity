@@ -402,6 +402,8 @@ namespace RTS.Localization
             { "No opponent is connected.", "Bağlı bir rakip yok." },
             { "Message is empty.", "Mesaj boş." },
             { "You are sending messages too fast.", "Çok hızlı mesaj gönderiyorsun." },
+            { "Your message was not sent: profanity and insults are not allowed in chat.", "Mesajın gönderilmedi: sohbette küfür ve hakaret yasaktır." },
+            { "A message from {0} was blocked because it contained profanity or insults.", "{0} adlı oyuncudan gelen bir mesaj küfür veya hakaret içerdiği için engellendi." },
             { "Thinking...", "Düşünüyor..." },
             { "AI is thinking...", "AI düşünüyor..." },
             { "Tools", "Araçlar" },
