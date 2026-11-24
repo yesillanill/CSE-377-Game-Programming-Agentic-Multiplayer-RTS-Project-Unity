@@ -387,8 +387,9 @@ namespace RTS.Tests
         }
 
         [Test]
-        public void InOrder_LaterItemsWaitForTheirTurn()
+        public void InOrder_WaitingItemDoesNotBlockLaterItems()
         {
+            // İşçi bekleyen GATHER, arkasındaki (bağımsız) eğitimi kilitlemez: o hemen uygulanır
             FakeGateway gw = new FakeGateway(StateWith(500, 500, 500)) { IdleWorkers = 1, FiniteJobWorkers = 1 };
             gw.ExploredResources.Add(ResourceType.Wood);
             AiPlanSession session = Session(Gather("Wood", 2), Train("Worker", 1));
@@ -396,8 +397,67 @@ namespace RTS.Tests
             session.Begin(new List<bool> { true, true }, true);
             Assert.IsFalse(session.Step(gw, 0f));
             Assert.AreEqual(AiPlanItemStatus.Waiting, session.Results[0].Status);
-            Assert.AreEqual(AiPlanItemStatus.Pending, session.Results[1].Status, "sıradaki madde öne geçmez");
-            Assert.AreEqual(0, gw.Executed.Count);
+            Assert.AreEqual(AiPlanItemStatus.Applied, session.Results[1].Status, "bekleyen madde arkasındakini kilitlemez");
+            Assert.AreEqual(1, gw.Executed.Count);
+        }
+
+        [Test]
+        public void Shortage_TrainWaitsForResources_ThenAppliesAtOnce_AndGatherIsNotBlocked()
+        {
+            // Altın yetmiyor: süvari eğitimi bekler, arkasındaki "altın topla" hemen uygulanır; altın gelince eğitim yapılır
+            FakeGateway gw = new FakeGateway(StateWith(500, 500, 0, BuildingType.Stable)) { IdleWorkers = 2 };
+            gw.ExploredResources.Add(ResourceType.Gold);
+            AiPlanSession session = Session(Train("Cavalry", 1), Gather("Gold", 2));
+
+            session.Begin(new List<bool> { true, true }, true);
+            Assert.IsFalse(session.Step(gw, 0f));
+            Assert.AreEqual(AiPlanItemStatus.Waiting, session.Results[0].Status, session.Results[0].Reason);
+            StringAssert.StartsWith("Not enough resources", session.Results[0].Reason);
+            Assert.AreEqual(AiPlanItemStatus.Applied, session.Results[1].Status);
+
+            gw.State.Gold = 100; // işçiler altın getirdi
+            Assert.IsTrue(session.Step(gw, 30f));
+            Assert.AreEqual(AiPlanItemStatus.Applied, session.Results[0].Status, session.Results[0].Reason);
+            Assert.AreEqual("FULL_APPROVE", records[0].decision);
+            Assert.AreEqual(2, records[0].applied_count);
+            Assert.AreEqual(0, records[0].validator_rejected_count);
+        }
+
+        [Test]
+        public void Shortage_WaitsLongerThanBusyItems_ButNotForever()
+        {
+            FakeGateway gw = new FakeGateway(StateWith(0, 0, 0, BuildingType.Barracks));
+            AiPlanSession session = Session(Train("Spearman", 1));
+            session.Begin(new List<bool> { true }, true);
+            Assert.IsFalse(session.Step(gw, 0f));
+            Assert.IsFalse(session.Step(gw, AiPlanSession.DefaultWaitSeconds + 1f), "a shortage outlasts the busy-job limit");
+            Assert.IsFalse(session.Step(gw, AiPlanSession.ShortageWaitSeconds - 1f));
+            Assert.IsTrue(session.Step(gw, AiPlanSession.ShortageWaitSeconds + 1f));
+            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, session.Results[0].Status);
+            StringAssert.StartsWith("Not enough resources", session.Results[0].Reason);
+        }
+
+        [Test]
+        public void Dependency_TrainWaitsForTheBarracksOfAnEarlierPlanItem()
+        {
+            // BUILD Barracks odun bekliyor; arkasındaki eğitim "bina yok" diye reddedilmez, o binayı bekler
+            FakeGateway gw = new FakeGateway(StateWith(0, 500, 500));
+            AiPlanSession session = Session(Build("Barracks"), Train("Spearman", 2));
+            session.Begin(new List<bool> { true, true }, true);
+            Assert.IsFalse(session.Step(gw, 0f));
+            Assert.AreEqual(AiPlanItemStatus.Waiting, session.Results[0].Status, session.Results[0].Reason);
+            Assert.AreEqual(AiPlanItemStatus.Waiting, session.Results[1].Status, session.Results[1].Reason);
+            Assert.AreEqual("Waiting for the Barracks from an earlier plan item.", session.Results[1].Reason);
+
+            gw.State.Wood = 200;                       // odun geldi: Barracks başlar
+            Assert.IsFalse(session.Step(gw, 10f));
+            Assert.AreEqual(AiPlanItemStatus.Applied, session.Results[0].Status);
+            Assert.AreEqual("Waiting for the Barracks to be completed.", session.Results[1].Reason);
+
+            gw.UnderConstruction.Remove(BuildingType.Barracks);
+            gw.State.CompletedBuildings.Add(BuildingType.Barracks);
+            Assert.IsTrue(session.Step(gw, 40f));
+            Assert.AreEqual(AiPlanItemStatus.Applied, session.Results[1].Status, session.Results[1].Reason);
         }
 
         [Test]
@@ -441,11 +501,15 @@ namespace RTS.Tests
         [Test]
         public void TransientFailureClassification()
         {
-            // Geçersiz (hemen ret): kaynak, nüfus sınırı, eksik bina, toplamda yetersiz birim / işçi
-            Assert.IsFalse(AiPlanSession.IsTransientFailure("Not enough idle workers (have 1, need 2)."));
-            Assert.IsFalse(AiPlanSession.IsTransientFailure("Not enough resources! Required: 50 Wood, 0 Food, 0 Gold."));
-            Assert.IsFalse(AiPlanSession.IsTransientFailure("Not enough wood for a farm."));
-            Assert.IsFalse(AiPlanSession.IsTransientFailure("Population limit reached! (25/25)"));
+            // Bekler (yetersizlik, ShortageWaitSeconds): kaynak, nüfus sınırı, boşta işçi, savaşçı sayısı
+            Assert.IsTrue(AiPlanSession.IsTransientFailure("Not enough idle workers (have 1, need 2)."));
+            Assert.IsTrue(AiPlanSession.IsTransientFailure("Not enough resources! Required: 50 Wood, 0 Food, 0 Gold."));
+            Assert.IsTrue(AiPlanSession.IsTransientFailure("Not enough wood for a farm."));
+            Assert.IsTrue(AiPlanSession.IsTransientFailure("Population limit reached! (25/25)"));
+            Assert.IsTrue(AiPlanSession.IsShortage("Population limit reached! (25/25)"));
+            Assert.AreEqual(AiPlanSession.ShortageWaitSeconds, AiPlanSession.WaitLimit("Not enough resources!", AiPlanSession.DefaultWaitSeconds));
+            Assert.AreEqual(0f, AiPlanSession.WaitLimit("Not enough resources!", 0f), "Apply never waits");
+            // Geçersiz (hemen ret): gerekli bina hiç yok (planda da yok), işçi hiç yok
             Assert.IsFalse(AiPlanSession.IsTransientFailure("Required building (Barracks) is missing or not completed."));
             Assert.IsFalse(AiPlanSession.IsTransientFailure("At least one Worker must be selected to build."));
             Assert.IsFalse(AiPlanSession.IsTransientFailure("You have no Worker to repair."));
@@ -486,9 +550,9 @@ namespace RTS.Tests
             Assert.Less(AiPlanExecutor.WorkerTier(true, false), AiPlanExecutor.WorkerTier(false, false));
             Assert.Less(AiPlanExecutor.WorkerTier(false, false), AiPlanExecutor.WorkerTier(false, true));
 
-            // Ayrılmış birimler yüzünden uygulanamayan madde bekler; toplamda yetersiz asker ise geçersizdir
+            // Ayrılmış birimler yüzünden uygulanamayan madde bekler; toplamda yetersiz asker de (eğitim sürerken) bekler
             Assert.IsTrue(AiPlanSession.IsTransientFailure(AiPlanExecutor.UnitsBusyAttackingMessage));
-            Assert.IsFalse(AiPlanSession.IsTransientFailure("Not enough combat units (have 0, need 2)."));
+            Assert.IsTrue(AiPlanSession.IsShortage("Not enough combat units (have 0, need 2)."));
         }
 
         // ------------------------------------------------------------------ geçersiz / bekleyen ayrımı
@@ -523,7 +587,7 @@ namespace RTS.Tests
         }
 
         [Test]
-        public void Invalid_TrainingAboveThePopulationCap_IsRejectedAtOnce()
+        public void Shortage_TrainingAboveThePopulationCap_Waits()
         {
             PlayerState s = StateWith(5000, 5000, 5000);
             s.CompletedBuildings.Add(BuildingType.Barracks);
@@ -531,48 +595,48 @@ namespace RTS.Tests
             s.MaxPopulation = PlayerState.TownCenterPopulationCap; // 25
             FakeGateway gw = new FakeGateway(s);
 
-            AiPlanItemResult r = RunSingleStep(gw, Train("Spearman", 6)); // 20 + 6 > 25
-            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, r.Status, r.Reason);
+            AiPlanItemResult r = RunSingleStep(gw, Train("Spearman", 6)); // 20 + 6 > 25: ev bitince
+            Assert.AreEqual(AiPlanItemStatus.Waiting, r.Status, r.Reason);
             StringAssert.StartsWith("Population limit reached", r.Reason);
 
             gw = new FakeGateway(StateWith(5000, 5000, 5000));
             gw.State.CompletedBuildings.Add(BuildingType.Barracks);
             gw.State.CurrentPopulation = 0;
             gw.State.MaxPopulation = 25;
-            r = RunSingleStep(gw, Train("Spearman", 20), Train("Spearman", 6)); // toplam 26 > 25: ikinci madde geçersiz
-            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, r.Status, r.Reason);
+            r = RunSingleStep(gw, Train("Spearman", 20), Train("Spearman", 6)); // toplam 26 > 25: ikinci madde bekler
+            Assert.AreEqual(AiPlanItemStatus.Waiting, r.Status, r.Reason);
         }
 
         [Test]
-        public void Invalid_NotEnoughResources_IsRejectedAtOnce_EvenWhenTheBuildingIsUnderConstruction()
+        public void Shortage_NotEnoughResources_Waits_EvenWhenTheBuildingIsUnderConstruction()
         {
             FakeGateway gw = new FakeGateway(StateWith(0, 10, 0));
             gw.State.CompletedBuildings.Add(BuildingType.TownCenter);
-            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, RunSingleStep(gw, Train("Worker", 1)).Status, "50 food needed");
+            Assert.AreEqual(AiPlanItemStatus.Waiting, RunSingleStep(gw, Train("Worker", 1)).Status, "50 food needed: waits for it");
 
             gw = new FakeGateway(StateWith(0, 10, 0));
-            gw.UnderConstruction.Add(BuildingType.Barracks); // bina bitse de kaynak yetmeyecek: beklemek anlamsız
+            gw.UnderConstruction.Add(BuildingType.Barracks); // bina da kaynak da bekleniyor
             AiPlanItemResult r = RunSingleStep(gw, Train("Spearman", 1));
-            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, r.Status, r.Reason);
+            Assert.AreEqual(AiPlanItemStatus.Waiting, r.Status, r.Reason);
             StringAssert.StartsWith("Not enough resources", r.Reason);
 
             gw = new FakeGateway(StateWith(0, 0, 0));
-            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, RunSingleStep(gw, Build("House")).Status);
+            Assert.AreEqual(AiPlanItemStatus.Waiting, RunSingleStep(gw, Build("House")).Status);
         }
 
         [Test]
-        public void Invalid_NotEnoughUnitsOrWorkersInTotal_IsRejectedAtOnce()
+        public void Shortage_NotEnoughUnitsOrWorkersInTotal_Waits()
         {
             FakeGateway gw = new FakeGateway(StateWith(500, 500, 500)) { IdleWorkers = 1, FiniteJobWorkers = 0 };
             gw.ExploredResources.Add(ResourceType.Wood);
             AiPlanItemResult r = RunSingleStep(gw, Gather("Wood", 3));
-            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, r.Status, r.Reason);
+            Assert.AreEqual(AiPlanItemStatus.Waiting, r.Status, r.Reason);
             StringAssert.StartsWith("Not enough idle workers", r.Reason);
 
             gw = new FakeGateway(StateWith(500, 500, 500)) { CombatUnits = 2, AttackingUnits = 0 };
             gw.AddVisibleTarget("North", "Archer");
             r = RunSingleStep(gw, Attack("North", "Archer", 5));
-            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, r.Status, r.Reason);
+            Assert.AreEqual(AiPlanItemStatus.Waiting, r.Status, r.Reason);
             StringAssert.StartsWith("Not enough combat units", r.Reason);
         }
 
@@ -606,7 +670,7 @@ namespace RTS.Tests
             gw = new FakeGateway(StateWith(0, 0, 0)) { Researching = true };
             gw.State.CompletedBuildings.Add(BuildingType.Blacksmith);
             r = RunSingleStep(gw, Research("armor"));
-            Assert.AreEqual(AiPlanItemStatus.ValidatorRejected, r.Status, "no resources: invalid even while another research runs");
+            Assert.AreEqual(AiPlanItemStatus.Waiting, r.Status, "no resources: waits for them (shortage limit)");
             StringAssert.StartsWith("Not enough resources", r.Reason);
         }
 

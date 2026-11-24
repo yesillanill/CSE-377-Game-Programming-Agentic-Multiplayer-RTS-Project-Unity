@@ -147,6 +147,7 @@ namespace RTS.Chat
             sendButton.onClick.AddListener(Submit);
             input.characterLimit = PlayerChatService.MaxMessageLength;
             input.onSubmit.AddListener(_ => Submit());
+            input.onValueChanged.AddListener(_ => RefreshSendButton()); // boş kutuda Gönder pasif
             if (chatService != null)
             {
                 chatService.OnMessage += HandlePlayerMessage;
@@ -314,13 +315,14 @@ namespace RTS.Chat
         // ------------------------------------------------------------------------------------- gönder butonu
 
         /// <summary>
-        /// Süre tabanlı bekleme yoktur: AI sekmesinde Gönder yalnızca cevap beklenirken pasiftir (AiQuestionGate);
-        /// cevap / hata gelince hemen yeniden aktif olur. Oyuncu sekmesinde her zaman aktiftir.
+        /// Gönder yalnızca kutuda (boşluk dışında) yazı varken aktiftir. Süre tabanlı bekleme yoktur: LLM önceki soruyu
+        /// yanıtlarken de soru gönderilebilir; genel "ne yapmalıyım?" sorularına Laya anında cevap verir, diğerleri için
+        /// "hâlâ yanıtlıyor" mesajı gösterilir (AiQuestionGate LLM'e aynı anda tek soru gitmesini sağlar).
         /// </summary>
         private void RefreshSendButton()
         {
             if (sendButton == null) return;
-            sendButton.interactable = activeTab != Tab.Ai || !questionGate.IsWaitingForAnswer;
+            sendButton.interactable = input != null && !string.IsNullOrWhiteSpace(input.text);
             Loc.SetText(sendLabel, Loc.T("Send"));
         }
 
@@ -451,15 +453,50 @@ namespace RTS.Chat
                 AddSystem(Tab.Ai, Loc.T("Trying to start the AI Commander again..."));
                 return;
             }
-            if (gateway.IsBusy || !questionGate.TryBegin())
+            if (questionGate.IsWaitingForAnswer || gateway.IsBusy)
             {
-                AddSystem(Tab.Ai, Loc.T("The AI Commander is still answering the previous question."));
-                return;
+                // En yeni soru kazanır: önceki sorunun cevabı iptal edilir (gateway LLM çağrısını durdurur), beklemek yok
+                gateway.CancelAsk();
+                if (pendingAiMessage != null)
+                    pendingAiMessage.Set(Loc.T("AI Commander"), UITheme.TextMuted, Loc.T("Cancelled: replaced by your new question."));
+                pendingAiMessage = null;
+                questionGate.Complete();
             }
+            questionGate.TryBegin();
+            int id = ++questionSeq;
 
             AiSafeSnapshot snapshot = AiSnapshotBuilder.Build();
-            pendingAiMessage = AddMessage(Tab.Ai, Loc.T("AI Commander"), UITheme.Cyan, Loc.T("Thinking..."), null, UITheme.TextMuted);
-            RefreshSendButton(); // cevap beklenirken pasif
+            RefreshSendButton();
+            // 1) Laya: anlık öneri (kurallar + kNN belleği, milisaniyeler). 2) LLM: ayrıntılı strateji (saniyeler).
+            // İkisi de coroutine'dir; oyun hiçbirini beklemez. Anlık öneri gelmezse (eski gateway / hata) doğrudan LLM'e geçilir.
+            // Bu arada daha yeni bir soru sorulduysa (id eskidi) bu sorunun devamı başlatılmaz.
+            gateway.Advise(question, snapshot,
+                advice => { if (id == questionSeq) StartDetailedAnswer(question, snapshot, ShowInstantAdvice(advice)); },
+                _ => { if (id == questionSeq) StartDetailedAnswer(question, snapshot, false); });
+        }
+
+        private int questionSeq;
+
+        /// <summary>Genel "ne yapmalıyım?" sorusunda Laya'nın önerisini gerekçesi ve plan kartıyla hemen gösterir.</summary>
+        private bool ShowInstantAdvice(AiAdviseResponse a)
+        {
+            if (a == null || !a.applicable || string.IsNullOrEmpty(a.answer)) return false;
+            string meta = Loc.F("Instant advice (Laya) | {0} ms", Mathf.Max(1, Mathf.RoundToInt(a.latency_ms)));
+            AddMessage(Tab.Ai, Loc.T("Laya"), UITheme.Gold, a.answer, meta);
+            lastEvidence = a.plan != null ? a.plan.summary : string.Empty;
+            if (a.has_plan && a.plan != null) ShowPlan(a.request_id, a.plan, a.action_warnings, false);
+            return true;
+        }
+
+        private void StartDetailedAnswer(string question, AiSafeSnapshot snapshot, bool instantShown)
+        {
+            if (gateway == null)
+            {
+                HandleAiError("AI gateway is not running. Start it with ai/start_gateway.bat.");
+                return;
+            }
+            string waiting = instantShown ? Loc.T("Preparing a detailed strategy...") : Loc.T("Thinking...");
+            pendingAiMessage = AddMessage(Tab.Ai, Loc.T("AI Commander"), UITheme.Cyan, waiting, null, UITheme.TextMuted);
             gateway.Ask(question, snapshot, HandleAiResponse, HandleAiError);
         }
 
@@ -492,7 +529,12 @@ namespace RTS.Chat
             {
                 for (int i = 0; i < r.rejected_actions.Length; i++)
                 {
-                    AddSystem(Tab.Ai, Loc.F("Invalid AI action rejected by schema ({0}): {1}", r.rejected_actions[i].action_type, r.rejected_actions[i].reason));
+                    AiRejectedAction rej = r.rejected_actions[i];
+                    // Soft mask: kurallara uygun ama bu aşamada anlamsız aksiyon (ör. düşman ordusu yokken okçu üretmek)
+                    if (rej.reason != null && rej.reason.StartsWith("Not useful now"))
+                        AddSystem(Tab.Ai, Loc.F("AI action skipped ({0}): not useful in the current phase.", rej.action_type));
+                    else
+                        AddSystem(Tab.Ai, Loc.F("Invalid AI action rejected by schema ({0}): {1}", rej.action_type, rej.reason));
                 }
             }
 
@@ -559,7 +601,8 @@ namespace RTS.Chat
         /// <summary>
         /// "Seçilenleri Uygula": yalnızca işaretli maddeler, plandaki sırayla, GÜNCEL duruma karşı yeniden doğrulanıp
         /// GameCommands üzerinden uygulanır (AiPlanSession). Geçici nedenle (boşta işçi, kaynak, nüfus, kuyruk...)
-        /// uygulanamayan madde koşul sağlanana kadar bekler (en fazla AiPlanSession.DefaultWaitSeconds); kart bu sırada
+        /// uygulanamayan madde koşul sağlanana kadar bekler (yetersizlikte en fazla AiPlanSession.ShortageWaitSeconds) ve
+        /// müsait olunca hemen uygulanır; kart bu sırada
         /// her maddenin durumunu gösterir. aiExec kapalıysa oturum hiçbir şey uygulamaz.
         /// </summary>
         private void ApplySelected(AiPlanSession session, AiPlanCardView card)

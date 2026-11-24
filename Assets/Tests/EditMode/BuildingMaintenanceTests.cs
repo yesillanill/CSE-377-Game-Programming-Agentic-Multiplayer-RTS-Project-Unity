@@ -204,9 +204,9 @@ namespace RTS.Tests
             state.Gold = 9;
             ValidationResult poor = AiActionRules.Validate(repair, state, false, gw);
             Assert.IsFalse(poor.Ok);
-            Assert.IsFalse(AiPlanSession.IsTransientFailure(poor.Reason), "not enough resources is invalid (rejected at once)");
+            Assert.IsTrue(AiPlanSession.IsShortage(poor.Reason), "not enough resources waits for them (shortage limit)");
 
-            // Ücret, işçi durumundan ÖNCE kontrol edilir: işçi meşgul olsa da kaynak yetmiyorsa geçersiz
+            // Ücret, işçi durumundan ÖNCE kontrol edilir: işçi meşgul olsa da önce kaynak (yetersizlik) beklenir
             gw.Target = new AiMaintenanceTarget { Found = false, Reason = "No available Worker to repair.", RepairCost = Cost(40, 0, 10) };
             ValidationResult poorAndBusy = AiActionRules.Validate(repair, state, false, gw);
             StringAssert.StartsWith("Not enough resources to repair", poorAndBusy.Reason);

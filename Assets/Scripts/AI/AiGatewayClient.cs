@@ -48,14 +48,14 @@ namespace RTS.AI
                    (uri.Host == "127.0.0.1" || uri.Host == "localhost" || uri.Host == "[::1]");
         }
 
-        /// <summary>Soru + güvenli snapshot gönderir. Tam olarak bir geri çağırma tetiklenir.</summary>
+        /// <summary>
+        /// Soru + güvenli snapshot gönderir. En yeni soru kazanır: önceki soru hâlâ cevaplanıyorsa o istek iptal edilir
+        /// (gateway de LLM çağrısını durdurur, 409) ve önceki sorunun geri çağırmaları HİÇ tetiklenmez; yeni soru için
+        /// tam olarak bir geri çağırma tetiklenir.
+        /// </summary>
         public void Ask(string question, AiSafeSnapshot snapshot, Action<AiAskResponse> onSuccess, Action<string> onError)
         {
-            if (IsBusy)
-            {
-                onError?.Invoke("The AI Commander is still answering the previous question.");
-                return;
-            }
+            CancelAsk();
             AiAskRequest body = new AiAskRequest { question = question, snapshot = snapshot };
             StartCoroutine(PostRoutine("/v1/ask", JsonUtility.ToJson(body), requestTimeoutSeconds, json =>
             {
@@ -73,6 +73,31 @@ namespace RTS.AI
                 else
                     onSuccess?.Invoke(response);
             }, onError, true));
+        }
+
+        /// <summary>
+        /// Anlık öneri (POST /v1/advise): kurallar + Laya belleği, LLM çağrısı yok, milisaniyeler sürer.
+        /// "Meşgul" durumunu etkilemez; kısa zaman aşımında onError çağrılır ve oyun hiçbir koşulda beklemez.
+        /// Tam olarak bir geri çağırma tetiklenir.
+        /// </summary>
+        public void Advise(string question, AiSafeSnapshot snapshot, Action<AiAdviseResponse> onSuccess, Action<string> onError,
+            float timeoutSeconds = 1.0f)
+        {
+            AiAdviseRequest body = new AiAdviseRequest { question = question ?? string.Empty, snapshot = snapshot };
+            PostShort("/v1/advise", JsonUtility.ToJson(body), timeoutSeconds, json =>
+            {
+                AiAdviseResponse response = null;
+                try
+                {
+                    response = JsonUtility.FromJson<AiAdviseResponse>(json);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning("[AiGatewayClient] Invalid advise JSON: " + e.Message);
+                }
+                if (response == null || string.IsNullOrEmpty(response.answer)) onError?.Invoke("invalid advise response");
+                else onSuccess?.Invoke(response);
+            }, (code, error) => onError?.Invoke(code > 0 ? $"HTTP {code}" : error));
         }
 
         /// <summary>Onay / ret kararını gateway'in denetim günlüğüne yazar (sonuç oyun durumunu etkilemez).</summary>
@@ -120,6 +145,21 @@ namespace RTS.AI
             }
         }
 
+        private int askGeneration;
+        private UnityWebRequest activeAsk;
+
+        /// <summary>Cevaplanmakta olan soruyu iptal eder (geri çağırmaları tetiklenmez). Bekleyen soru yoksa bir şey yapmaz.</summary>
+        public void CancelAsk()
+        {
+            askGeneration++;
+            if (activeAsk != null)
+            {
+                try { activeAsk.Abort(); } catch (Exception) { /* zaten bitti / atıldı */ }
+                activeAsk = null;
+            }
+            IsBusy = false;
+        }
+
         private IEnumerator PostRoutine(string path, string json, int timeout, Action<string> onSuccess, Action<string> onError, bool markBusy)
         {
             if (!IsLoopbackUrl(gatewayUrl))
@@ -128,6 +168,7 @@ namespace RTS.AI
                 yield break;
             }
 
+            int generation = askGeneration;
             if (markBusy) IsBusy = true;
             using (UnityWebRequest req = new UnityWebRequest(gatewayUrl.TrimEnd('/') + path, UnityWebRequest.kHttpVerbPOST))
             {
@@ -136,8 +177,15 @@ namespace RTS.AI
                 req.SetRequestHeader("Content-Type", "application/json; charset=utf-8");
                 req.SetRequestHeader("X-RTS-Session", sessionToken);
                 req.timeout = timeout;
+                if (markBusy) activeAsk = req;
                 yield return req.SendWebRequest();
-                if (markBusy) IsBusy = false;
+                if (markBusy)
+                {
+                    // Daha yeni bir soru bu isteği iptal ettiyse sonuç (409 / abort) sessizce atılır
+                    if (generation != askGeneration) yield break;
+                    activeAsk = null;
+                    IsBusy = false;
+                }
 
                 if (req.result == UnityWebRequest.Result.Success)
                 {

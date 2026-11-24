@@ -235,6 +235,18 @@ namespace RTS.AI
         private static bool IsMissingBuilding(string reason) =>
             reason != null && reason.StartsWith("Required building (", StringComparison.Ordinal);
 
+        /// <summary>"Required building (Barracks) is missing..." → building = "Barracks" (plan id ile aynı ad).</summary>
+        public static bool IsMissingBuilding(string reason, out string building)
+        {
+            building = null;
+            if (!IsMissingBuilding(reason)) return false;
+            int start = "Required building (".Length;
+            int end = reason.IndexOf(')', start);
+            if (end <= start) return false;
+            building = reason.Substring(start, end - start);
+            return true;
+        }
+
         /// <summary>
         /// Gerekli bina tamamlanmamış: bu türde inşa halinde bir bina varsa ve geri kalan her kural (kaynak, nüfus, önkoşul)
         /// bina tamamlanmış sayılarak TUTUYORSA madde bina bitince uygulanır ("Waiting for the X to be completed."). Bina hiç
@@ -258,9 +270,10 @@ namespace RTS.AI
     ///  - aiExec kapalıysa Apply hiçbir koşulda oyun katmanına dokunmaz (UI'dan bağımsız kod seviyesi guard).
     ///  - Yalnızca seçilen maddeler, plandaki sırayla, her biri GÜNCEL duruma karşı doğrulanıp uygulanır;
     ///    bir maddenin harcadığı kaynak / aldığı işçiler sonraki maddenin doğrulamasına yansır.
-    ///  - Oyunda (Begin + her kare Step) geçici nedenle uygulanamayan madde koşul sağlanana kadar bekler (en fazla
-    ///    DefaultWaitSeconds); sonraki maddeler onu bekler. Ör. 3 işçi varken "inşa et" 2 işçiyi alır, ardından gelen
-    ///    "2 işçiyle topla" inşaat bitip işçiler boşa çıkınca uygulanır.
+    ///  - Oyunda (Begin + her kare Step) geçici nedenle (süren iş: DefaultWaitSeconds; kaynak / nüfus / işçi / asker
+    ///    yetersizliği: ShortageWaitSeconds) uygulanamayan madde bekler ve koşul sağlandığı anda uygulanır; bekleyen madde
+    ///    arkasındakileri kilitlemez. Ör. 3 işçi varken "inşa et" 2 işçiyi alır, ardından gelen "2 işçiyle topla" inşaat
+    ///    bitip işçiler boşa çıkınca uygulanır; altın bekleyen "süvari eğit" maddesi "altın topla" maddesini durdurmaz.
     /// </summary>
     public class AiPlanSession
     {
@@ -298,9 +311,14 @@ namespace RTS.AI
         /// <summary>Uygulama başladı ve henüz tüm seçili maddeler sonuçlanmadı.</summary>
         public bool IsRunning { get; private set; }
 
+        /// <summary>
+        /// Kaynak / nüfus / boşta işçi / asker YETERSİZLİĞİ bekleyen madde (toplama, ev, eğitim zamanla düzeltir) en fazla bu
+        /// kadar bekler; koşul sağlandığı anda uygulanır. waitSeconds 0 ise (Apply) hiç beklenmez.
+        /// </summary>
+        public const float ShortageWaitSeconds = 180f;
+
         private List<AiPlanItemResult> results;
-        private int cursor;
-        private float currentItemStart = -1f;
+        private float[] waitingSince;
         private int selectedCount, applied;
         private readonly List<string> reasons = new List<string>();
         private System.Diagnostics.Stopwatch applyTimer;
@@ -338,6 +356,7 @@ namespace RTS.AI
             Status = State.Applied;
             applyTimer = System.Diagnostics.Stopwatch.StartNew(); // rapor: uygulama süresi (beklemeler dahil)
             results = new List<AiPlanItemResult>(Actions.Count);
+            waitingSince = new float[Actions.Count];
             selectedCount = 0;
             applied = 0;
             reasons.Clear();
@@ -346,56 +365,57 @@ namespace RTS.AI
                 bool isSelected = selected != null && i < selected.Count && selected[i];
                 if (isSelected) selectedCount++;
                 results.Add(new AiPlanItemResult { Status = isSelected ? AiPlanItemStatus.Pending : AiPlanItemStatus.NotSelected });
+                waitingSince[i] = -1f;
             }
-            cursor = 0;
-            currentItemStart = -1f;
             IsRunning = true;
             return true;
         }
 
         /// <summary>
-        /// Maddeleri plandaki sırayla işler: sıradaki madde GÜNCEL duruma karşı doğrulanır ve uygulanır (önceki maddelerin
-        /// harcadığı kaynak / aldığı işçiler yansır). Geçici bir nedenle uygulanamazsa <paramref name="waitSeconds"/>
-        /// dolana kadar "Waiting" kalır ve sonraki Step'te yeniden denenir; sonraki maddeler sırasını bekler. Süre dolunca
-        /// veya kalıcı bir nedenle reddedilince sıradakine geçilir. Tüm seçili maddeler sonuçlanınca true döner.
+        /// Açık (Pending / Waiting) maddeleri her çağrıda plan sırasıyla dener: her madde GÜNCEL duruma karşı doğrulanır ve
+        /// uygulanır (aynı Step'te önce uygulanan maddelerin harcadığı kaynak / aldığı işçiler yansır; öndeki madde her
+        /// zaman ilk şansı alır). Geçici bir nedenle uygulanamayan madde "Waiting" kalır ve koşul sağlandığı İLK Step'te
+        /// uygulanır; bekleyen madde arkasındakileri KİLİTLEMEZ (ör. altın bekleyen süvari eğitimi, altın toplama maddesini
+        /// durdurmaz). Plandaki önceki bir BUILD maddesinin binasını gerektiren madde reddedilmez, o binayı bekler.
+        /// Bekleme sınırı: süren iş için <paramref name="waitSeconds"/>, yetersizlik için <see cref="ShortageWaitSeconds"/>.
+        /// Tüm seçili maddeler sonuçlanınca true döner.
         /// </summary>
         public bool Step(IAiActionGateway gateway, float now, float waitSeconds = DefaultWaitSeconds)
         {
             if (!IsRunning) return true;
             if (gateway == null) throw new ArgumentNullException(nameof(gateway));
 
-            while (cursor < Actions.Count)
+            bool anyOpen = false;
+            for (int i = 0; i < Actions.Count; i++)
             {
-                if (results[cursor].Status == AiPlanItemStatus.NotSelected)
-                {
-                    cursor++;
-                    continue;
-                }
-                if (currentItemStart < 0f) currentItemStart = now;
+                AiPlanItemStatus status = results[i].Status;
+                if (status != AiPlanItemStatus.Pending && status != AiPlanItemStatus.Waiting) continue;
+                if (waitingSince[i] < 0f) waitingSince[i] = now;
 
                 // 1) GÜNCEL duruma karşı ikinci doğrulama, 2) oyuncunun komut yolu (GameCommands kendi içinde
                 //    GameActionValidator'ı yeniden çalıştırır)
-                ValidationResult r = AiActionRules.Validate(Actions[cursor], gateway.CurrentState(), gateway.IsResearching, gateway);
-                if (r.Ok) r = gateway.Execute(Actions[cursor]);
+                ValidationResult r = AiActionRules.Validate(Actions[i], gateway.CurrentState(), gateway.IsResearching, gateway);
+                if (!r.Ok && AiActionRules.IsMissingBuilding(r.Reason, out string building) && EarlierOpenBuild(i, building))
+                    r = ValidationResult.Fail($"{AiActionRules.WaitingForBuildingPrefix}{building} from an earlier plan item.");
+                if (r.Ok) r = gateway.Execute(Actions[i]);
 
                 if (r.Ok)
                 {
                     applied++;
-                    results[cursor] = new AiPlanItemResult { Status = AiPlanItemStatus.Applied, Reason = r.Reason };
+                    results[i] = new AiPlanItemResult { Status = AiPlanItemStatus.Applied, Reason = r.Reason };
                 }
-                else if (IsTransientFailure(r.Reason) && now - currentItemStart < waitSeconds)
+                else if (IsTransientFailure(r.Reason) && now - waitingSince[i] < WaitLimit(r.Reason, waitSeconds))
                 {
-                    results[cursor] = new AiPlanItemResult { Status = AiPlanItemStatus.Waiting, Reason = r.Reason };
-                    return false; // sıra bu maddede kalır; sonraki maddeler beklemeye devam eder
+                    results[i] = new AiPlanItemResult { Status = AiPlanItemStatus.Waiting, Reason = r.Reason };
+                    anyOpen = true; // bu madde sonraki Step'te yeniden denenir; arkasındakiler denenmeye devam eder
                 }
                 else
                 {
-                    results[cursor] = new AiPlanItemResult { Status = AiPlanItemStatus.ValidatorRejected, Reason = r.Reason };
+                    results[i] = new AiPlanItemResult { Status = AiPlanItemStatus.ValidatorRejected, Reason = r.Reason };
                     reasons.Add(r.Reason);
                 }
-                cursor++;
-                currentItemStart = -1f;
             }
+            if (anyOpen) return false;
 
             IsRunning = false;
             AiPlanDecisionType decision = selectedCount == Actions.Count && Actions.Count > 0
@@ -409,26 +429,62 @@ namespace RTS.AI
         }
 
         /// <summary>
-        /// Bekletilecek (Waiting) ret nedenleri: koşullar sağlanmış, yalnızca sürmekte olan bir iş bitmeli (eğitim kuyruğu,
-        /// süren araştırma, inşa halindeki gerekli bina, önceki saldırıdaki askerler, inşaat / tamir / yangın işindeki
-        /// işçiler). Diğer her neden (kaynak, nüfus sınırı, eksik bina, yetersiz birim, bilinmeyen tür, görünmeyen hedef,
-        /// keşfedilmemiş kaynak, yer yok, en üst kademe...) geçersizdir: madde hemen reddedilir.
+        /// Bekletilecek (Waiting) ret nedenleri: (1) sürmekte olan bir işin bitmesi (eğitim kuyruğu, süren araştırma, inşa
+        /// halindeki gerekli bina, önceki saldırıdaki askerler, inşaat / tamir / yangın işindeki işçiler) veya (2) zamanla
+        /// giderilen YETERSİZLİK (kaynak, nüfus sınırı, boşta işçi, savaşçı sayısı): koşul sağlanınca hemen uygulanır.
+        /// Diğer her neden (gerekli binanın hiç olmaması, bilinmeyen tür, görünmeyen hedef, keşfedilmemiş kaynak, yer yok,
+        /// en üst kademe...) geçersizdir: madde hemen reddedilir.
         /// </summary>
         public static bool IsTransientFailure(string reason)
         {
             if (string.IsNullOrEmpty(reason)) return false;
-            for (int i = 0; i < TransientReasonPrefixes.Length; i++)
+            return StartsWithAny(reason, TransientReasonPrefixes) || IsShortage(reason);
+        }
+
+        /// <summary>Zamanla giderilen yetersizlik mi (kaynak / nüfus / boşta işçi / savaşçı)? Bunlar daha uzun bekler.</summary>
+        public static bool IsShortage(string reason) =>
+            !string.IsNullOrEmpty(reason) && StartsWithAny(reason, ShortageReasonPrefixes);
+
+        /// <summary>Nedene göre bekleme sınırı; waitSeconds &lt;= 0 (tek seferlik Apply) ise hiç beklenmez.</summary>
+        public static float WaitLimit(string reason, float waitSeconds)
+        {
+            if (waitSeconds <= 0f) return 0f;
+            return IsShortage(reason) ? Math.Max(waitSeconds, ShortageWaitSeconds) : waitSeconds;
+        }
+
+        private static bool StartsWithAny(string reason, string[] prefixes)
+        {
+            for (int i = 0; i < prefixes.Length; i++)
             {
-                if (reason.StartsWith(TransientReasonPrefixes[i], StringComparison.Ordinal)) return true;
+                if (reason.StartsWith(prefixes[i], StringComparison.Ordinal)) return true;
             }
             return false;
         }
 
-        /// <summary>
-        /// YALNIZCA kaynak / nüfus / bina koşulları zaten sağlanmışken, sürmekte olan bir işin bitmesiyle uygulanabilecek
-        /// durumlar bekletilir. Kaynak yetersizliği, nüfus sınırının aşılması, gerekli binanın hiç olmaması ve toplamda
-        /// yetersiz birim / işçi GEÇERSİZDİR (hemen reddedilir): beklemek bunları kendiliğinden düzeltmez.
-        /// </summary>
+        /// <summary>Plandaki önceki, henüz sonuçlanmamış (veya az önce uygulanmış) bir madde bu binayı inşa ediyor mu?</summary>
+        private bool EarlierOpenBuild(int index, string building)
+        {
+            for (int j = 0; j < index; j++)
+            {
+                AiAction a = Actions[j];
+                if (a == null || a.action_type != "BUILD" || a.building_type != building) continue;
+                AiPlanItemStatus s = results[j].Status;
+                if (s == AiPlanItemStatus.Pending || s == AiPlanItemStatus.Waiting || s == AiPlanItemStatus.Applied) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Zamanla giderilen yetersizlikler: toplama / ev / eğitim ilerledikçe koşul kendiliğinden sağlanır.</summary>
+        private static readonly string[] ShortageReasonPrefixes =
+        {
+            "Not enough resources",             // eğitim / bina / araştırma / tamir: toplanan kaynak yetince
+            "Not enough wood for a farm",
+            "Population limit reached",         // ev tamamlanınca veya birim ölünce
+            "Not enough idle workers",          // işçiler işini bitirip boşa çıkınca
+            "Not enough combat units",          // eğitilen birimler çıkınca
+        };
+
+        /// <summary>Sürmekte olan bir işin bitmesini bekleyen durumlar (DefaultWaitSeconds).</summary>
         private static readonly string[] TransientReasonPrefixes =
         {
             "Training queue is full",           // kuyruk boşalınca (kaynak / nüfus önce doğrulandı)

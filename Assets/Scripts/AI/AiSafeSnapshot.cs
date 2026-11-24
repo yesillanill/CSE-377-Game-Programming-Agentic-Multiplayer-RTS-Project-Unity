@@ -122,6 +122,46 @@ namespace RTS.AI
         public int latency_ms;
         public int llm_calls;
         public string[] security_flags = Array.Empty<string>();
+        public string phase;             // advisor katmanının oyun aşaması (strateji cevaplarında)
+        public bool fast_route;          // genel soru: router LLM çağrısı atlandı
+    }
+
+    /// <summary>POST /v1/advise: anlık öneri (kurallar + Laya kNN belleği, LLM yok). Soru boş olabilir.</summary>
+    [Serializable]
+    public class AiAdviseRequest
+    {
+        public string question;
+        public AiSafeSnapshot snapshot;
+    }
+
+    /// <summary>Üç karar başlığından biri (production / workers / army): seçilen seçenek + oyuncuya gösterilen gerekçe.</summary>
+    [Serializable]
+    public class AiAdviseHead
+    {
+        public string action;
+        public string reason;
+        public float confidence;
+        public string source;   // laya_knn | rules (bellekte uygun komşu yoksa kural politikası)
+    }
+
+    [Serializable]
+    public class AiAdviseResponse
+    {
+        public string request_id;
+        public string answer;
+        public string language;
+        public string phase;           // EARLY_ECONOMY | UNDER_ATTACK | ARMY_ADVANTAGE | ENEMY_ARMY_DESTROYED | EXPAND ...
+        public bool applicable;        // genel "ne yapmalıyım?" sorusu mu (yalnızca o zaman anlık kart gösterilir)
+        public AiAdviseHead production = new AiAdviseHead();
+        public AiAdviseHead workers = new AiAdviseHead();
+        public AiAdviseHead army = new AiAdviseHead();
+        public bool has_plan;
+        public AiActionPlan plan = new AiActionPlan();
+        public string[] action_warnings = Array.Empty<string>();
+        public AiRejectedAction[] rejected_actions = Array.Empty<AiRejectedAction>();
+        public int memory_size;
+        public float laya_ms;
+        public float latency_ms;
     }
 
     /// <summary>ai/agent/schemas/action_plan.schema.json ile aynı yapı.</summary>
