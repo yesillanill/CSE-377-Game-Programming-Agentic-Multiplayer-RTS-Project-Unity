@@ -694,16 +694,24 @@ namespace RTS.UI
                 roomName.overflowMode = TextOverflowModes.Truncate;
                 RectTransform r = roomName.rectTransform;
                 r.anchorMin = new Vector2(0f, 0f);
-                r.anchorMax = new Vector2(0.46f, 1f);
+                r.anchorMax = new Vector2(0.36f, 1f);
                 r.offsetMin = new Vector2(26f, 0f);
                 r.offsetMax = new Vector2(-6f, 0f);
             }
 
+            // Mod + "AI uygulama: Açık/Kapalı" tek satırda: geniş alan, satır kaydırma yok, gerekirse yazı 14 → 10 küçülür
             TMP_Text mode = FindText(item.transform, "ModeText");
             if (mode != null)
             {
                 UIStyler.StyleText(mode, 14f, UITheme.Accent, FontStyles.Bold | FontStyles.UpperCase, 3f);
                 mode.alignment = TextAlignmentOptions.MidlineLeft;
+                mode.textWrappingMode = TextWrappingModes.NoWrap;
+                mode.overflowMode = TextOverflowModes.Ellipsis;
+                mode.enableAutoSizing = true;
+                mode.fontSizeMin = 10f;
+                mode.fontSizeMax = 14f;
+                mode.rectTransform.anchorMin = new Vector2(0.36f, 0f);
+                mode.rectTransform.anchorMax = new Vector2(0.72f, 1f);
             }
 
             TMP_Text count = FindText(item.transform, "PlayerCountText");
@@ -711,6 +719,8 @@ namespace RTS.UI
             {
                 UIStyler.StyleText(count, 19f, UITheme.TextSecondary, FontStyles.Bold);
                 count.alignment = TextAlignmentOptions.Center;
+                count.rectTransform.anchorMin = new Vector2(0.72f, 0f);
+                count.rectTransform.anchorMax = new Vector2(0.82f, 1f);
             }
 
             Button join = FindComponent<Button>(item.transform, "JoinButton");
